@@ -134,8 +134,10 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
-    globals_buffer: wgpu::Buffer,
-    globals_bind_group: wgpu::BindGroup,
+    /// Camera projection for world items.
+    world_globals: (wgpu::Buffer, wgpu::BindGroup),
+    /// Window-pixel projection for `CanvasLayer` items.
+    screen_globals: (wgpu::Buffer, wgpu::BindGroup),
     texture_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
@@ -226,20 +228,25 @@ impl Renderer {
             ],
         });
 
-        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rge globals"),
-            size: size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let globals_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rge globals"),
-            layout: &globals_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals_buffer.as_entire_binding(),
-            }],
-        });
+        let make_globals = |label: &str| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size_of::<Globals>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &globals_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            (buffer, bind_group)
+        };
+        let world_globals = make_globals("rge world globals");
+        let screen_globals = make_globals("rge screen globals");
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rge pipeline layout"),
@@ -295,8 +302,8 @@ impl Renderer {
             queue,
             config,
             pipeline,
-            globals_buffer,
-            globals_bind_group,
+            world_globals,
+            screen_globals,
             texture_layout,
             linear_sampler,
             nearest_sampler,
@@ -423,18 +430,23 @@ impl Renderer {
 
         // Camera: world units are logical pixels, +y points down (like Godot).
         let (min, max) = list.view_bounds();
-        let view_proj = ortho_y_down(min, max);
-        self.queue.write_buffer(
-            &self.globals_buffer,
-            0,
-            bytemuck::bytes_of(&Globals {
-                view_proj: view_proj.to_cols_array_2d(),
-            }),
-        );
+        for (globals, (min, max)) in [
+            (&self.world_globals.0, (min, max)),
+            (&self.screen_globals.0, (Vec2::ZERO, list.viewport)),
+        ] {
+            self.queue.write_buffer(
+                globals,
+                0,
+                bytemuck::bytes_of(&Globals {
+                    view_proj: ortho_y_down(min, max).to_cols_array_2d(),
+                }),
+            );
+        }
 
-        // Build instances and batches of consecutive items with the same texture.
+        // Build instances and batches of consecutive items that share a texture
+        // and a coordinate space.
         self.instances.clear();
-        let mut batches: Vec<(TextureId, u32, u32)> = Vec::new();
+        let mut batches: Vec<((TextureId, bool), u32, u32)> = Vec::new();
         for item in &list.items {
             let texture = if self.textures.contains_key(&item.texture) {
                 item.texture
@@ -452,9 +464,10 @@ impl Renderer {
                 uv: item.uv,
             });
             let index = (self.instances.len() - 1) as u32;
+            let key = (texture, item.screen_space);
             match batches.last_mut() {
-                Some((tex, _, end)) if *tex == texture => *end = index + 1,
-                _ => batches.push((texture, index, index + 1)),
+                Some((k, _, end)) if *k == key => *end = index + 1,
+                _ => batches.push((key, index, index + 1)),
             }
         }
 
@@ -501,9 +514,14 @@ impl Renderer {
             });
             if !self.instances.is_empty() {
                 pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-                for (texture, start, end) in batches {
+                for ((texture, screen_space), start, end) in batches {
+                    let globals = if screen_space {
+                        &self.screen_globals.1
+                    } else {
+                        &self.world_globals.1
+                    };
+                    pass.set_bind_group(0, globals, &[]);
                     pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
                     pass.draw(0..6, start..end);
                 }

@@ -12,10 +12,13 @@
 //! * Nodes talk through **signals**: `emit_signal` on one node, `connect` a
 //!   method name on another.
 //! * [`Input`] provides an action map (`is_action_pressed("jump")`).
+//! * Text ([`Fonts`], `Label`), screen-space UI (`CanvasLayer`), sprite-sheet
+//!   animation (`AnimatedSprite2D`) and sound ([`Audio`], `AudioStreamPlayer`).
 //!
 //! This crate has no windowing or GPU dependencies, so the whole game logic
 //! can be unit-tested headlessly.
 
+mod audio;
 mod input;
 mod math;
 mod node;
@@ -23,23 +26,26 @@ mod physics;
 mod render_list;
 mod scene;
 mod script;
+mod text;
 mod texture;
 mod variant;
 
+pub use audio::{Audio, AudioCommand, SoundId, SoundSource, synth};
 pub use glam::{Affine2, Vec2, vec2};
 pub use input::{Input, InputEvent, Key, MouseButton};
 pub use math::{Color, Transform2D};
-pub use node::{Node, NodeData, NodeKind, Shape2D};
+pub use node::{AnimatedSprite, Node, NodeData, NodeKind, Shape2D, SpriteAnimation};
 pub use render_list::{DrawItem, DrawList, DrawShape};
 pub use scene::{NodeId, SceneTree};
 pub use script::{Ctx, Script};
+pub use text::{FontId, Fonts, HAlign, PlacedGlyph};
 pub use texture::{TextureId, TextureUpload, Textures};
 pub use variant::Variant;
 
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Color, Ctx, Input, Key, MouseButton, Node, NodeId, NodeKind, SceneTree, Script, Shape2D,
-        TextureId, Transform2D, Variant, Vec2, vec2,
+        Color, Ctx, FontId, HAlign, Input, Key, MouseButton, Node, NodeId, NodeKind, SceneTree,
+        Script, Shape2D, SoundId, TextureId, Transform2D, Variant, Vec2, synth, vec2,
     };
 }

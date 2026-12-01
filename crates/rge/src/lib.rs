@@ -25,10 +25,12 @@
 //! ```
 //!
 //! The engine is split into crates:
-//! * [`rge_core`]: scene tree, nodes, scripts, signals, input, areas (no GPU, fully testable)
+//! * [`rge_core`]: scene tree, nodes, scripts, signals, input, areas, text,
+//!   animation and the audio API (no GPU or audio device, fully testable)
 //! * [`rge_render`]: wgpu batch renderer
-//! * `rge` (this crate): window, main loop and re-exports
+//! * `rge` (this crate): window, main loop, audio playback (kira) and re-exports
 
+mod audio;
 mod keymap;
 
 use std::sync::Arc;
@@ -117,6 +119,7 @@ struct Gfx {
 
 struct App {
     config: AppConfig,
+    audio: Option<audio::AudioBackend>,
     setup: Option<Setup>,
     tree: SceneTree,
     gfx: Option<Gfx>,
@@ -140,6 +143,7 @@ pub fn run(
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
         config,
+        audio: None,
         setup: Some(Box::new(setup)),
         tree: SceneTree::new(),
         gfx: None,
@@ -172,6 +176,7 @@ impl App {
         self.tree
             .set_viewport_size(vec2(logical.width, logical.height));
 
+        self.audio = Some(audio::AudioBackend::new());
         if let Some(setup) = self.setup.take() {
             setup(&mut self.tree);
         }
@@ -198,6 +203,9 @@ impl App {
             self.accumulator -= fixed;
         }
         self.tree.process_step(delta);
+        if let Some(audio) = &mut self.audio {
+            audio.update(&mut self.tree);
+        }
 
         let list = self.tree.draw_list();
         let uploads = self.tree.textures.take_pending();

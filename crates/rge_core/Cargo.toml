@@ -11,3 +11,10 @@ authors.workspace = true
 [dependencies]
 glam.workspace = true
 log.workspace = true
+fontdue.workspace = true
+image = { workspace = true, optional = true }
+
+[features]
+default = ["image"]
+# PNG/JPEG loading via the `image` crate.
+image = ["dep:image"]

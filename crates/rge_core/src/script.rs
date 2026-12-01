@@ -2,7 +2,7 @@ use std::any::Any;
 
 use glam::Vec2;
 
-use crate::{Input, Node, NodeData, NodeId, SceneTree, Variant};
+use crate::{Input, Node, NodeData, NodeId, NodeKind, SceneTree, SoundId, Variant};
 
 /// Game logic attached to a node, like a GDScript.
 ///
@@ -102,6 +102,30 @@ impl<'a> Ctx<'a> {
     /// Borrows another node's script as its concrete type.
     pub fn script_of<T: Script>(&mut self, id: NodeId) -> Option<&mut T> {
         self.tree.script_mut::<T>(id)
+    }
+
+    /// Plays a one-shot sound effect.
+    pub fn play_sound(&mut self, sound: SoundId) {
+        self.tree.audio.play(sound);
+    }
+
+    /// Plays an animation on this node, or on its `AnimatedSprite2D` at `path`
+    /// when this node is not one itself.
+    pub fn play_animation(&mut self, path: &str, name: &str) {
+        if let Some(id) = self.get_node(path) {
+            self.tree.play_animation(id, name);
+        }
+    }
+
+    /// Changes the text of a `Label` at `path` (`"."` for this node).
+    pub fn set_text(&mut self, path: &str, text: impl Into<String>) {
+        if let Some(NodeKind::Label { text: t, .. }) = self
+            .get_node(path)
+            .and_then(|id| self.tree.node_mut(id))
+            .map(|n| &mut n.kind)
+        {
+            *t = text.into();
+        }
     }
 
     /// Elapsed game time in seconds.

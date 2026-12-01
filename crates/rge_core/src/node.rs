@@ -1,12 +1,97 @@
 use glam::Vec2;
 
-use crate::{Color, NodeId, Script, TextureId, Transform2D};
+use crate::{Color, FontId, HAlign, NodeId, Script, SoundId, TextureId, Transform2D};
 
 /// Collision shape of an [`NodeKind::Area2D`], centered on the node.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape2D {
     Circle { radius: f32 },
     Rect { size: Vec2 },
+}
+
+/// A named frame sequence of an [`AnimatedSprite`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpriteAnimation {
+    /// Cell indices into the sprite sheet, row-major (`0` is the top-left cell).
+    pub frames: Vec<u32>,
+    /// Frames per second.
+    pub fps: f32,
+    pub looping: bool,
+}
+
+/// State of an [`NodeKind::AnimatedSprite2D`]: a sprite sheet plus named animations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimatedSprite {
+    pub texture: TextureId,
+    pub size: Vec2,
+    pub modulate: Color,
+    pub centered: bool,
+    pub flip_h: bool,
+    /// Number of columns and rows in the sprite sheet.
+    pub hframes: u32,
+    pub vframes: u32,
+    pub animations: Vec<(String, SpriteAnimation)>,
+    /// Name of the current animation.
+    pub animation: String,
+    /// Index into the current animation's `frames`.
+    pub frame: usize,
+    pub(crate) elapsed: f32,
+    pub playing: bool,
+}
+
+impl AnimatedSprite {
+    pub fn current(&self) -> Option<&SpriteAnimation> {
+        self.animations
+            .iter()
+            .find(|(n, _)| *n == self.animation)
+            .map(|(_, a)| a)
+    }
+
+    /// Texture coordinates of the frame being shown.
+    pub fn frame_uv(&self) -> [f32; 4] {
+        let cell = self
+            .current()
+            .and_then(|a| a.frames.get(self.frame))
+            .copied()
+            .unwrap_or(0);
+        let (h, v) = (self.hframes.max(1), self.vframes.max(1));
+        let (col, row) = (cell % h, (cell / h).min(v - 1));
+        let (w, hh) = (1.0 / h as f32, 1.0 / v as f32);
+        let (mut u0, mut u1) = (col as f32 * w, (col + 1) as f32 * w);
+        if self.flip_h {
+            std::mem::swap(&mut u0, &mut u1);
+        }
+        [u0, row as f32 * hh, u1, (row + 1) as f32 * hh]
+    }
+
+    /// Advances the animation. Returns true when a non-looping animation just finished.
+    pub(crate) fn advance(&mut self, delta: f32) -> bool {
+        if !self.playing {
+            return false;
+        }
+        let Some(anim) = self.current() else {
+            return false;
+        };
+        let (count, fps, looping) = (anim.frames.len(), anim.fps, anim.looping);
+        if count == 0 || fps <= 0.0 {
+            return false;
+        }
+        self.elapsed += delta;
+        let step = 1.0 / fps;
+        while self.elapsed >= step {
+            self.elapsed -= step;
+            if self.frame + 1 < count {
+                self.frame += 1;
+            } else if looping {
+                self.frame = 0;
+            } else {
+                self.playing = false;
+                self.elapsed = 0.0;
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// The built-in type of a node. Mirrors Godot's core node classes.
@@ -42,12 +127,38 @@ pub enum NodeKind {
         time_left: f32,
         running: bool,
     },
+    /// Draws text. The node's origin is the top of the first line; `align`
+    /// places each line to the right of, centered on, or left of the origin.
+    Label {
+        text: String,
+        font: FontId,
+        font_size: f32,
+        color: Color,
+        align: HAlign,
+    },
+    /// Draws its subtree in screen space, ignoring the camera, for HUDs and menus.
+    /// The world is layer 0; higher layers draw on top.
+    CanvasLayer { layer: i32 },
+    /// Plays frame animations from a sprite sheet. Emits `animation_finished`.
+    AnimatedSprite2D(Box<AnimatedSprite>),
+    /// Plays a sound. Emits `finished` when playback ends.
+    AudioStreamPlayer {
+        stream: Option<SoundId>,
+        volume_db: f32,
+        pitch_scale: f32,
+        autoplay: bool,
+        playing: bool,
+    },
 }
 
 impl NodeKind {
-    /// Whether the node has a 2D transform (everything except `Node` and `Timer`).
+    /// Whether the node has a 2D transform (everything except `Node`, `Timer`
+    /// and `AudioStreamPlayer`).
     pub fn is_2d(&self) -> bool {
-        !matches!(self, NodeKind::Node | NodeKind::Timer { .. })
+        !matches!(
+            self,
+            NodeKind::Node | NodeKind::Timer { .. } | NodeKind::AudioStreamPlayer { .. }
+        )
     }
 
     /// Human readable class name, like Godot's `get_class()`.
@@ -61,6 +172,10 @@ impl NodeKind {
             NodeKind::Camera2D { .. } => "Camera2D",
             NodeKind::Area2D { .. } => "Area2D",
             NodeKind::Timer { .. } => "Timer",
+            NodeKind::Label { .. } => "Label",
+            NodeKind::CanvasLayer { .. } => "CanvasLayer",
+            NodeKind::AnimatedSprite2D(_) => "AnimatedSprite2D",
+            NodeKind::AudioStreamPlayer { .. } => "AudioStreamPlayer",
         }
     }
 }
@@ -205,7 +320,140 @@ impl Node {
         )
     }
 
+    /// A text label using the default font.
+    pub fn label(
+        name: impl Into<String>,
+        text: impl Into<String>,
+        font_size: f32,
+        color: Color,
+    ) -> Self {
+        Self::new(
+            name,
+            NodeKind::Label {
+                text: text.into(),
+                font: FontId::DEFAULT,
+                font_size,
+                color,
+                align: HAlign::Left,
+            },
+        )
+    }
+
+    /// A screen-space layer for UI. Children ignore the camera.
+    pub fn canvas_layer(name: impl Into<String>, layer: i32) -> Self {
+        Self::new(name, NodeKind::CanvasLayer { layer })
+    }
+
+    /// An animated sprite over a sheet of `hframes` x `vframes` equally sized cells.
+    /// Add animations with [`Node::with_animation`].
+    pub fn animated_sprite(
+        name: impl Into<String>,
+        texture: TextureId,
+        size: Vec2,
+        hframes: u32,
+        vframes: u32,
+    ) -> Self {
+        Self::new(
+            name,
+            NodeKind::AnimatedSprite2D(Box::new(AnimatedSprite {
+                texture,
+                size,
+                modulate: Color::WHITE,
+                centered: true,
+                flip_h: false,
+                hframes,
+                vframes,
+                animations: Vec::new(),
+                animation: String::new(),
+                frame: 0,
+                elapsed: 0.0,
+                playing: false,
+            })),
+        )
+    }
+
+    /// A sound player. Set `autoplay` with [`Node::with_autoplay`] or call
+    /// `SceneTree::play_audio`.
+    pub fn audio_player(name: impl Into<String>, stream: SoundId) -> Self {
+        Self::new(
+            name,
+            NodeKind::AudioStreamPlayer {
+                stream: Some(stream),
+                volume_db: 0.0,
+                pitch_scale: 1.0,
+                autoplay: false,
+                playing: false,
+            },
+        )
+    }
+
     // ----- builder methods -----
+
+    /// Sets a `Label`'s horizontal alignment.
+    pub fn with_align(mut self, align: HAlign) -> Self {
+        if let NodeKind::Label { align: a, .. } = &mut self.kind {
+            *a = align;
+        }
+        self
+    }
+
+    /// Sets a `Label`'s font.
+    pub fn with_font(mut self, font: FontId) -> Self {
+        if let NodeKind::Label { font: f, .. } = &mut self.kind {
+            *f = font;
+        }
+        self
+    }
+
+    /// Adds an animation to an `AnimatedSprite2D`. The first one added starts playing.
+    pub fn with_animation(
+        mut self,
+        name: impl Into<String>,
+        frames: impl Into<Vec<u32>>,
+        fps: f32,
+        looping: bool,
+    ) -> Self {
+        if let NodeKind::AnimatedSprite2D(sprite) = &mut self.kind {
+            let name = name.into();
+            if sprite.animations.is_empty() {
+                sprite.animation = name.clone();
+                sprite.playing = true;
+            }
+            sprite.animations.push((
+                name,
+                SpriteAnimation {
+                    frames: frames.into(),
+                    fps,
+                    looping,
+                },
+            ));
+        }
+        self
+    }
+
+    /// Mirrors an `AnimatedSprite2D` horizontally.
+    pub fn with_flip_h(mut self, flip: bool) -> Self {
+        if let NodeKind::AnimatedSprite2D(sprite) = &mut self.kind {
+            sprite.flip_h = flip;
+        }
+        self
+    }
+
+    /// Starts an `AudioStreamPlayer` as soon as it enters the tree.
+    pub fn with_autoplay(mut self, autoplay: bool) -> Self {
+        if let NodeKind::AudioStreamPlayer { autoplay: a, .. } = &mut self.kind {
+            *a = autoplay;
+        }
+        self
+    }
+
+    /// Volume of an `AudioStreamPlayer` in decibels (0 = unchanged, -6 ≈ half).
+    pub fn with_volume_db(mut self, volume_db: f32) -> Self {
+        if let NodeKind::AudioStreamPlayer { volume_db: v, .. } = &mut self.kind {
+            *v = volume_db;
+        }
+        self
+    }
 
     pub fn with_position(mut self, position: Vec2) -> Self {
         self.transform.position = position;

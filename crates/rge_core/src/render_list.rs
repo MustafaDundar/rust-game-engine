@@ -19,6 +19,10 @@ pub struct DrawItem {
     /// Texture coordinates `[u0, v0, u1, v1]`.
     pub uv: [f32; 4],
     pub z: i32,
+    /// Canvas layer (0 = world). Items are sorted by layer, then z.
+    pub layer: i32,
+    /// Drawn in window coordinates, ignoring the camera (inside a `CanvasLayer`).
+    pub screen_space: bool,
 }
 
 /// Everything the renderer needs for one frame, produced by [`crate::SceneTree::draw_list`].

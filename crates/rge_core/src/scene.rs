@@ -5,8 +5,8 @@ use glam::{Affine2, Vec2};
 use crate::physics::WorldShape;
 use crate::script::downcast_mut;
 use crate::{
-    Color, Ctx, DrawItem, DrawList, DrawShape, Input, Node, NodeData, NodeKind, Script, Textures,
-    Transform2D, Variant,
+    Audio, Color, Ctx, DrawItem, DrawList, DrawShape, Fonts, Input, Node, NodeData, NodeKind,
+    Script, Textures, Transform2D, Variant,
 };
 
 /// Handle to a node. Stays safe to use after the node is freed: lookups just return `None`.
@@ -53,6 +53,8 @@ pub struct SceneTree {
     overlaps: HashSet<(NodeId, NodeId)>,
     pub input: Input,
     pub textures: Textures,
+    pub fonts: Fonts,
+    pub audio: Audio,
     /// Background color of the window.
     pub clear_color: Color,
     viewport_size: Vec2,
@@ -101,6 +103,8 @@ impl SceneTree {
             overlaps: HashSet::new(),
             input: Input::default(),
             textures: Textures::default(),
+            fonts: Fonts::default(),
+            audio: Audio::default(),
             clear_color: Color::hex(0x1e1e24),
             viewport_size: Vec2::new(1280.0, 720.0),
             time: 0.0,
@@ -407,6 +411,9 @@ impl SceneTree {
         if !node.kind.is_2d() {
             return Affine2::IDENTITY;
         }
+        if matches!(node.kind, NodeKind::CanvasLayer { .. }) {
+            return node.transform.to_affine();
+        }
         let parent = node
             .parent
             .map(|p| self.global_transform(p))
@@ -425,10 +432,10 @@ impl SceneTree {
         let mut stack = vec![(id, parent_global)];
         while let Some((n, parent_global)) = stack.pop() {
             let Some(d) = self.node_mut(n) else { continue };
-            d.global = if d.kind.is_2d() {
-                parent_global * d.transform.to_affine()
-            } else {
-                Affine2::IDENTITY
+            d.global = match d.kind {
+                NodeKind::CanvasLayer { .. } => d.transform.to_affine(),
+                _ if d.kind.is_2d() => parent_global * d.transform.to_affine(),
+                _ => Affine2::IDENTITY,
             };
             let g = d.global;
             let children = d.children.clone();
@@ -552,6 +559,12 @@ impl SceneTree {
                     *time_left = *wait_time;
                     *running = true;
                 }
+                if matches!(
+                    node.kind,
+                    NodeKind::AudioStreamPlayer { autoplay: true, .. }
+                ) {
+                    self.play_audio(id);
+                }
                 self.call_script(id, |s, ctx| s.ready(ctx));
             }
         }
@@ -587,6 +600,7 @@ impl SceneTree {
     pub fn process_step(&mut self, delta: f32) {
         self.flush_ready();
         self.update_timers(delta);
+        self.update_animations(delta);
         self.flush_signals();
         for id in self.active_nodes() {
             if self.node(id).is_some_and(|n| !n.queued_for_free) {
@@ -617,6 +631,13 @@ impl SceneTree {
         // exit_tree: children before parents.
         for &n in subtree.iter().rev() {
             self.call_script(n, |s, ctx| s.exit_tree(ctx));
+        }
+        for &n in &subtree {
+            if let Some(NodeKind::AudioStreamPlayer { playing: true, .. }) =
+                self.node(n).map(|d| &d.kind)
+            {
+                self.audio.push(crate::AudioCommand::Stop { player: n });
+            }
         }
         if let Some(parent) = self.node(id).and_then(|n| n.parent)
             && let Some(p) = self.node_mut(parent)
@@ -799,64 +820,259 @@ impl SceneTree {
     }
 
     /// Builds the list of quads to draw this frame, sorted back to front.
-    pub fn draw_list(&self) -> DrawList {
+    ///
+    /// Takes `&mut self` because text glyphs are rasterized into the font
+    /// atlas the first time they are drawn.
+    pub fn draw_list(&mut self) -> DrawList {
+        struct Ctx2 {
+            z: i32,
+            layer: i32,
+            screen: bool,
+        }
+        struct TextJob {
+            order: usize,
+            global: Affine2,
+            ctx: Ctx2,
+            text: String,
+            font: crate::FontId,
+            size: f32,
+            color: Color,
+            align: crate::HAlign,
+        }
+
         let (camera_center, camera_zoom) = self.camera_view();
-        let mut items = Vec::new();
-        // (node, inherited z) — invisible nodes hide their whole subtree.
-        let mut stack = vec![(self.root, 0)];
-        while let Some((id, parent_z)) = stack.pop() {
+        // (sort key, item). The key is (layer, z, tree order) so ties keep tree order.
+        let mut items: Vec<((i32, i32, usize), DrawItem)> = Vec::new();
+        let mut texts = Vec::new();
+        let mut order = 0usize;
+        let mut stack = vec![(
+            self.root,
+            Ctx2 {
+                z: 0,
+                layer: 0,
+                screen: false,
+            },
+        )];
+        while let Some((id, parent)) = stack.pop() {
             let Some(n) = self.node(id) else { continue };
             if !n.visible || n.queued_for_free {
                 continue;
             }
-            let z = parent_z + n.z_index;
+            order += 1;
+            let ctx = match n.kind {
+                // A CanvasLayer starts a fresh screen-space context.
+                NodeKind::CanvasLayer { layer } => Ctx2 {
+                    z: 0,
+                    layer,
+                    screen: true,
+                },
+                _ => Ctx2 {
+                    z: parent.z + n.z_index,
+                    ..parent
+                },
+            };
             let quad = |size: Vec2, offset: Vec2| {
                 n.global * Affine2::from_scale_angle_translation(size, 0.0, offset)
             };
-            let item = match n.kind {
+            let item = |transform, color, texture, shape, uv| DrawItem {
+                transform,
+                color,
+                texture,
+                shape,
+                uv,
+                z: ctx.z,
+                layer: ctx.layer,
+                screen_space: ctx.screen,
+            };
+            let drawn = match &n.kind {
                 NodeKind::Sprite2D {
                     texture,
                     size,
                     modulate,
                     centered,
                     uv_rect,
-                } => Some(DrawItem {
-                    transform: quad(size, if centered { -size * 0.5 } else { Vec2::ZERO }),
-                    color: modulate,
-                    texture,
-                    shape: DrawShape::Rect,
-                    uv: uv_rect,
-                    z,
-                }),
-                NodeKind::ColorRect { size, color } => Some(DrawItem {
-                    transform: quad(size, Vec2::ZERO),
+                } => Some(item(
+                    quad(*size, if *centered { -*size * 0.5 } else { Vec2::ZERO }),
+                    *modulate,
+                    *texture,
+                    DrawShape::Rect,
+                    *uv_rect,
+                )),
+                NodeKind::AnimatedSprite2D(s) => Some(item(
+                    quad(
+                        s.size,
+                        if s.centered {
+                            -s.size * 0.5
+                        } else {
+                            Vec2::ZERO
+                        },
+                    ),
+                    s.modulate,
+                    s.texture,
+                    DrawShape::Rect,
+                    s.frame_uv(),
+                )),
+                NodeKind::ColorRect { size, color } => Some(item(
+                    quad(*size, Vec2::ZERO),
+                    *color,
+                    crate::TextureId::WHITE,
+                    DrawShape::Rect,
+                    [0.0, 0.0, 1.0, 1.0],
+                )),
+                NodeKind::Circle2D { radius, color } => Some(item(
+                    quad(Vec2::splat(radius * 2.0), Vec2::splat(-radius)),
+                    *color,
+                    crate::TextureId::WHITE,
+                    DrawShape::Circle,
+                    [0.0, 0.0, 1.0, 1.0],
+                )),
+                NodeKind::Label {
+                    text,
+                    font,
+                    font_size,
                     color,
-                    texture: crate::TextureId::WHITE,
-                    shape: DrawShape::Rect,
-                    uv: [0.0, 0.0, 1.0, 1.0],
-                    z,
-                }),
-                NodeKind::Circle2D { radius, color } => Some(DrawItem {
-                    transform: quad(Vec2::splat(radius * 2.0), Vec2::splat(-radius)),
-                    color,
-                    texture: crate::TextureId::WHITE,
-                    shape: DrawShape::Circle,
-                    uv: [0.0, 0.0, 1.0, 1.0],
-                    z,
-                }),
+                    align,
+                } => {
+                    texts.push(TextJob {
+                        order,
+                        global: n.global,
+                        ctx: Ctx2 { ..ctx },
+                        text: text.clone(),
+                        font: *font,
+                        size: *font_size,
+                        color: *color,
+                        align: *align,
+                    });
+                    None
+                }
                 _ => None,
             };
-            items.extend(item);
-            stack.extend(n.children.iter().rev().map(|&c| (c, z)));
+            if let Some(d) = drawn {
+                items.push(((ctx.layer, ctx.z, order), d));
+            }
+            let children: Vec<_> = n.children.iter().rev().copied().collect();
+            for c in children {
+                stack.push((c, Ctx2 { ..ctx }));
+            }
         }
-        // Stable sort keeps tree order for equal z.
-        items.sort_by_key(|i| i.z);
+
+        if !texts.is_empty() {
+            let atlas = self.fonts.atlas_texture(&mut self.textures);
+            for job in texts {
+                for g in self.fonts.layout(job.font, &job.text, job.size, job.align) {
+                    items.push((
+                        (job.ctx.layer, job.ctx.z, job.order),
+                        DrawItem {
+                            transform: job.global
+                                * Affine2::from_scale_angle_translation(g.size, 0.0, g.position),
+                            color: job.color,
+                            texture: atlas,
+                            shape: DrawShape::Rect,
+                            uv: g.uv,
+                            z: job.ctx.z,
+                            layer: job.ctx.layer,
+                            screen_space: job.ctx.screen,
+                        },
+                    ));
+                }
+            }
+            self.fonts.flush(&mut self.textures);
+        }
+
+        // Stable sort: glyphs of one label keep their order.
+        items.sort_by_key(|(key, _)| *key);
         DrawList {
             clear_color: self.clear_color,
             camera_center,
             camera_zoom,
             viewport: self.viewport_size,
-            items,
+            items: items.into_iter().map(|(_, i)| i).collect(),
+        }
+    }
+
+    /// Size of `text` drawn with `font` at `size` pixels.
+    pub fn measure_text(&mut self, font: crate::FontId, text: &str, size: f32) -> Vec2 {
+        self.fonts.measure(font, text, size)
+    }
+
+    // ------------------------------------------------------------------
+    // Animation and audio
+    // ------------------------------------------------------------------
+
+    fn update_animations(&mut self, delta: f32) {
+        for id in self.active_nodes() {
+            let finished = match self.node_mut(id).map(|n| &mut n.kind) {
+                Some(NodeKind::AnimatedSprite2D(s)) => s.advance(delta),
+                _ => false,
+            };
+            if finished {
+                self.emit_signal(id, "animation_finished", []);
+            }
+        }
+    }
+
+    /// Plays animation `name` on an `AnimatedSprite2D` from its first frame.
+    /// Does nothing if that animation is already playing.
+    pub fn play_animation(&mut self, id: NodeId, name: &str) {
+        if let Some(NodeKind::AnimatedSprite2D(s)) = self.node_mut(id).map(|n| &mut n.kind) {
+            if s.playing && s.animation == name {
+                return;
+            }
+            if !s.animations.iter().any(|(n, _)| n == name) {
+                log::warn!("play_animation: no animation named '{name}'");
+                return;
+            }
+            s.animation = name.to_owned();
+            s.frame = 0;
+            s.elapsed = 0.0;
+            s.playing = true;
+        }
+    }
+
+    pub fn stop_animation(&mut self, id: NodeId) {
+        if let Some(NodeKind::AnimatedSprite2D(s)) = self.node_mut(id).map(|n| &mut n.kind) {
+            s.playing = false;
+        }
+    }
+
+    /// Starts an `AudioStreamPlayer`.
+    pub fn play_audio(&mut self, id: NodeId) {
+        let Some(NodeKind::AudioStreamPlayer {
+            stream: Some(sound),
+            volume_db,
+            pitch_scale,
+            playing,
+            ..
+        }) = self.node_mut(id).map(|n| &mut n.kind)
+        else {
+            return;
+        };
+        *playing = true;
+        let command = crate::AudioCommand::Play {
+            sound: *sound,
+            volume_db: *volume_db,
+            pitch: *pitch_scale,
+            player: Some(id),
+        };
+        self.audio.push(command);
+    }
+
+    pub fn stop_audio(&mut self, id: NodeId) {
+        if let Some(NodeKind::AudioStreamPlayer { playing, .. }) =
+            self.node_mut(id).map(|n| &mut n.kind)
+        {
+            *playing = false;
+            self.audio.push(crate::AudioCommand::Stop { player: id });
+        }
+    }
+
+    /// Called by the audio backend when a player's sound ends; emits `finished`.
+    pub fn notify_audio_finished(&mut self, id: NodeId) {
+        if let Some(NodeKind::AudioStreamPlayer { playing, .. }) =
+            self.node_mut(id).map(|n| &mut n.kind)
+        {
+            *playing = false;
+            self.emit_signal(id, "finished", []);
         }
     }
 

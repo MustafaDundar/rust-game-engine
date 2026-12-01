@@ -70,6 +70,61 @@ impl Textures {
         id
     }
 
+    /// Replaces the pixels of an existing texture (e.g. a font atlas that gained glyphs).
+    ///
+    /// # Panics
+    /// Panics if `rgba.len() != width * height * 4`.
+    pub fn update_rgba(
+        &mut self,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        pixelated: bool,
+    ) {
+        assert_eq!(
+            rgba.len(),
+            (width * height * 4) as usize,
+            "RGBA buffer size mismatch"
+        );
+        // A newer upload for the same texture supersedes any that is still pending.
+        self.pending.retain(|u| u.id != id);
+        if let Some(size) = self.sizes.get_mut(id.0 as usize) {
+            *size = (width, height);
+        }
+        self.pending.push(TextureUpload {
+            id,
+            width,
+            height,
+            rgba,
+            pixelated,
+        });
+    }
+
+    /// Loads a PNG or JPEG file.
+    #[cfg(feature = "image")]
+    pub fn load(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+        pixelated: bool,
+    ) -> Result<TextureId, image::ImageError> {
+        let img = image::open(path)?.to_rgba8();
+        let (w, h) = img.dimensions();
+        Ok(self.create_rgba(w, h, img.into_raw(), pixelated))
+    }
+
+    /// Decodes a PNG or JPEG from memory, e.g. from `include_bytes!`.
+    #[cfg(feature = "image")]
+    pub fn load_from_memory(
+        &mut self,
+        bytes: &[u8],
+        pixelated: bool,
+    ) -> Result<TextureId, image::ImageError> {
+        let img = image::load_from_memory(bytes)?.to_rgba8();
+        let (w, h) = img.dimensions();
+        Ok(self.create_rgba(w, h, img.into_raw(), pixelated))
+    }
+
     /// Creates a two-color checkerboard, handy as a placeholder texture.
     pub fn checkerboard(&mut self, size: u32, cell: u32, a: [u8; 4], b: [u8; 4]) -> TextureId {
         let cell = cell.max(1);
@@ -95,5 +150,35 @@ impl Textures {
     /// Hands pending uploads to the renderer.
     pub fn take_pending(&mut self) -> Vec<TextureUpload> {
         std::mem::take(&mut self.pending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_replaces_pending_upload() {
+        let mut t = Textures::default();
+        let id = t.create_rgba(1, 1, vec![0; 4], false);
+        t.update_rgba(id, 2, 1, vec![255; 8], false);
+        let pending = t.take_pending();
+        assert_eq!(pending.len(), 1);
+        assert_eq!((pending[0].width, pending[0].height), (2, 1));
+        assert_eq!(t.size(id), Some((2, 1)));
+    }
+
+    #[cfg(feature = "image")]
+    #[test]
+    fn loads_png_from_memory() {
+        // Encode a 2x1 PNG with the image crate, then load it back.
+        let mut png = Vec::new();
+        let img = image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut t = Textures::default();
+        let id = t.load_from_memory(&png, true).unwrap();
+        assert_eq!(t.size(id), Some((2, 1)));
+        assert_eq!(t.take_pending()[0].rgba[..4], [255, 0, 0, 255]);
     }
 }

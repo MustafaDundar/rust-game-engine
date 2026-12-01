@@ -1,5 +1,6 @@
 //! Coin Collector — a tiny game that exercises most engine features:
 //! scene tree, scripts, signals, Timer, Area2D overlaps, groups, Camera2D,
+//! a CanvasLayer HUD with Labels, AnimatedSprite2D, generated sounds,
 //! procedural textures and the input action map.
 //!
 //! Run with: `cargo run --example coin_collector`
@@ -8,6 +9,15 @@
 use rge::prelude::*;
 
 const WORLD: Vec2 = Vec2::new(1600.0, 1000.0);
+const SAMPLE_RATE: u32 = 44_100;
+
+/// Sounds generated at startup and shared by scripts.
+#[derive(Clone, Copy)]
+struct Sounds {
+    coin: SoundId,
+    hit: SoundId,
+    spawn: SoundId,
+}
 
 // ---------------------------------------------------------------------------
 // Player
@@ -62,20 +72,8 @@ impl Script for Player {
 }
 
 // ---------------------------------------------------------------------------
-// Coin & Enemy
+// Enemy
 // ---------------------------------------------------------------------------
-
-struct Coin {
-    phase: f32,
-}
-
-impl Script for Coin {
-    fn process(&mut self, ctx: &mut Ctx, delta: f32) {
-        self.phase += delta * 4.0;
-        let s = 1.0 + self.phase.sin() * 0.12;
-        ctx.node().transform.scale = Vec2::splat(s);
-    }
-}
 
 struct Enemy {
     speed: f32,
@@ -101,7 +99,8 @@ struct Game {
     score: u32,
     best: u32,
     rng: u64,
-    coin_texture: TextureId,
+    coin_sheet: TextureId,
+    sounds: Sounds,
 }
 
 impl Game {
@@ -120,11 +119,16 @@ impl Game {
         )
     }
 
-    fn update_title(&self, ctx: &mut Ctx) {
-        ctx.tree.set_window_title(format!(
-            "Coin Collector — score {}  |  best {}",
-            self.score, self.best
-        ));
+    fn update_hud(&self, ctx: &mut Ctx) {
+        ctx.set_text("Hud/Score", format!("Score: {}", self.score));
+        ctx.set_text("Hud/Best", format!("Best: {}", self.best));
+    }
+
+    fn show_message(&self, ctx: &mut Ctx, text: &str) {
+        ctx.set_text("Hud/Message", text);
+        if let Some(timer) = ctx.get_node("MessageTimer") {
+            ctx.tree.start_timer(timer, None);
+        }
     }
 
     fn spawn_coin(&mut self, ctx: &mut Ctx) {
@@ -135,15 +139,26 @@ impl Game {
             return;
         }
         let pos = self.random_point();
-        let phase = self.random() * 6.0;
-        ctx.tree.add_child(
+        let id = ctx.tree.add_child(
             coins,
             Node::area("Coin", Shape2D::Circle { radius: 14.0 })
                 .with_position(pos)
                 .with_group("coins")
-                .with_script(Coin { phase })
-                .with_child(Node::sprite("Sprite", self.coin_texture, vec2(28.0, 28.0))),
+                .with_child(
+                    Node::animated_sprite("Sprite", self.coin_sheet, vec2(28.0, 28.0), 8, 1)
+                        .with_animation("spin", [0, 1, 2, 3, 4, 5, 6, 7], 12.0, true),
+                ),
         );
+        // Start each coin at a different frame so they do not spin in sync.
+        let start = (self.random() * 8.0) as usize;
+        if let Some(NodeKind::AnimatedSprite2D(s)) = ctx
+            .tree
+            .get_node_from(id, "Sprite")
+            .and_then(|s| ctx.tree.node_mut(s))
+            .map(|n| &mut n.kind)
+        {
+            s.frame = start.min(7);
+        }
     }
 
     fn spawn_enemy(&mut self, ctx: &mut Ctx) {
@@ -176,6 +191,7 @@ impl Game {
                     .with_position(vec2(-15.0, -15.0)),
             ),
         );
+        ctx.tree.audio.play_with(self.sounds.spawn, -8.0, 1.0);
     }
 
     fn reset(&mut self, ctx: &mut Ctx) {
@@ -186,7 +202,7 @@ impl Game {
             ctx.tree.node_mut(player).unwrap().transform.position = WORLD * 0.5;
         }
         self.score = 0;
-        self.update_title(ctx);
+        self.update_hud(ctx);
         self.spawn_enemy(ctx);
     }
 }
@@ -195,16 +211,19 @@ impl Script for Game {
     fn ready(&mut self, ctx: &mut Ctx) {
         // Children are ready before their parent, so they can be wired up here.
         let player = ctx.get_node("Player").expect("Player exists");
-        let timer = ctx.get_node("SpawnTimer").expect("SpawnTimer exists");
+        let spawn_timer = ctx.get_node("SpawnTimer").expect("SpawnTimer exists");
+        let message_timer = ctx.get_node("MessageTimer").expect("MessageTimer exists");
         ctx.connect(player, "coin_collected", "on_coin_collected");
         ctx.connect(player, "hit", "on_player_hit");
-        ctx.connect(timer, "timeout", "on_spawn_timer");
+        ctx.connect(spawn_timer, "timeout", "on_spawn_timer");
+        ctx.connect(message_timer, "timeout", "on_message_timeout");
 
         for _ in 0..6 {
             self.spawn_coin(ctx);
         }
         self.spawn_enemy(ctx);
-        self.update_title(ctx);
+        self.update_hud(ctx);
+        self.show_message(ctx, "Collect the coins!");
         log::info!("scene ready:\n{}", ctx.tree.tree_string());
     }
 
@@ -213,18 +232,79 @@ impl Script for Game {
             "on_coin_collected" => {
                 self.score += 1;
                 self.best = self.best.max(self.score);
-                self.update_title(ctx);
+                // Pitch rises a little with every coin.
+                let pitch = 1.0 + (self.score % 10) as f32 * 0.05;
+                ctx.tree.audio.play_with(self.sounds.coin, -4.0, pitch);
+                self.update_hud(ctx);
                 if self.score.is_multiple_of(5) {
                     self.spawn_enemy(ctx);
+                    self.show_message(ctx, "A new enemy appeared!");
                 }
             }
             "on_player_hit" => {
                 log::info!("caught! final score {}", self.score);
+                ctx.play_sound(self.sounds.hit);
+                let text = format!("Caught! You scored {}", self.score);
+                self.show_message(ctx, &text);
                 self.reset(ctx);
             }
             "on_spawn_timer" => self.spawn_coin(ctx),
+            "on_message_timeout" => ctx.set_text("Hud/Message", ""),
             _ => {}
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Generated assets
+// ---------------------------------------------------------------------------
+
+/// An 8-frame spinning coin sheet (8 cells of 16x16), drawn in code.
+fn coin_sheet() -> (u32, u32, Vec<u8>) {
+    const CELL: u32 = 16;
+    const FRAMES: u32 = 8;
+    let (w, h) = (CELL * FRAMES, CELL);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for f in 0..FRAMES {
+        // The coin's visible width follows |cos| as it spins.
+        let squash = (f as f32 / FRAMES as f32 * std::f32::consts::PI)
+            .cos()
+            .abs()
+            .max(0.15);
+        for y in 0..CELL {
+            for x in 0..CELL {
+                let p = vec2((x as f32 - 7.5) / squash, y as f32 - 7.5);
+                let d = p.length();
+                let px = if d > 7.6 {
+                    continue;
+                } else if d > 6.2 {
+                    [184, 120, 20, 255]
+                } else if p.x.abs() < 1.2 / squash.max(0.5) && (4..12).contains(&y) {
+                    [255, 245, 170, 255]
+                } else {
+                    [255, 196, 40, 255]
+                };
+                let i = ((y * w + f * CELL + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&px);
+            }
+        }
+    }
+    (w, h, rgba)
+}
+
+fn make_sounds(tree: &mut SceneTree) -> Sounds {
+    Sounds {
+        coin: tree.audio.load_pcm(
+            SAMPLE_RATE,
+            synth::sweep(SAMPLE_RATE, 0.12, 990.0, 1760.0, true),
+        ),
+        hit: tree
+            .audio
+            .load_pcm(SAMPLE_RATE, synth::noise(SAMPLE_RATE, 0.35, 42)),
+        spawn: tree.audio.load_pcm(
+            SAMPLE_RATE,
+            synth::sweep(SAMPLE_RATE, 0.25, 220.0, 110.0, true),
+        ),
     }
 }
 
@@ -232,35 +312,16 @@ impl Script for Game {
 // Scene setup
 // ---------------------------------------------------------------------------
 
-/// A 16x16 pixel-art coin generated in code.
-fn coin_pixels() -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(16 * 16 * 4);
-    for y in 0..16 {
-        for x in 0..16 {
-            let d = vec2(x as f32 - 7.5, y as f32 - 7.5).length();
-            let px = if d > 7.6 {
-                [0, 0, 0, 0]
-            } else if d > 6.2 {
-                [184, 120, 20, 255]
-            } else if (x == 6 || x == 7) && (4..12).contains(&y) {
-                [255, 245, 170, 255]
-            } else {
-                [255, 196, 40, 255]
-            };
-            rgba.extend_from_slice(&px);
-        }
-    }
-    rgba
-}
-
 fn main() {
     let config = AppConfig::new("Coin Collector").with_size(1024, 640);
     let result = rge::run(config, |tree| {
         tree.clear_color = Color::hex(0x101018);
-        let coin_texture = tree.textures.create_rgba(16, 16, coin_pixels(), true);
+        let (w, h, pixels) = coin_sheet();
+        let coin_sheet = tree.textures.create_rgba(w, h, pixels, true);
         let floor = tree
             .textures
             .checkerboard(64, 32, [40, 44, 60, 255], [34, 37, 52, 255]);
+        let sounds = make_sounds(tree);
 
         let root = tree.root();
         tree.add_child(
@@ -270,7 +331,8 @@ fn main() {
                     score: 0,
                     best: 0,
                     rng: 0x9e37_79b9_7f4a_7c15,
-                    coin_texture,
+                    coin_sheet,
+                    sounds,
                 })
                 .with_children([
                     // Floor: one big sprite repeating a 64px checker texture.
@@ -291,6 +353,19 @@ fn main() {
                             Node::camera("Camera"),
                         ]),
                     Node::timer("SpawnTimer", 1.2, false, true),
+                    Node::timer("MessageTimer", 2.0, true, false),
+                    // HUD: drawn in screen space, ignoring the camera.
+                    Node::canvas_layer("Hud", 1).with_children([
+                        Node::rect("Panel", vec2(170.0, 66.0), Color::rgba(0.0, 0.0, 0.0, 0.45))
+                            .with_position(vec2(12.0, 12.0)),
+                        Node::label("Score", "", 26.0, Color::hex(0xffd54f))
+                            .with_position(vec2(24.0, 16.0)),
+                        Node::label("Best", "", 18.0, Color::hex(0xb0bec5))
+                            .with_position(vec2(24.0, 48.0)),
+                        Node::label("Message", "", 30.0, Color::WHITE)
+                            .with_align(HAlign::Center)
+                            .with_position(vec2(512.0, 560.0)),
+                    ]),
                 ]),
         );
     });

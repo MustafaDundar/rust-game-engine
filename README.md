@@ -7,7 +7,9 @@ RGE is a small, open-source 2D game engine written in Rust. If you have used God
 feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with `ready` /
 `process` / `physics_process` callbacks, and connect nodes with **signals**.
 
-![Coin Collector demo](docs/screenshot.png)
+| Coin Collector | Showcase |
+|---|---|
+| ![Coin Collector demo](docs/screenshot.png) | ![Showcase demo](docs/showcase.png) |
 
 > ⚠️ Early stage (v0.1). The API will change.
 
@@ -15,12 +17,22 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 
 - **Scene tree**: nodes with names, paths (`"Player/Sprite"`, `"../Hud"`, `"/root/Main"`),
   groups, reparenting, deferred `queue_free`, and Godot-style unique names (`Coin`, `Coin2`, …)
-- **Built-in nodes**: `Node`, `Node2D`, `Sprite2D`, `ColorRect`, `Circle2D`, `Camera2D`,
-  `Area2D`, `Timer`
+- **Built-in nodes**: `Node`, `Node2D`, `Sprite2D`, `AnimatedSprite2D`, `ColorRect`, `Circle2D`,
+  `Label`, `Camera2D`, `CanvasLayer`, `Area2D`, `Timer`, `AudioStreamPlayer`
 - **Scripts**: implement the `Script` trait and get `ready`, `process`, `physics_process`,
   `on_signal` and `exit_tree` callbacks
 - **Signals**: `emit_signal` / `connect` with typed `Variant` arguments, plus built-in
-  `timeout`, `area_entered` and `area_exited` signals
+  `timeout`, `area_entered`, `area_exited`, `animation_finished` and `finished` signals
+- **Text**: `Label` with left, center and right alignment, multi-line text, and custom TTF/OTF
+  fonts. Text uses a glyph atlas built with fontdue. The bundled default font is Fira Sans, which
+  covers Turkish, Greek and Cyrillic characters
+- **UI layers**: `CanvasLayer` draws HUDs and menus in screen space, unaffected by the camera
+- **Sprite-sheet animation**: `AnimatedSprite2D` with named animations, looping or one-shot, and
+  `flip_h`
+- **Images**: load PNG or JPEG with `textures.load("player.png", pixelated)`
+- **Audio**: one-shot sounds and `AudioStreamPlayer` with volume and pitch, played through kira.
+  Supports WAV, OGG, MP3 and FLAC. A `synth` module generates retro sound effects in code. If no
+  audio device is found, the game runs silently
 - **Input map**: named actions (`ui_left`, `jump`, …), `get_axis`, `get_vector`, just-pressed
   and just-released state
 - **Fixed-step physics loop** (60 Hz by default) with a variable-rate render loop
@@ -34,13 +46,13 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 ```bash
 git clone https://github.com/MustafaDundar/rust-game-engine
 cd rust-game-engine
-cargo run --example coin_collector
+cargo run --example coin_collector   # move with arrows/WASD, Esc quits
+cargo run --example showcase         # text, animation, mouse, zoom
 ```
 
-Move with the arrow keys or WASD, and press Esc to quit.
-
-You need a recent stable Rust toolchain (1.88 or newer). On Linux, install your distribution's
-Vulkan or GL drivers.
+You need a recent stable Rust toolchain (1.88 or newer). On Linux, also install the ALSA headers
+and your distribution's Vulkan or GL drivers, for example
+`sudo apt install libasound2-dev mesa-vulkan-drivers`.
 
 ## A minimal game
 
@@ -73,6 +85,27 @@ fn main() {
 }
 ```
 
+### Text, HUD and sound
+
+```rust
+let coin = tree.audio.load_file("assets/coin.ogg");
+let hero = tree.textures.load("assets/hero.png", true)?;
+
+Node::node2d("Main").with_children([
+    Node::animated_sprite("Hero", hero, vec2(64.0, 64.0), 4, 2)
+        .with_animation("idle", [0, 1, 2, 3], 6.0, true)
+        .with_animation("attack", [4, 5, 6, 7], 12.0, false),
+    Node::canvas_layer("Hud", 1).with_child(
+        Node::label("Score", "Score: 0", 24.0, Color::WHITE).with_position(vec2(16.0, 16.0)),
+    ),
+]);
+
+// In a script:
+ctx.set_text("Hud/Score", format!("Score: {score}"));
+ctx.play_sound(coin);
+ctx.play_animation("Hero", "attack");
+```
+
 ### Signals
 
 ```rust
@@ -94,29 +127,36 @@ impl Script for Main {
 
 | Crate        | What it does                                                             |
 |--------------|--------------------------------------------------------------------------|
-| `rge_core`   | Scene tree, nodes, scripts, signals, input, areas, draw list. No GPU.     |
-| `rge_render` | wgpu renderer that turns a `DrawList` into instanced draw calls           |
-| `rge`        | Window and main loop (winit), plus re-exports. This is the crate games use |
+| `rge_core`   | Scene tree, nodes, scripts, signals, input, areas, text layout, animation and the audio API. No GPU or audio device needed |
+| `rge_render` | wgpu renderer that turns a `DrawList` into instanced draw calls, with separate world and screen projections |
+| `rge`        | Window and main loop (winit), audio playback (kira), plus re-exports. This is the crate games use |
 
 How a frame runs:
 
 1. Window events update `Input`.
 2. `physics_step` runs at a fixed rate: `physics_process`, then transforms, then area overlaps,
    then signals, then frees.
-3. `process_step` runs once per frame: timers, then `process`, then signals, then frees.
-4. `draw_list()` collects the visible nodes sorted by z, and the renderer draws them.
+3. `process_step` runs once per frame: timers and animations, then `process`, then signals, then
+   frees.
+4. The audio backend plays queued sounds and reports finished players.
+5. `draw_list()` collects the visible nodes sorted by canvas layer and z, and lays out text into
+   the glyph atlas. The renderer then draws them.
 
 Signals are **deferred**: handlers run right after the current batch of callbacks. That way a
 handler never runs while another script is mutably borrowed.
 
 ## Roadmap
 
-- [ ] PNG and image loading (`image` crate)
-- [ ] Text rendering and a basic UI (`Label`, `Button`)
-- [ ] Audio (`AudioStreamPlayer`)
+- [x] PNG and JPEG loading
+- [x] Text rendering (`Label`) with a bundled font
+- [x] Screen-space UI layers (`CanvasLayer`)
+- [x] Audio (`AudioStreamPlayer`, one-shot sounds, generated effects)
+- [x] Sprite sheets and `AnimatedSprite2D`
+- [ ] UI controls (`Button`, `Panel`, anchors and containers)
 - [ ] Physics bodies (`CharacterBody2D` with `move_and_slide`, static colliders)
-- [ ] Sprite sheets and `AnimatedSprite2D`
+- [ ] Tweens (`create_tween()`) and particles
 - [ ] Scene files (load and save a tree from RON or JSON)
+- [ ] Crisp zoomed text (SDF fonts)
 - [ ] Tilemaps
 - [ ] Web (WASM) and Android/iOS targets
 - [ ] An editor
@@ -128,7 +168,9 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 RGE, Rust ile yazılmış, Godot'dan esinlenen açık kaynaklı bir 2D oyun motorudur. Oyunlar
 düğümlerden (node) oluşan bir sahne ağacıyla kurulur. Düğümlere `ready`, `process` ve
 `physics_process` çağrıları alan script'ler eklenir, düğümler birbiriyle sinyallerle konuşur.
-Örnek oyunu çalıştırmak için `cargo run --example coin_collector` komutunu kullanın.
+Yazı (Türkçe karakter desteğiyle), arayüz katmanı, sprite animasyonu, PNG yükleme ve ses de
+destekleniyor. Örnekleri çalıştırmak için `cargo run --example coin_collector` ve
+`cargo run --example showcase` komutlarını kullanın.
 
 ## License
 
