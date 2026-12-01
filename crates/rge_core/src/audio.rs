@@ -55,9 +55,25 @@ impl Audio {
         SoundId((self.sources.len() - 1) as u32)
     }
 
-    /// Registers an audio file. It is decoded the first time it plays.
+    /// Registers an audio file (once per path). It is decoded the first time it plays.
     pub fn load_file(&mut self, path: impl Into<PathBuf>) -> SoundId {
-        self.register(SoundSource::File(path.into()))
+        let path = path.into();
+        if let Some(i) = self
+            .sources
+            .iter()
+            .position(|s| matches!(s, SoundSource::File(p) if *p == path))
+        {
+            return SoundId(i as u32);
+        }
+        self.register(SoundSource::File(path))
+    }
+
+    /// The file a sound was loaded from, if it came from a file.
+    pub fn path_of(&self, id: SoundId) -> Option<&std::path::Path> {
+        match self.source(id)? {
+            SoundSource::File(p) => Some(p),
+            _ => None,
+        }
     }
 
     /// Registers an encoded audio file held in memory.

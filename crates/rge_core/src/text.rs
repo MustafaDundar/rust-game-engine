@@ -117,6 +117,7 @@ impl Atlas {
 pub struct Fonts {
     /// `None` until first used (the default font is parsed lazily).
     fonts: Vec<Option<fontdue::Font>>,
+    paths: HashMap<std::path::PathBuf, FontId>,
     glyphs: HashMap<(FontId, char, u32), Glyph>,
     atlas: Atlas,
 }
@@ -125,6 +126,7 @@ impl Default for Fonts {
     fn default() -> Self {
         Self {
             fonts: vec![None],
+            paths: HashMap::new(),
             glyphs: HashMap::new(),
             atlas: Atlas::new(),
         }
@@ -151,9 +153,22 @@ impl Fonts {
 
     /// Loads a `.ttf` / `.otf` file.
     pub fn load_file(&mut self, path: impl AsRef<std::path::Path>) -> Result<FontId, String> {
-        let bytes = std::fs::read(path.as_ref())
-            .map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
-        self.load_bytes(&bytes)
+        let path = path.as_ref().to_path_buf();
+        if let Some(id) = self.paths.get(&path) {
+            return Ok(*id);
+        }
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let id = self.load_bytes(&bytes)?;
+        self.paths.insert(path, id);
+        Ok(id)
+    }
+
+    /// The file a font was loaded from.
+    pub fn path_of(&self, id: FontId) -> Option<&std::path::Path> {
+        self.paths
+            .iter()
+            .find(|(_, f)| **f == id)
+            .map(|(p, _)| p.as_path())
     }
 
     fn font(&mut self, id: FontId) -> &fontdue::Font {

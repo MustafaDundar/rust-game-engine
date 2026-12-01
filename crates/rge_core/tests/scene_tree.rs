@@ -261,3 +261,22 @@ fn camera_controls_view() {
     );
     assert_eq!(tree.draw_list().camera_center, vec2(1000.0, 1000.0));
 }
+
+#[test]
+fn builder_connections_can_point_at_later_siblings() {
+    let log: Log = Default::default();
+    let mut tree = SceneTree::new();
+    tree.add_child(
+        tree.root(),
+        Node::node("Main").with_children([
+            Node::node("Listener")
+                .with_script(rec(&log))
+                .with_connection("../Button", "pressed", "on_pressed"),
+            Node::node("Button"),
+        ]),
+    );
+    let button = tree.get_node("Main/Button").unwrap();
+    tree.emit_signal(button, "pressed", []);
+    tree.flush_signals();
+    assert!(log.borrow().iter().any(|l| l == "Listener:on_pressed:None"));
+}

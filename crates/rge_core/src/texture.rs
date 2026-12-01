@@ -24,6 +24,7 @@ pub struct Textures {
     next_id: u32,
     pending: Vec<TextureUpload>,
     sizes: Vec<(u32, u32)>,
+    paths: std::collections::HashMap<std::path::PathBuf, TextureId>,
 }
 
 impl Default for Textures {
@@ -32,6 +33,7 @@ impl Default for Textures {
             next_id: 1,
             pending: Vec::new(),
             sizes: vec![(1, 1)],
+            paths: std::collections::HashMap::new(),
         }
     }
 }
@@ -111,6 +113,30 @@ impl Textures {
         let img = image::open(path)?.to_rgba8();
         let (w, h) = img.dimensions();
         Ok(self.create_rgba(w, h, img.into_raw(), pixelated))
+    }
+
+    /// Loads a file once; later calls with the same path return the same texture.
+    #[cfg(feature = "image")]
+    pub fn load_cached(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+        pixelated: bool,
+    ) -> Result<TextureId, image::ImageError> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(id) = self.paths.get(&path) {
+            return Ok(*id);
+        }
+        let id = self.load(&path, pixelated)?;
+        self.paths.insert(path, id);
+        Ok(id)
+    }
+
+    /// The file a texture was loaded from with `load_cached`.
+    pub fn path_of(&self, id: TextureId) -> Option<&std::path::Path> {
+        self.paths
+            .iter()
+            .find(|(_, t)| **t == id)
+            .map(|(p, _)| p.as_path())
     }
 
     /// Decodes a PNG or JPEG from memory, e.g. from `include_bytes!`.

@@ -1,0 +1,11 @@
+// A burning torch: a pole and fire particles rising up.
+(
+    name: "Torch",
+    children: [
+        (name: "Pole", type: "ColorRect", size: (8, 40), position: (-4, 0), color: "#5c4033"),
+        (name: "Fire", type: "CPUParticles2D", amount: 60, lifetime: 0.7, lifetime_randomness: 0.4,
+         emission: Circle(radius: 5), direction: (0, -1), spread: 15, gravity: (0, -120),
+         initial_velocity: (40, 90), scale_amount: (0.8, 1.4), scale_end: 0.1, particle_size: 16,
+         color: "#ffd166", color_end: "#e6394600"),
+    ],
+)

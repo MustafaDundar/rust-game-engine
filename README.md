@@ -10,6 +10,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 | Platformer | Start menu |
 |---|---|
 | ![Platformer demo](docs/platformer.png) | ![Platformer menu](docs/platformer_menu.png) |
+| **Scene file** (level, particles and one-way platforms from `.ron`) | |
+| ![Scene file demo](docs/scene_file.png) | |
 | **Coin Collector** | **Showcase** |
 | ![Coin Collector demo](docs/screenshot.png) | ![Showcase demo](docs/showcase.png) |
 
@@ -21,7 +23,18 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   groups, reparenting, deferred `queue_free`, and Godot-style unique names (`Coin`, `Coin2`, …)
 - **Built-in nodes**: `Node`, `Node2D`, `Sprite2D`, `AnimatedSprite2D`, `ColorRect`, `Circle2D`,
   `Label`, `Button`, `Camera2D`, `CanvasLayer`, `Area2D`, `StaticBody2D`, `CharacterBody2D`,
-  `Timer`, `AudioStreamPlayer`
+  `CPUParticles2D`, `Timer`, `AudioStreamPlayer`
+- **Scene files**: the engine's version of Godot's `.tscn` and `PackedScene`. You describe a tree
+  in a readable RON file and load it with `tree.load_scene(parent, "level.ron")`. Scenes can be
+  instanced inside other scenes, and a live tree can be saved back with `PackedScene::pack`.
+  Scripts are referenced by name, and scripts read per-node settings with `ctx.meta_f32("speed",
+  …)`. Typos in field names are reported as errors instead of being silently ignored
+- **Particles**: `CPUParticles2D` follows Godot's emission timing (`amount`, `lifetime`,
+  `explosiveness`, `one_shot`). Particles can be emitted from a point, circle, rectangle or ring,
+  and have spread, gravity, damping, spin, and a color and size ramp over their lifetime. One-shot
+  emitters send a `finished` signal when done
+- **One-way platforms**: jump through them from below and land on top. To drop down, turn off the
+  platform's collision layer in the body's mask
 - **Scripts**: implement the `Script` trait and get `ready`, `process`, `physics_process`,
   `on_signal` and `exit_tree` callbacks
 - **Signals**: `emit_signal` / `connect` with typed `Variant` arguments, plus built-in
@@ -61,6 +74,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 ```bash
 git clone https://github.com/MustafaDundar/rust-game-engine
 cd rust-game-engine
+cargo run --example scene_file       # level loaded from .ron, particles, save/reload
 cargo run --example platformer       # menu, physics, tweens, moving platform
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -120,6 +134,32 @@ Node::node2d("Main").with_children([
 ctx.set_text("Hud/Score", format!("Score: {score}"));
 ctx.play_sound(coin);
 ctx.play_animation("Hero", "attack");
+```
+
+### Scene files
+
+```ron
+// level.ron
+(
+    name: "Level",
+    children: [
+        (name: "Ground", type: "StaticBody2D", position: (512, 600), shape: Rect(size: (1024, 80)),
+         children: [(name: "Fill", type: "ColorRect", size: (1024, 80), position: (-512, -40), color: "#457b9d")]),
+        (name: "Ledge", type: "StaticBody2D", one_way: true, position: (300, 460), shape: Rect(size: (200, 12))),
+        (name: "Player", type: "CharacterBody2D", script: "Player", shape: Rect(size: (28, 28)),
+         meta: {"speed": 260.0}),
+        (name: "Coin1", instance: "coin.ron", position: (300, 420)),
+        (name: "Sparks", type: "CPUParticles2D", amount: 40, lifetime: 0.7, direction: (0, -1),
+         initial_velocity: (40, 90), color: "#ffd166", color_end: "#e6394600"),
+    ],
+)
+```
+
+```rust
+tree.scripts.register::<Player>("Player");          // name used in the file
+let level = tree.load_scene(tree.root(), "level.ron")?;
+// ...later, write the live tree back to disk:
+PackedScene::pack(&tree, level, "scenes").unwrap().save("saved.ron")?;
 ```
 
 ### Platformer movement
@@ -210,9 +250,12 @@ handler never runs while another script is mutably borrowed.
 - [x] Collision layers and masks, `body_entered` and `body_exited`
 - [x] Tweens (`create_tween()`) with Godot's easing curves
 - [x] `Button` and window anchors
-- [ ] Rotated and polygon collision shapes, one-way platforms, `RigidBody2D`
-- [ ] More UI (`Panel`, containers, keyboard focus) and particles
-- [ ] Scene files (load and save a tree from RON or JSON)
+- [x] Scene files (RON) with sub-scene instancing, saving, scripts by name, and metadata
+- [x] `CPUParticles2D`
+- [x] One-way platforms
+- [ ] Automatic hot reload of scene files when they change on disk
+- [ ] Rotated and polygon collision shapes, `RigidBody2D`
+- [ ] More UI (`Panel`, containers, keyboard focus)
 - [ ] Crisp zoomed text (SDF fonts)
 - [ ] Tilemaps
 - [ ] Web (WASM) and Android/iOS targets
@@ -233,10 +276,14 @@ Desteklenenler:
 - PNG yükleme ve ses
 - Godot'daki gibi `move_and_slide` ile karakter fiziği
 - Tween animasyonları
+- Parçacık efektleri
+- Alttan geçilebilen platformlar
+- `.ron` sahne dosyaları: Godot'daki `.tscn` gibi; seviyeler kod yazmadan düzenlenebilir
 
 Örnekleri şu komutlarla çalıştırabilirsiniz:
 
 ```bash
+cargo run --example scene_file
 cargo run --example platformer
 cargo run --example coin_collector
 cargo run --example showcase

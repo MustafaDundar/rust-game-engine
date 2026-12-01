@@ -1,0 +1,62 @@
+// Level for the `scene_file` example. Edit this file and press R in the game to reload it.
+// Colors: "#rrggbb", "#rrggbbaa" or (r, g, b[, a]). Paths are relative to this file.
+(
+    name: "Level",
+    children: [
+        (name: "Camera", type: "Camera2D", position: (512, 320)),
+
+        // Background decoration.
+        (name: "Moon", type: "Circle2D", radius: 50, color: "#f1faee", position: (850, 110), z_index: -20),
+        (name: "Hill", type: "Circle2D", radius: 380, color: "#1d3557", position: (250, 900), z_index: -15),
+
+        // Solid ground: the StaticBody2D holds the collision shape, the ColorRect child draws it.
+        (name: "Ground", type: "StaticBody2D", position: (512, 600), shape: Rect(size: (1024, 80)),
+         children: [(name: "Fill", type: "ColorRect", size: (1024, 80), position: (-512, -40), color: "#457b9d")]),
+
+        // Jump-through platforms on collision layer 2 (hold Down and press Jump to drop).
+        (name: "Ledge1", type: "StaticBody2D", one_way: true, collision_layer: 2, position: (300, 460),
+         shape: Rect(size: (200, 12)),
+         children: [(name: "Fill", type: "ColorRect", size: (200, 12), position: (-100, -6), color: "#e9c46a")]),
+        (name: "Ledge2", type: "StaticBody2D", one_way: true, collision_layer: 2, position: (560, 360),
+         shape: Rect(size: (200, 12)),
+         children: [(name: "Fill", type: "ColorRect", size: (200, 12), position: (-100, -6), color: "#e9c46a")]),
+        (name: "Ledge3", type: "StaticBody2D", one_way: true, collision_layer: 2, position: (820, 260),
+         shape: Rect(size: (200, 12)),
+         children: [(name: "Fill", type: "ColorRect", size: (200, 12), position: (-100, -6), color: "#e9c46a")]),
+
+        // Torches are their own scene, instanced twice.
+        (name: "TorchLeft", instance: "torch.ron", position: (120, 520)),
+        (name: "TorchRight", instance: "torch.ron", position: (940, 520)),
+
+        // A fountain spraying water up and to both sides.
+        (name: "Fountain", type: "CPUParticles2D", position: (700, 556), amount: 80, lifetime: 1.4,
+         direction: (0, -1), spread: 18, gravity: (0, 600), initial_velocity: (330, 420),
+         scale_amount: (0.6, 1.2), particle_size: 8, color: "#a8dadc", color_end: "#457b9d00", z_index: 2),
+
+        (name: "Player", type: "CharacterBody2D", script: "Player", position: (200, 540), z_index: 5,
+         shape: Rect(size: (28, 28)), collision_mask: 3, groups: ["player"],
+         // Read by the script with ctx.meta_f32 - tweak without recompiling.
+         meta: {"speed": 260.0, "jump": 620.0},
+         children: [
+            (name: "Body", type: "Circle2D", radius: 15, color: "#f4a261"),
+            (name: "EyeL", type: "Circle2D", radius: 3, color: "#1d3557", position: (-5, -4)),
+            (name: "EyeR", type: "Circle2D", radius: 3, color: "#1d3557", position: (6, -4)),
+         ]),
+
+        (name: "Coin1", instance: "coin.ron", position: (300, 420)),
+        (name: "Coin2", instance: "coin.ron", position: (560, 320)),
+        (name: "Coin3", instance: "coin.ron", position: (820, 220)),
+        (name: "Coin4", instance: "coin.ron", position: (460, 530)),
+        (name: "Coin5", instance: "coin.ron", position: (900, 530)),
+
+        (name: "Hud", type: "CanvasLayer", layer: 1, children: [
+            (name: "Score", type: "Label", text: "Coins: 0", font_size: 24, position: (16, 12)),
+            (name: "Help", type: "Label", font_size: 17, color: "#a8dadc", anchor: (0.5, 0.0), position: (0, 16),
+             align: "center", text: "A/D move · Space jump · Down+Space drop · R reload · Esc quit"),
+            (name: "Message", type: "Label", font_size: 20, color: "#f1faee", anchor: (0.5, 1.0),
+             position: (0, -40), align: "center", text: ""),
+            (name: "Save", type: "Button", text: "Save scene", size: (150, 40), font_size: 18,
+             anchor: (1.0, 0.0), position: (-166, 10), color: "#2a9d8f", hover_color: "#38b2a3"),
+        ]),
+    ],
+)

@@ -13,8 +13,15 @@ glam.workspace = true
 log.workspace = true
 fontdue.workspace = true
 image = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+ron = { workspace = true, optional = true }
 
 [features]
-default = ["image"]
+default = ["image", "scene"]
 # PNG/JPEG loading via the `image` crate.
 image = ["dep:image"]
+# Loading and saving scene files (RON) with `PackedScene`.
+scene = ["dep:serde", "dep:ron"]
+
+[dev-dependencies]
+image.workspace = true

@@ -23,6 +23,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Core without optional features
+        run: cargo test -p rge_core --no-default-features
 
   build:
     name: build (${{ matrix.os }})

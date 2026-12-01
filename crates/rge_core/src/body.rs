@@ -127,6 +127,9 @@ impl CharacterBody {
     }
 }
 
+/// How far into a one-way platform a body may sink and still be pushed onto it (Godot's default).
+const ONE_WAY_MARGIN: f32 = 1.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface {
     Floor,
@@ -135,8 +138,8 @@ enum Surface {
 }
 
 impl SceneTree {
-    /// Solid shapes a body with `mask` can hit, excluding `except`.
-    fn solids(&self, mask: u32, except: NodeId) -> Vec<(NodeId, WorldShape)> {
+    /// Solid shapes a body with `mask` can hit, excluding `except`, with their one-way flag.
+    fn solids(&self, mask: u32, except: NodeId) -> Vec<(NodeId, WorldShape, bool)> {
         self.tree_order()
             .into_iter()
             .filter(|&id| id != except)
@@ -145,16 +148,22 @@ impl SceneTree {
                 if !n.is_ready || n.queued_for_free {
                     return None;
                 }
-                let (shape, layer) = match &n.kind {
+                let (shape, layer, one_way) = match &n.kind {
                     NodeKind::StaticBody2D {
                         shape,
                         collision_layer,
-                    } => (*shape, *collision_layer),
-                    NodeKind::CharacterBody2D(b) => (b.shape, b.collision_layer),
+                        one_way,
+                    } => (*shape, *collision_layer, *one_way),
+                    NodeKind::CharacterBody2D(b) => (b.shape, b.collision_layer, false),
                     _ => return None,
                 };
-                (layer & mask != 0)
-                    .then(|| (id, WorldShape::new(shape, &self.global_transform(id))))
+                (layer & mask != 0).then(|| {
+                    (
+                        id,
+                        WorldShape::new(shape, &self.global_transform(id)),
+                        one_way,
+                    )
+                })
             })
             .collect()
     }
@@ -193,11 +202,19 @@ impl SceneTree {
         let start = global.translation;
         let mut pos = start;
 
+        // A one-way platform only counts when we touch its top surface.
+        let one_way_ok = |n: Vec2| n.dot(up) > 0.7;
+
         // 1. Get out of anything we already overlap (e.g. a platform moved into us).
+        //    One-way platforms only push up, and only if we are barely inside them;
+        //    deeper means we are jumping through from below.
         for _ in 0..4 {
             let mut pushed = false;
-            for (_, solid) in &solids {
+            for (_, solid, one_way) in &solids {
                 if let Some((n, depth)) = penetration(&shape_at(pos), solid) {
+                    if *one_way && !(one_way_ok(n) && depth <= ONE_WAY_MARGIN + body.safe_margin) {
+                        continue;
+                    }
                     pos += n * (depth + 0.001);
                     pushed = true;
                 }
@@ -216,7 +233,11 @@ impl SceneTree {
             let me = shape_at(pos);
             let first = solids
                 .iter()
-                .filter_map(|(sid, solid)| sweep(&me, motion, solid).map(|h| (*sid, h)))
+                .filter_map(|(sid, solid, one_way)| {
+                    sweep(&me, motion, solid)
+                        .filter(|h| !one_way || one_way_ok(h.normal))
+                        .map(|h| (*sid, h))
+                })
                 .min_by(|a, b| a.1.toi.total_cmp(&b.1.toi));
             let Some((collider, hit)) = first else {
                 pos += motion;
@@ -264,7 +285,11 @@ impl SceneTree {
             let me = shape_at(pos);
             let first = solids
                 .iter()
-                .filter_map(|(sid, solid)| sweep(&me, snap, solid).map(|h| (*sid, h)))
+                .filter_map(|(sid, solid, one_way)| {
+                    sweep(&me, snap, solid)
+                        .filter(|h| !one_way || one_way_ok(h.normal))
+                        .map(|h| (*sid, h))
+                })
                 .min_by(|a, b| a.1.toi.total_cmp(&b.1.toi));
             if let Some((_, hit)) = first
                 && body.classify(hit.normal) == Surface::Floor

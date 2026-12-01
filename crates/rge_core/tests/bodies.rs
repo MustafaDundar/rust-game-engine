@@ -298,3 +298,89 @@ fn areas_report_bodies_entering_and_leaving() {
     let c = tree.script_mut::<Counter>(coin).unwrap();
     assert_eq!((c.entered, c.exited), (1, 1));
 }
+
+#[test]
+fn one_way_platforms_can_be_jumped_through_and_stood_on() {
+    let mut tree = SceneTree::new();
+    tree.add_child(
+        tree.root(),
+        Node::one_way_platform(
+            "Ledge",
+            Shape2D::Rect {
+                size: vec2(200.0, 20.0),
+            },
+        )
+        .with_position(vec2(0.0, 300.0)),
+    );
+    // Start below the ledge and jump up through it.
+    let p = spawn(
+        &mut tree,
+        Shape2D::Rect {
+            size: vec2(20.0, 40.0),
+        },
+        vec2(0.0, 400.0),
+    );
+    tree.body_mut(p).unwrap().velocity = vec2(0.0, -900.0);
+    let mut lowest_top = f32::MAX;
+    for _ in 0..90 {
+        let body = tree.body_mut(p).unwrap();
+        body.velocity.y += GRAVITY * DT;
+        tree.move_and_slide(p, DT);
+        lowest_top = lowest_top.min(pos(&tree, p).y);
+    }
+    assert!(lowest_top < 250.0, "rose above the ledge: {lowest_top}");
+    let body = tree.body_mut(p).unwrap().clone();
+    assert!(body.is_on_floor(), "landed on top");
+    assert!(
+        (pos(&tree, p).y + 20.0 - 290.0).abs() < 0.2,
+        "standing on the ledge top (y = 290)"
+    );
+
+    // Walking sideways into it from the side at its height passes through.
+    let side = spawn(
+        &mut tree,
+        Shape2D::Rect {
+            size: vec2(20.0, 10.0),
+        },
+        vec2(-200.0, 300.0),
+    );
+    tree.body_mut(side).unwrap().velocity = vec2(600.0, 0.0);
+    for _ in 0..30 {
+        tree.move_and_slide(side, DT);
+    }
+    assert!(pos(&tree, side).x > 100.0, "not blocked from the side");
+}
+
+#[test]
+fn dropping_through_a_one_way_platform_with_masks() {
+    let mut tree = SceneTree::new();
+    tree.add_child(
+        tree.root(),
+        Node::one_way_platform(
+            "Ledge",
+            Shape2D::Rect {
+                size: vec2(200.0, 20.0),
+            },
+        )
+        .with_position(vec2(0.0, 300.0))
+        .with_collision_layer(0b10),
+    );
+    let p = tree.add_child(
+        tree.root(),
+        Node::character_body(
+            "P",
+            Shape2D::Rect {
+                size: vec2(20.0, 40.0),
+            },
+        )
+        .with_position(vec2(0.0, 260.0))
+        .with_collision_mask(0b11),
+    );
+    tree.flush_ready();
+    simulate(&mut tree, p, 30, 0.0);
+    assert!(tree.body_mut(p).unwrap().is_on_floor());
+    // Stop colliding with layer 2 to drop down.
+    tree.body_mut(p).unwrap().collision_mask = 0b01;
+    simulate(&mut tree, p, 30, 0.0);
+    assert!(pos(&tree, p).y > 330.0, "fell through: {}", pos(&tree, p).y);
+}

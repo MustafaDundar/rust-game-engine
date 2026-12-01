@@ -124,6 +124,18 @@ impl<'a> Ctx<'a> {
         self.tree.create_tween(self.id)
     }
 
+    /// Reads this node's metadata (e.g. a setting from its scene file).
+    pub fn meta(&self, key: &str) -> Option<&Variant> {
+        self.tree.node(self.id).and_then(|n| n.meta.get(key))
+    }
+
+    /// Reads a numeric metadata value, or `default` if missing.
+    pub fn meta_f32(&self, key: &str, default: f32) -> f32 {
+        self.meta(key)
+            .and_then(Variant::as_float)
+            .map_or(default, |v| v as f32)
+    }
+
     /// Plays a one-shot sound effect.
     pub fn play_sound(&mut self, sound: SoundId) {
         self.tree.audio.play(sound);
@@ -151,6 +163,64 @@ impl<'a> Ctx<'a> {
     /// Elapsed game time in seconds.
     pub fn time(&self) -> f64 {
         self.tree.time()
+    }
+}
+
+type Factory = Box<dyn Fn() -> Box<dyn Script>>;
+
+/// Maps script names used in scene files to Rust types.
+///
+/// ```
+/// use rge_core::prelude::*;
+/// #[derive(Default)]
+/// struct Player;
+/// impl Script for Player {}
+///
+/// let mut tree = SceneTree::new();
+/// tree.scripts.register::<Player>("Player");
+/// ```
+#[derive(Default)]
+pub struct ScriptRegistry {
+    factories: std::collections::HashMap<String, Factory>,
+    names: std::collections::HashMap<std::any::TypeId, String>,
+}
+
+impl ScriptRegistry {
+    /// Registers `T` under `name`, created with `T::default()`.
+    pub fn register<T: Script + Default>(&mut self, name: &str) {
+        self.register_with(name, T::default);
+    }
+
+    /// Registers `T` under `name` with a custom constructor.
+    pub fn register_with<T: Script>(&mut self, name: &str, make: impl Fn() -> T + 'static) {
+        self.factories
+            .insert(name.to_owned(), Box::new(move || Box::new(make())));
+        self.names
+            .insert(std::any::TypeId::of::<T>(), name.to_owned());
+    }
+
+    pub fn create(&self, name: &str) -> Option<Box<dyn Script>> {
+        self.factories.get(name).map(|f| f())
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.factories.contains_key(name)
+    }
+
+    /// The registered name of a script instance's type.
+    pub fn name_of(&self, script: &dyn Script) -> Option<&str> {
+        let id = (script as &dyn Any).type_id();
+        self.names.get(&id).map(String::as_str)
+    }
+}
+
+impl std::fmt::Debug for ScriptRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut names: Vec<_> = self.factories.keys().collect();
+        names.sort();
+        f.debug_struct("ScriptRegistry")
+            .field("scripts", &names)
+            .finish()
     }
 }
 

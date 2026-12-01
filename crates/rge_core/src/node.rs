@@ -1,7 +1,8 @@
 use glam::Vec2;
 
 use crate::{
-    CharacterBody, Color, FontId, HAlign, NodeId, Script, SoundId, TextureId, Transform2D,
+    CharacterBody, Color, FontId, HAlign, NodeId, Particles, Script, SoundId, TextureId,
+    Transform2D,
 };
 
 /// Collision shape of an [`NodeKind::Area2D`], centered on the node.
@@ -174,6 +175,8 @@ pub enum NodeKind {
     StaticBody2D {
         shape: Shape2D,
         collision_layer: u32,
+        /// Only blocks bodies landing on it from above (a jump-through platform).
+        one_way: bool,
     },
     /// A body moved by script with `move_and_slide`, like a player or enemy.
     CharacterBody2D(Box<CharacterBody>),
@@ -202,6 +205,8 @@ pub enum NodeKind {
     /// A clickable button with a centered caption, drawn from its origin (top-left).
     /// Emits `pressed`, `button_down`, `button_up`, `mouse_entered` and `mouse_exited`.
     Button(Box<Button>),
+    /// CPU particle emitter. Emits `finished` when a one-shot burst is over.
+    CpuParticles2D(Box<Particles>),
     /// Plays a sound. Emits `finished` when playback ends.
     AudioStreamPlayer {
         stream: Option<SoundId>,
@@ -240,6 +245,7 @@ impl NodeKind {
             NodeKind::AnimatedSprite2D(_) => "AnimatedSprite2D",
             NodeKind::AudioStreamPlayer { .. } => "AudioStreamPlayer",
             NodeKind::Button(_) => "Button",
+            NodeKind::CpuParticles2D(_) => "CPUParticles2D",
         }
     }
 }
@@ -260,6 +266,8 @@ pub struct NodeData {
     /// Offsets the position by `anchor * window size`, e.g. `(0.5, 1.0)` is the
     /// bottom-center of the window. Mostly useful inside a `CanvasLayer`.
     pub anchor: Option<Vec2>,
+    /// Free-form key/value data, e.g. settings from a scene file (Godot's metadata).
+    pub meta: std::collections::BTreeMap<String, crate::Variant>,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
     pub(crate) global: glam::Affine2,
@@ -305,6 +313,7 @@ impl NodeData {
 /// ```
 pub struct Node {
     pub(crate) anchor: Option<Vec2>,
+    pub(crate) meta: std::collections::BTreeMap<String, crate::Variant>,
     pub(crate) name: String,
     pub(crate) kind: NodeKind,
     pub(crate) transform: Transform2D,
@@ -320,6 +329,7 @@ impl Node {
     pub fn new(name: impl Into<String>, kind: NodeKind) -> Self {
         Self {
             anchor: None,
+            meta: Default::default(),
             name: name.into(),
             kind,
             transform: Transform2D::IDENTITY,
@@ -387,6 +397,11 @@ impl Node {
         )
     }
 
+    /// A particle emitter configured by a [`Particles`] value.
+    pub fn particles(name: impl Into<String>, particles: Particles) -> Self {
+        Self::new(name, NodeKind::CpuParticles2D(Box::new(particles)))
+    }
+
     /// A solid, immovable body.
     pub fn static_body(name: impl Into<String>, shape: Shape2D) -> Self {
         Self::new(
@@ -394,6 +409,19 @@ impl Node {
             NodeKind::StaticBody2D {
                 shape,
                 collision_layer: 1,
+                one_way: false,
+            },
+        )
+    }
+
+    /// A jump-through platform: solid from above, passable from below and the sides.
+    pub fn one_way_platform(name: impl Into<String>, shape: Shape2D) -> Self {
+        Self::new(
+            name,
+            NodeKind::StaticBody2D {
+                shape,
+                collision_layer: 1,
+                one_way: true,
             },
         )
     }
@@ -508,6 +536,12 @@ impl Node {
                 held: false,
             })),
         )
+    }
+
+    /// Attaches metadata that scripts can read with `Ctx::meta`.
+    pub fn with_meta(mut self, key: impl Into<String>, value: impl Into<crate::Variant>) -> Self {
+        self.meta.insert(key.into(), value.into());
+        self
     }
 
     /// Positions the node relative to the window: `(0,0)` top-left, `(1,1)` bottom-right.

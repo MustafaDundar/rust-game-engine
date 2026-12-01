@@ -1,0 +1,19 @@
+// A one-shot sparkle burst that frees itself when done.
+(
+    name: "Burst",
+    type: "CPUParticles2D",
+    script: "AutoFree",
+    amount: 24,
+    lifetime: 0.6,
+    one_shot: true,
+    explosiveness: 1.0,
+    spread: 180,
+    initial_velocity: (120, 260),
+    damping: (150, 250),
+    gravity: (0, 300),
+    scale_amount: (0.6, 1.2),
+    scale_end: 0.0,
+    particle_size: 7,
+    color: "#fff3b0",
+    color_end: "#ff9f1c00",
+)

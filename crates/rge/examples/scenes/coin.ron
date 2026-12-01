@@ -1,0 +1,13 @@
+// A collectible coin. Instanced many times from level.ron.
+(
+    name: "Coin",
+    type: "Area2D",
+    script: "Coin",
+    shape: Circle(radius: 12),
+    groups: ["coins"],
+    children: [
+        (name: "Glow", type: "Circle2D", radius: 16, color: "#ffd16640"),
+        (name: "Body", type: "Circle2D", radius: 10, color: "#ffd166"),
+        (name: "Shine", type: "Circle2D", radius: 3, color: "#fff6d5", position: (-3, -3)),
+    ],
+)

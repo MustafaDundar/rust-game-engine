@@ -1,0 +1,1105 @@
+//! Scene files: describe a node tree in a [RON](https://github.com/ron-rs/ron)
+//! file, load it, instance it (also inside other scenes) and save live trees
+//! back to disk. This is RGE's equivalent of Godot's `.tscn` + `PackedScene`.
+//!
+//! ```ron
+//! (
+//!     name: "Level",
+//!     type: "Node2D",
+//!     children: [
+//!         (name: "Floor", type: "StaticBody2D", position: (400, 560), shape: Rect(size: (800, 40)),
+//!          children: [(name: "Fill", type: "ColorRect", size: (800, 40), position: (-400, -20), color: "#6a994e")]),
+//!         (name: "Player", type: "CharacterBody2D", script: "Player", shape: Rect(size: (30, 30)),
+//!          groups: ["player"], meta: {"speed": 280.0}),
+//!         (name: "Coin1", instance: "coin.ron", position: (300, 400)),
+//!     ],
+//! )
+//! ```
+//!
+//! Field names follow Godot's property names. Paths (`texture`, `stream`,
+//! `font`, `instance`) are relative to the file. Scripts are looked up by name
+//! in [`SceneTree::scripts`].
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use glam::Vec2;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AnimatedSprite, Button, CharacterBody, Color, EmissionShape, FontId, HAlign, Node, NodeId,
+    NodeKind, Particles, SceneTree, Shape2D, TextureId, Variant,
+};
+
+/// Everything that can go wrong loading or saving a scene.
+#[derive(Debug)]
+pub enum SceneError {
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    Parse {
+        path: PathBuf,
+        message: String,
+    },
+    Serialize(String),
+    UnknownType {
+        node: String,
+        type_name: String,
+    },
+    UnknownScript {
+        node: String,
+        script: String,
+    },
+    MissingField {
+        node: String,
+        field: &'static str,
+    },
+    Asset {
+        path: PathBuf,
+        message: String,
+    },
+    Recursive(PathBuf),
+}
+
+impl std::fmt::Display for SceneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SceneError::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            SceneError::Parse { path, message } => write!(f, "{}: {message}", path.display()),
+            SceneError::Serialize(m) => write!(f, "could not write scene: {m}"),
+            SceneError::UnknownType { node, type_name } => {
+                write!(f, "node '{node}': unknown type '{type_name}'")
+            }
+            SceneError::UnknownScript { node, script } => write!(
+                f,
+                "node '{node}': script '{script}' is not registered (call tree.scripts.register)"
+            ),
+            SceneError::MissingField { node, field } => {
+                write!(f, "node '{node}': missing field '{field}'")
+            }
+            SceneError::Asset { path, message } => write!(f, "{}: {message}", path.display()),
+            SceneError::Recursive(path) => write!(f, "{}: scene instances itself", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for SceneError {}
+
+// ---------------------------------------------------------------------------
+// File format
+// ---------------------------------------------------------------------------
+
+/// A color written as `"#rrggbb"`, `"#rrggbbaa"`, `(r, g, b)` or `(r, g, b, a)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ColorValue {
+    Hex(String),
+    Rgba(f32, f32, f32, f32),
+    Rgb(f32, f32, f32),
+}
+
+impl ColorValue {
+    fn to_color(&self, node: &str) -> Result<Color, SceneError> {
+        match self {
+            ColorValue::Rgb(r, g, b) => Ok(Color::rgb(*r, *g, *b)),
+            ColorValue::Rgba(r, g, b, a) => Ok(Color::rgba(*r, *g, *b, *a)),
+            ColorValue::Hex(s) => {
+                let hex = s.trim_start_matches('#');
+                let parse =
+                    |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map(|v| v as f32 / 255.0);
+                let bad = || SceneError::Parse {
+                    path: PathBuf::from(node),
+                    message: format!("invalid color '{s}'"),
+                };
+                if !hex.is_ascii() || (hex.len() != 6 && hex.len() != 8) {
+                    return Err(bad());
+                }
+                let a = if hex.len() == 8 {
+                    parse(6).map_err(|_| bad())?
+                } else {
+                    1.0
+                };
+                Ok(Color::rgba(
+                    parse(0).map_err(|_| bad())?,
+                    parse(2).map_err(|_| bad())?,
+                    parse(4).map_err(|_| bad())?,
+                    a,
+                ))
+            }
+        }
+    }
+
+    fn from_color(c: Color) -> Self {
+        let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let close = |v: f32| ((b(v) as f32 / 255.0) - v).abs() < 1e-4;
+        if [c.r, c.g, c.b, c.a].into_iter().all(close) {
+            if c.a >= 1.0 {
+                ColorValue::Hex(format!("#{:02x}{:02x}{:02x}", b(c.r), b(c.g), b(c.b)))
+            } else {
+                ColorValue::Hex(format!(
+                    "#{:02x}{:02x}{:02x}{:02x}",
+                    b(c.r),
+                    b(c.g),
+                    b(c.b),
+                    b(c.a)
+                ))
+            }
+        } else {
+            ColorValue::Rgba(c.r, c.g, c.b, c.a)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ShapeDesc {
+    Circle { radius: f32 },
+    Rect { size: (f32, f32) },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum EmissionDesc {
+    Point,
+    Circle { radius: f32 },
+    Rect { extents: (f32, f32) },
+    Ring { inner: f32, outer: f32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimationDesc {
+    pub name: String,
+    pub frames: Vec<u32>,
+    pub fps: f32,
+    #[serde(default = "yes")]
+    pub looping: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// `signal` of the node at `from` (relative to this node) calls `method` here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionDesc {
+    #[serde(default = "dot")]
+    pub from: String,
+    pub signal: String,
+    pub method: String,
+}
+
+fn dot() -> String {
+    ".".into()
+}
+
+/// A metadata value: `true`, `3`, `2.5`, `"text"` or `(x, y)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MetaValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Vec2(f32, f32),
+}
+
+impl From<&MetaValue> for Variant {
+    fn from(v: &MetaValue) -> Self {
+        match v {
+            MetaValue::Bool(b) => Variant::Bool(*b),
+            MetaValue::Int(i) => Variant::Int(*i),
+            MetaValue::Float(f) => Variant::Float(*f),
+            MetaValue::Str(s) => Variant::Str(s.clone()),
+            MetaValue::Vec2(x, y) => Variant::Vec2(Vec2::new(*x, *y)),
+        }
+    }
+}
+
+impl MetaValue {
+    fn from_variant(v: &Variant) -> Option<Self> {
+        Some(match v {
+            Variant::Bool(b) => MetaValue::Bool(*b),
+            Variant::Int(i) => MetaValue::Int(*i),
+            Variant::Float(f) => MetaValue::Float(*f),
+            Variant::Str(s) => MetaValue::Str(s.clone()),
+            Variant::Vec2(v) => MetaValue::Vec2(v.x, v.y),
+            Variant::Nil | Variant::Node(_) => return None,
+        })
+    }
+}
+
+/// One node in a scene file. Every field except `name` is optional.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NodeDesc {
+    pub name: String,
+    /// Node type such as `"Node2D"`, `"Sprite2D"`, `"CharacterBody2D"`. Defaults to `Node2D`.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    /// Another scene file to instance here. Fields set on this node override it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    /// Name of a script registered in `SceneTree::scripts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation_degrees: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub z_index: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub meta: BTreeMap<String, MetaValue>,
+
+    // Drawing
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pixelated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub centered: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uv_rect: Option<(f32, f32, f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hframes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vframes: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<AnimationDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flip_h: Option<bool>,
+
+    // Text and buttons
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    /// `"left"`, `"center"` or `"right"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hover_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressed_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+
+    // Camera and layers
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<i32>,
+
+    // Physics and areas
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ShapeDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collision_layer: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collision_mask: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_way: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitoring: Option<bool>,
+
+    // Timer (and particles' one_shot)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_time: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_shot: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub autostart: Option<bool>,
+
+    // Audio
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_db: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pitch_scale: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub autoplay: Option<bool>,
+
+    // CPUParticles2D
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emitting: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifetime: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explosiveness: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifetime_randomness: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emission: Option<EmissionDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gravity: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_velocity: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angular_velocity: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub damping: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale_amount: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale_end: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_end: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub particle_size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_coords: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<ConnectionDesc>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<NodeDesc>,
+}
+
+fn v2(t: (f32, f32)) -> Vec2 {
+    Vec2::new(t.0, t.1)
+}
+
+fn t2(v: Vec2) -> (f32, f32) {
+    (v.x, v.y)
+}
+
+fn ron_options() -> ron::Options {
+    ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
+}
+
+// ---------------------------------------------------------------------------
+// PackedScene
+// ---------------------------------------------------------------------------
+
+/// A scene loaded from (or ready to be saved to) a RON file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackedScene {
+    pub root: NodeDesc,
+    /// Directory that relative asset paths are resolved against.
+    pub base_dir: PathBuf,
+}
+
+impl PackedScene {
+    /// Reads and parses a scene file.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, SceneError> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path).map_err(|source| SceneError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let mut scene = Self::parse(&text, path.parent().unwrap_or(Path::new(".")))?;
+        scene.base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        Ok(scene)
+    }
+
+    /// Parses scene text. Relative paths in it resolve against `base_dir`.
+    pub fn parse(text: &str, base_dir: impl Into<PathBuf>) -> Result<Self, SceneError> {
+        let base_dir = base_dir.into();
+        let root = ron_options()
+            .from_str::<NodeDesc>(text)
+            .map_err(|e| SceneError::Parse {
+                path: base_dir.clone(),
+                message: e.to_string(),
+            })?;
+        Ok(Self { root, base_dir })
+    }
+
+    /// Serializes to pretty RON.
+    pub fn to_ron(&self) -> Result<String, SceneError> {
+        let pretty = ron::ser::PrettyConfig::new()
+            .indentor("    ")
+            .struct_names(false)
+            .compact_arrays(true);
+        ron_options()
+            .to_string_pretty(&self.root, pretty)
+            .map_err(|e| SceneError::Serialize(e.to_string()))
+    }
+
+    /// Writes the scene to `path`.
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), SceneError> {
+        let path = path.as_ref();
+        std::fs::write(path, self.to_ron()? + "\n").map_err(|source| SceneError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
+    /// Builds a [`Node`] tree ready for `SceneTree::add_child`, loading assets and creating scripts.
+    pub fn instantiate(&self, tree: &mut SceneTree) -> Result<Node, SceneError> {
+        build(&self.root, tree, &self.base_dir, &mut Vec::new())
+    }
+
+    /// Captures the live subtree at `id` as a scene. Asset paths are written relative to `base_dir`.
+    pub fn pack(tree: &SceneTree, id: NodeId, base_dir: impl Into<PathBuf>) -> Option<Self> {
+        let base_dir = base_dir.into();
+        let root = describe(tree, id, id, &base_dir)?;
+        Some(Self { root, base_dir })
+    }
+}
+
+impl SceneTree {
+    /// Loads a scene file and adds it under `parent`.
+    pub fn load_scene(
+        &mut self,
+        parent: NodeId,
+        path: impl AsRef<Path>,
+    ) -> Result<NodeId, SceneError> {
+        let scene = PackedScene::load(path)?;
+        self.instantiate_scene(parent, &scene)
+    }
+
+    /// Instances a scene under `parent` (it can be instanced many times).
+    pub fn instantiate_scene(
+        &mut self,
+        parent: NodeId,
+        scene: &PackedScene,
+    ) -> Result<NodeId, SceneError> {
+        let node = scene.instantiate(self)?;
+        Ok(self.add_child(parent, node))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File -> Node
+// ---------------------------------------------------------------------------
+
+fn build(
+    desc: &NodeDesc,
+    tree: &mut SceneTree,
+    base: &Path,
+    stack: &mut Vec<PathBuf>,
+) -> Result<Node, SceneError> {
+    let name = if desc.name.is_empty() {
+        "Node"
+    } else {
+        &desc.name
+    };
+    let mut node = match &desc.instance {
+        Some(file) => {
+            let path = base.join(file);
+            if stack.contains(&path) {
+                return Err(SceneError::Recursive(path));
+            }
+            let sub = PackedScene::load(&path)?;
+            stack.push(path);
+            let mut inner = build(&sub.root, tree, &sub.base_dir, stack)?;
+            stack.pop();
+            if !desc.name.is_empty() {
+                inner.name = desc.name.clone();
+            }
+            inner
+        }
+        None => Node::new(name, kind(desc, tree, base)?),
+    };
+
+    if let Some(p) = desc.position {
+        node.transform.position = v2(p);
+    }
+    if let Some(r) = desc.rotation_degrees {
+        node.transform.rotation = r.to_radians();
+    }
+    if let Some(s) = desc.scale {
+        node.transform.scale = v2(s);
+    }
+    if let Some(z) = desc.z_index {
+        node.z_index = z;
+    }
+    if let Some(v) = desc.visible {
+        node.visible = v;
+    }
+    if let Some(a) = desc.anchor {
+        node.anchor = Some(v2(a));
+    }
+    node.groups.extend(desc.groups.iter().cloned());
+    for (k, v) in &desc.meta {
+        node.meta.insert(k.clone(), v.into());
+    }
+    if let Some(script) = &desc.script {
+        let s = tree
+            .scripts
+            .create(script)
+            .ok_or_else(|| SceneError::UnknownScript {
+                node: name.to_owned(),
+                script: script.clone(),
+            })?;
+        node.script = Some(s);
+    }
+    for c in &desc.connections {
+        node.connections
+            .push((c.from.clone(), c.signal.clone(), c.method.clone()));
+    }
+    for child in &desc.children {
+        node.children.push(build(child, tree, base, stack)?);
+    }
+    Ok(node)
+}
+
+fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, SceneError> {
+    let node = d.name.as_str();
+    let color = |c: &Option<ColorValue>, default: Color| {
+        c.as_ref().map_or(Ok(default), |c| c.to_color(node))
+    };
+    let need_shape = || {
+        d.shape
+            .map(|s| match s {
+                ShapeDesc::Circle { radius } => Shape2D::Circle { radius },
+                ShapeDesc::Rect { size } => Shape2D::Rect { size: v2(size) },
+            })
+            .ok_or(SceneError::MissingField {
+                node: node.to_owned(),
+                field: "shape",
+            })
+    };
+    let mut texture = |path: &Option<String>| -> Result<Option<TextureId>, SceneError> {
+        let Some(p) = path else { return Ok(None) };
+        let full = base.join(p);
+        load_texture(tree, &full, d.pixelated.unwrap_or(true)).map(Some)
+    };
+
+    let type_name = d.type_name.as_deref().unwrap_or("Node2D");
+    Ok(match type_name {
+        "Node" => NodeKind::Node,
+        "Node2D" => NodeKind::Node2D,
+        "Sprite2D" => {
+            let tex = texture(&d.texture)?.unwrap_or(TextureId::WHITE);
+            let size = d
+                .size
+                .map(v2)
+                .or_else(|| {
+                    tree.textures
+                        .size(tex)
+                        .map(|(w, h)| Vec2::new(w as f32, h as f32))
+                })
+                .unwrap_or(Vec2::splat(32.0));
+            NodeKind::Sprite2D {
+                texture: tex,
+                size,
+                modulate: color(&d.color, Color::WHITE)?,
+                centered: d.centered.unwrap_or(true),
+                uv_rect: d
+                    .uv_rect
+                    .map_or([0.0, 0.0, 1.0, 1.0], |(a, b, c, e)| [a, b, c, e]),
+            }
+        }
+        "AnimatedSprite2D" => {
+            let tex = texture(&d.texture)?.unwrap_or(TextureId::WHITE);
+            let (h, v) = (d.hframes.unwrap_or(1), d.vframes.unwrap_or(1));
+            let size = d.size.map(v2).unwrap_or_else(|| {
+                tree.textures
+                    .size(tex)
+                    .map_or(Vec2::splat(32.0), |(w, hh)| {
+                        Vec2::new(w as f32 / h as f32, hh as f32 / v as f32)
+                    })
+            });
+            let first = d
+                .animations
+                .first()
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
+            NodeKind::AnimatedSprite2D(Box::new(AnimatedSprite {
+                texture: tex,
+                size,
+                modulate: color(&d.color, Color::WHITE)?,
+                centered: d.centered.unwrap_or(true),
+                flip_h: d.flip_h.unwrap_or(false),
+                hframes: h,
+                vframes: v,
+                animations: d
+                    .animations
+                    .iter()
+                    .map(|a| {
+                        (
+                            a.name.clone(),
+                            crate::SpriteAnimation {
+                                frames: a.frames.clone(),
+                                fps: a.fps,
+                                looping: a.looping,
+                            },
+                        )
+                    })
+                    .collect(),
+                playing: !first.is_empty(),
+                animation: first,
+                frame: 0,
+                elapsed: 0.0,
+            }))
+        }
+        "ColorRect" => NodeKind::ColorRect {
+            size: d.size.map(v2).unwrap_or(Vec2::splat(32.0)),
+            color: color(&d.color, Color::WHITE)?,
+        },
+        "Circle2D" => NodeKind::Circle2D {
+            radius: d.radius.unwrap_or(16.0),
+            color: color(&d.color, Color::WHITE)?,
+        },
+        "Label" => NodeKind::Label {
+            text: d.text.clone().unwrap_or_default(),
+            font: load_font(tree, base, &d.font)?,
+            font_size: d.font_size.unwrap_or(16.0),
+            color: color(&d.color, Color::WHITE)?,
+            align: parse_align(d.align.as_deref()),
+        },
+        "Button" => {
+            let size = d.size.map(v2).unwrap_or(Vec2::new(120.0, 40.0));
+            let Node {
+                kind: NodeKind::Button(mut b),
+                ..
+            } = Node::button(node, "", size)
+            else {
+                unreachable!("Node::button builds a Button")
+            };
+            b.text = d.text.clone().unwrap_or_default();
+            b.font = load_font(tree, base, &d.font)?;
+            b.font_size = d.font_size.unwrap_or(b.font_size);
+            b.color = color(&d.color, b.color)?;
+            b.text_color = color(&d.text_color, b.text_color)?;
+            b.hover_color = color(&d.hover_color, b.hover_color)?;
+            b.pressed_color = color(&d.pressed_color, b.pressed_color)?;
+            b.disabled = d.disabled.unwrap_or(false);
+            NodeKind::Button(b)
+        }
+        "Camera2D" => NodeKind::Camera2D {
+            zoom: d.zoom.map(v2).unwrap_or(Vec2::ONE),
+            current: d.current.unwrap_or(true),
+        },
+        "CanvasLayer" => NodeKind::CanvasLayer {
+            layer: d.layer.unwrap_or(1),
+        },
+        "Area2D" => NodeKind::Area2D {
+            shape: need_shape()?,
+            monitoring: d.monitoring.unwrap_or(true),
+            collision_layer: d.collision_layer.unwrap_or(1),
+            collision_mask: d.collision_mask.unwrap_or(1),
+        },
+        "StaticBody2D" => NodeKind::StaticBody2D {
+            shape: need_shape()?,
+            collision_layer: d.collision_layer.unwrap_or(1),
+            one_way: d.one_way.unwrap_or(false),
+        },
+        "CharacterBody2D" => {
+            let mut body = CharacterBody::new(need_shape()?);
+            body.collision_layer = d.collision_layer.unwrap_or(1);
+            body.collision_mask = d.collision_mask.unwrap_or(1);
+            NodeKind::CharacterBody2D(Box::new(body))
+        }
+        "Timer" => NodeKind::Timer {
+            wait_time: d.wait_time.unwrap_or(1.0),
+            one_shot: d.one_shot.unwrap_or(false),
+            autostart: d.autostart.unwrap_or(false),
+            time_left: 0.0,
+            running: false,
+        },
+        "AudioStreamPlayer" => NodeKind::AudioStreamPlayer {
+            stream: d
+                .stream
+                .as_ref()
+                .map(|s| tree.audio.load_file(base.join(s))),
+            volume_db: d.volume_db.unwrap_or(0.0),
+            pitch_scale: d.pitch_scale.unwrap_or(1.0),
+            autoplay: d.autoplay.unwrap_or(false),
+            playing: false,
+        },
+        "CPUParticles2D" => {
+            let defaults = Particles::default();
+            let p = Particles {
+                emitting: d.emitting.unwrap_or(defaults.emitting),
+                amount: d.amount.unwrap_or(defaults.amount),
+                lifetime: d.lifetime.unwrap_or(defaults.lifetime),
+                one_shot: d.one_shot.unwrap_or(defaults.one_shot),
+                explosiveness: d.explosiveness.unwrap_or(defaults.explosiveness),
+                lifetime_randomness: d
+                    .lifetime_randomness
+                    .unwrap_or(defaults.lifetime_randomness),
+                emission_shape: match d.emission {
+                    None | Some(EmissionDesc::Point) => EmissionShape::Point,
+                    Some(EmissionDesc::Circle { radius }) => EmissionShape::Circle { radius },
+                    Some(EmissionDesc::Rect { extents }) => EmissionShape::Rect {
+                        extents: v2(extents),
+                    },
+                    Some(EmissionDesc::Ring { inner, outer }) => {
+                        EmissionShape::Ring { inner, outer }
+                    }
+                },
+                direction: d.direction.map(v2).unwrap_or(defaults.direction),
+                spread: d.spread.unwrap_or(defaults.spread),
+                gravity: d.gravity.map(v2).unwrap_or(defaults.gravity),
+                initial_velocity: d.initial_velocity.unwrap_or(defaults.initial_velocity),
+                angular_velocity: d.angular_velocity.unwrap_or(defaults.angular_velocity),
+                damping: d.damping.unwrap_or(defaults.damping),
+                scale_amount: d.scale_amount.unwrap_or(defaults.scale_amount),
+                scale_end: d.scale_end.unwrap_or(defaults.scale_end),
+                color: color(&d.color, defaults.color)?,
+                color_end: d.color_end.as_ref().map(|c| c.to_color(node)).transpose()?,
+                texture: texture(&d.texture)?,
+                size: d.particle_size.unwrap_or(defaults.size),
+                local_coords: d.local_coords.unwrap_or(defaults.local_coords),
+                seed: d.seed.unwrap_or(defaults.seed),
+                ..defaults
+            };
+            NodeKind::CpuParticles2D(Box::new(p))
+        }
+        other => {
+            return Err(SceneError::UnknownType {
+                node: node.to_owned(),
+                type_name: other.to_owned(),
+            });
+        }
+    })
+}
+
+#[cfg(feature = "image")]
+fn load_texture(
+    tree: &mut SceneTree,
+    path: &Path,
+    pixelated: bool,
+) -> Result<TextureId, SceneError> {
+    tree.textures
+        .load_cached(path, pixelated)
+        .map_err(|e| SceneError::Asset {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })
+}
+
+#[cfg(not(feature = "image"))]
+fn load_texture(
+    _tree: &mut SceneTree,
+    path: &Path,
+    _pixelated: bool,
+) -> Result<TextureId, SceneError> {
+    Err(SceneError::Asset {
+        path: path.to_path_buf(),
+        message: "image loading needs the `image` feature".into(),
+    })
+}
+
+fn load_font(
+    tree: &mut SceneTree,
+    base: &Path,
+    font: &Option<String>,
+) -> Result<FontId, SceneError> {
+    match font {
+        None => Ok(FontId::DEFAULT),
+        Some(f) => {
+            let path = base.join(f);
+            tree.fonts
+                .load_file(&path)
+                .map_err(|message| SceneError::Asset { path, message })
+        }
+    }
+}
+
+fn parse_align(s: Option<&str>) -> HAlign {
+    match s.map(str::to_ascii_lowercase).as_deref() {
+        Some("center") => HAlign::Center,
+        Some("right") => HAlign::Right,
+        _ => HAlign::Left,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live tree -> file
+// ---------------------------------------------------------------------------
+
+fn relative_asset(path: Option<&Path>, base: &Path) -> Option<String> {
+    let path = path?;
+    let rel = path.strip_prefix(base).unwrap_or(path);
+    Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+/// Path from `from` to `to` using `..` segments, if `to` is inside the packed subtree.
+fn relative_path(tree: &SceneTree, root: NodeId, from: NodeId, to: NodeId) -> Option<String> {
+    if from == to {
+        return Some(".".into());
+    }
+    let chain = |mut n: NodeId| {
+        let mut v = vec![n];
+        while n != root {
+            n = tree.node(n)?.parent()?;
+            v.push(n);
+        }
+        Some(v)
+    };
+    let (a, b) = (chain(from)?, chain(to)?);
+    // Find the closest common ancestor.
+    let common = a.iter().position(|n| b.contains(n))?;
+    let up = common;
+    let down_index = b.iter().position(|n| *n == a[common])?;
+    let mut parts: Vec<String> = vec!["..".into(); up];
+    for n in b[..down_index].iter().rev() {
+        parts.push(tree.node(*n)?.name.clone());
+    }
+    Some(parts.join("/"))
+}
+
+fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<NodeDesc> {
+    let n = tree.node(id)?;
+    let t = &n.transform;
+    let mut d = NodeDesc {
+        name: n.name.clone(),
+        type_name: Some(n.kind.class_name().to_owned()),
+        script: tree
+            .script(id)
+            .and_then(|s| tree.scripts.name_of(s))
+            .map(str::to_owned),
+        position: (t.position != Vec2::ZERO).then(|| t2(t.position)),
+        rotation_degrees: (t.rotation != 0.0).then(|| t.rotation.to_degrees()),
+        scale: (t.scale != Vec2::ONE).then(|| t2(t.scale)),
+        z_index: (n.z_index != 0).then_some(n.z_index),
+        visible: (!n.visible).then_some(false),
+        anchor: n.anchor.map(t2),
+        groups: n.groups.clone(),
+        meta: n
+            .meta
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), MetaValue::from_variant(v)?)))
+            .collect(),
+        ..Default::default()
+    };
+    if tree.script(id).is_some() && d.script.is_none() {
+        log::warn!(
+            "pack: script on '{}' is not registered and will not be saved",
+            n.name
+        );
+    }
+    let tex = |id: TextureId| {
+        if id == TextureId::WHITE {
+            None
+        } else {
+            let p = relative_asset(tree.textures.path_of(id), base);
+            if p.is_none() {
+                log::warn!("pack: a texture was not loaded from a file and will not be saved");
+            }
+            p
+        }
+    };
+    let shape = |s: Shape2D| match s {
+        Shape2D::Circle { radius } => ShapeDesc::Circle { radius },
+        Shape2D::Rect { size } => ShapeDesc::Rect { size: t2(size) },
+    };
+    let col = |c: Color| Some(ColorValue::from_color(c));
+    match &n.kind {
+        NodeKind::Node | NodeKind::Node2D => {}
+        NodeKind::Sprite2D {
+            texture,
+            size,
+            modulate,
+            centered,
+            uv_rect,
+        } => {
+            d.texture = tex(*texture);
+            d.size = Some(t2(*size));
+            d.color = (*modulate != Color::WHITE).then(|| ColorValue::from_color(*modulate));
+            d.centered = (!centered).then_some(false);
+            d.uv_rect = (*uv_rect != [0.0, 0.0, 1.0, 1.0])
+                .then_some((uv_rect[0], uv_rect[1], uv_rect[2], uv_rect[3]));
+        }
+        NodeKind::AnimatedSprite2D(s) => {
+            d.texture = tex(s.texture);
+            d.size = Some(t2(s.size));
+            d.hframes = Some(s.hframes);
+            d.vframes = Some(s.vframes);
+            d.flip_h = s.flip_h.then_some(true);
+            d.animations = s
+                .animations
+                .iter()
+                .map(|(name, a)| AnimationDesc {
+                    name: name.clone(),
+                    frames: a.frames.clone(),
+                    fps: a.fps,
+                    looping: a.looping,
+                })
+                .collect();
+        }
+        NodeKind::ColorRect { size, color } => {
+            d.size = Some(t2(*size));
+            d.color = col(*color);
+        }
+        NodeKind::Circle2D { radius, color } => {
+            d.radius = Some(*radius);
+            d.color = col(*color);
+        }
+        NodeKind::Label {
+            text,
+            font,
+            font_size,
+            color,
+            align,
+        } => {
+            d.text = Some(text.clone());
+            d.font = relative_asset(tree.fonts.path_of(*font), base);
+            d.font_size = Some(*font_size);
+            d.color = col(*color);
+            d.align = match align {
+                HAlign::Left => None,
+                HAlign::Center => Some("center".into()),
+                HAlign::Right => Some("right".into()),
+            };
+        }
+        NodeKind::Button(b) => {
+            let Button {
+                text,
+                size,
+                font,
+                font_size,
+                text_color,
+                color,
+                hover_color,
+                pressed_color,
+                disabled,
+                ..
+            } = &**b;
+            d.text = Some(text.clone());
+            d.size = Some(t2(*size));
+            d.font = relative_asset(tree.fonts.path_of(*font), base);
+            d.font_size = Some(*font_size);
+            d.text_color = col(*text_color);
+            d.color = col(*color);
+            d.hover_color = col(*hover_color);
+            d.pressed_color = col(*pressed_color);
+            d.disabled = disabled.then_some(true);
+        }
+        NodeKind::Camera2D { zoom, current } => {
+            d.zoom = (*zoom != Vec2::ONE).then(|| t2(*zoom));
+            d.current = (!current).then_some(false);
+        }
+        NodeKind::CanvasLayer { layer } => d.layer = Some(*layer),
+        NodeKind::Area2D {
+            shape: s,
+            monitoring,
+            collision_layer,
+            collision_mask,
+        } => {
+            d.shape = Some(shape(*s));
+            d.monitoring = (!monitoring).then_some(false);
+            d.collision_layer = (*collision_layer != 1).then_some(*collision_layer);
+            d.collision_mask = (*collision_mask != 1).then_some(*collision_mask);
+        }
+        NodeKind::StaticBody2D {
+            shape: s,
+            collision_layer,
+            one_way,
+        } => {
+            d.shape = Some(shape(*s));
+            d.collision_layer = (*collision_layer != 1).then_some(*collision_layer);
+            d.one_way = one_way.then_some(true);
+        }
+        NodeKind::CharacterBody2D(b) => {
+            d.shape = Some(shape(b.shape));
+            d.collision_layer = (b.collision_layer != 1).then_some(b.collision_layer);
+            d.collision_mask = (b.collision_mask != 1).then_some(b.collision_mask);
+        }
+        NodeKind::Timer {
+            wait_time,
+            one_shot,
+            autostart,
+            ..
+        } => {
+            d.wait_time = Some(*wait_time);
+            d.one_shot = one_shot.then_some(true);
+            d.autostart = autostart.then_some(true);
+        }
+        NodeKind::AudioStreamPlayer {
+            stream,
+            volume_db,
+            pitch_scale,
+            autoplay,
+            ..
+        } => {
+            d.stream = stream.and_then(|s| relative_asset(tree.audio.path_of(s), base));
+            d.volume_db = (*volume_db != 0.0).then_some(*volume_db);
+            d.pitch_scale = (*pitch_scale != 1.0).then_some(*pitch_scale);
+            d.autoplay = autoplay.then_some(true);
+        }
+        NodeKind::CpuParticles2D(p) => {
+            d.emitting = Some(p.emitting);
+            d.amount = Some(p.amount);
+            d.lifetime = Some(p.lifetime);
+            d.one_shot = p.one_shot.then_some(true);
+            d.explosiveness = Some(p.explosiveness);
+            d.lifetime_randomness = Some(p.lifetime_randomness);
+            d.emission = Some(match p.emission_shape {
+                EmissionShape::Point => EmissionDesc::Point,
+                EmissionShape::Circle { radius } => EmissionDesc::Circle { radius },
+                EmissionShape::Rect { extents } => EmissionDesc::Rect {
+                    extents: t2(extents),
+                },
+                EmissionShape::Ring { inner, outer } => EmissionDesc::Ring { inner, outer },
+            });
+            d.direction = Some(t2(p.direction));
+            d.spread = Some(p.spread);
+            d.gravity = Some(t2(p.gravity));
+            d.initial_velocity = Some(p.initial_velocity);
+            d.angular_velocity = Some(p.angular_velocity);
+            d.damping = Some(p.damping);
+            d.scale_amount = Some(p.scale_amount);
+            d.scale_end = Some(p.scale_end);
+            d.color = col(p.color);
+            d.color_end = p.color_end.map(ColorValue::from_color);
+            d.texture = p.texture.and_then(tex);
+            d.particle_size = Some(p.size);
+            d.local_coords = p.local_coords.then_some(true);
+            d.seed = (p.seed != 0).then_some(p.seed);
+        }
+    }
+
+    // Connections into this node from nodes inside the packed subtree.
+    let mut subtree = Vec::new();
+    collect(tree, root, &mut subtree);
+    for &src in &subtree {
+        for (signal, target, method) in tree.connections_from(src) {
+            if target == id
+                && let Some(from) = relative_path(tree, root, id, src)
+            {
+                d.connections.push(ConnectionDesc {
+                    from,
+                    signal,
+                    method,
+                });
+            }
+        }
+    }
+
+    for &c in n.children() {
+        d.children.push(describe(tree, root, c, base)?);
+    }
+    Some(d)
+}
+
+fn collect(tree: &SceneTree, id: NodeId, out: &mut Vec<NodeId>) {
+    out.push(id);
+    if let Some(n) = tree.node(id) {
+        for &c in n.children() {
+            collect(tree, c, out);
+        }
+    }
+}

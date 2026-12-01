@@ -23,9 +23,12 @@ mod body;
 mod input;
 mod math;
 mod node;
+mod particles;
 mod physics;
 mod render_list;
 mod scene;
+#[cfg(feature = "scene")]
+pub mod scene_file;
 mod script;
 mod text;
 mod texture;
@@ -38,9 +41,12 @@ pub use glam::{Affine2, Vec2, vec2};
 pub use input::{Input, InputEvent, Key, MouseButton};
 pub use math::{Color, Transform2D};
 pub use node::{AnimatedSprite, Button, Node, NodeData, NodeKind, Shape2D, SpriteAnimation};
+pub use particles::{EmissionShape, Particles};
 pub use render_list::{DrawItem, DrawList, DrawShape};
 pub use scene::{NodeId, SceneTree};
-pub use script::{Ctx, Script};
+#[cfg(feature = "scene")]
+pub use scene_file::{PackedScene, SceneError};
+pub use script::{Ctx, Script, ScriptRegistry};
 pub use text::{FontId, Fonts, HAlign, PlacedGlyph};
 pub use texture::{TextureId, TextureUpload, Textures};
 pub use tween::{Ease, Trans, TweenBuilder, TweenId, TweenProperty, TweenValue, ease};

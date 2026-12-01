@@ -48,6 +48,8 @@ pub struct SceneTree {
     root: NodeId,
     connections: HashMap<(NodeId, String), Vec<Connection>>,
     signal_queue: VecDeque<PendingCall>,
+    /// Connections from `Node::with_connection`, resolved at the end of `add_child`.
+    pending_connections: Vec<(NodeId, String, String, String)>,
     ready_queue: Vec<NodeId>,
     free_queue: Vec<NodeId>,
     overlaps: HashSet<(NodeId, NodeId)>,
@@ -57,6 +59,8 @@ pub struct SceneTree {
     pub textures: Textures,
     pub fonts: Fonts,
     pub audio: Audio,
+    /// Script types that scene files can refer to by name.
+    pub scripts: crate::ScriptRegistry,
     pub(crate) tweens: Vec<crate::tween::Tween>,
     pub(crate) next_tween_id: u64,
     /// Background color of the window.
@@ -84,6 +88,7 @@ impl SceneTree {
             groups: Vec::new(),
             processing: true,
             anchor: None,
+            meta: Default::default(),
             parent: None,
             children: Vec::new(),
             global: Affine2::IDENTITY,
@@ -103,6 +108,7 @@ impl SceneTree {
             },
             connections: HashMap::new(),
             signal_queue: VecDeque::new(),
+            pending_connections: Vec::new(),
             ready_queue: Vec::new(),
             free_queue: Vec::new(),
             overlaps: HashSet::new(),
@@ -111,6 +117,7 @@ impl SceneTree {
             textures: Textures::default(),
             fonts: Fonts::default(),
             audio: Audio::default(),
+            scripts: crate::ScriptRegistry::default(),
             tweens: Vec::new(),
             next_tween_id: 0,
             clear_color: Color::hex(0x1e1e24),
@@ -164,6 +171,26 @@ impl SceneTree {
         downcast_mut::<T>(script)
     }
 
+    /// The script attached to a node, if any.
+    pub fn script(&self, id: NodeId) -> Option<&dyn Script> {
+        self.slot(id)?.script.as_deref()
+    }
+
+    /// All signal connections whose source is `source`: (signal, target, method).
+    pub fn connections_from(&self, source: NodeId) -> Vec<(String, NodeId, String)> {
+        let mut out: Vec<_> = self
+            .connections
+            .iter()
+            .filter(|((src, _), _)| *src == source)
+            .flat_map(|((_, signal), list)| {
+                list.iter()
+                    .map(move |c| (signal.clone(), c.target, c.method.clone()))
+            })
+            .collect();
+        out.sort_by(|a, b| (&a.0, &a.2).cmp(&(&b.0, &b.2)));
+        out
+    }
+
     /// Attaches (or replaces) a script. `ready` is not called again.
     pub fn set_script(&mut self, id: NodeId, script: impl Script) {
         if let Some(slot) = self.slot_mut(id) {
@@ -185,6 +212,15 @@ impl SceneTree {
     pub fn add_child(&mut self, parent: NodeId, node: Node) -> NodeId {
         assert!(self.is_alive(parent), "add_child: parent node is not alive");
         let id = self.instantiate(parent, node);
+        for (target, path, signal, method) in std::mem::take(&mut self.pending_connections) {
+            match self.get_node_from(target, &path) {
+                Some(source) => self.connect(source, &signal, target, &method),
+                None => log::warn!(
+                    "with_connection: no node at '{path}' from '{}'",
+                    self.path_of(target)
+                ),
+            }
+        }
         self.refresh_globals(id);
         id
     }
@@ -192,6 +228,7 @@ impl SceneTree {
     fn instantiate(&mut self, parent: NodeId, spec: Node) -> NodeId {
         let Node {
             anchor,
+            meta,
             name,
             kind,
             transform,
@@ -212,6 +249,7 @@ impl SceneTree {
             groups,
             processing: true,
             anchor,
+            meta,
             parent: Some(parent),
             children: Vec::new(),
             global: Affine2::IDENTITY,
@@ -226,14 +264,9 @@ impl SceneTree {
         for child in children {
             self.instantiate(id, child);
         }
+        // Resolved once the whole scene exists, so paths may point at later siblings.
         for (path, signal, method) in connections {
-            match self.get_node_from(id, &path) {
-                Some(source) => self.connect(source, &signal, id, &method),
-                None => log::warn!(
-                    "with_connection: no node at '{path}' from '{}'",
-                    self.path_of(id)
-                ),
-            }
+            self.pending_connections.push((id, path, signal, method));
         }
         // Children were pushed first, so `ready` runs bottom-up like in Godot.
         self.ready_queue.push(id);
@@ -627,6 +660,7 @@ impl SceneTree {
         self.flush_ready();
         self.update_timers(delta);
         self.update_animations(delta);
+        self.update_particles(delta);
         self.update_buttons();
         self.flush_signals();
         for id in self.active_nodes() {
@@ -779,6 +813,7 @@ impl SceneTree {
                     NodeKind::StaticBody2D {
                         shape,
                         collision_layer,
+                        ..
                     } => (
                         *shape,
                         Kind::Body {
@@ -1066,6 +1101,19 @@ impl SceneTree {
                     });
                     None
                 }
+                NodeKind::CpuParticles2D(p) => {
+                    let (texture, shape) = match p.texture {
+                        Some(t) => (t, DrawShape::Rect),
+                        None => (crate::TextureId::WHITE, DrawShape::Circle),
+                    };
+                    for (transform, color) in p.quads(&n.global) {
+                        items.push((
+                            (ctx.layer, ctx.z, order),
+                            item(transform, color, texture, shape, [0.0, 0.0, 1.0, 1.0]),
+                        ));
+                    }
+                    None
+                }
                 NodeKind::Button(b) => {
                     texts.push(TextJob {
                         order,
@@ -1232,6 +1280,26 @@ impl SceneTree {
     // ------------------------------------------------------------------
     // Animation and audio
     // ------------------------------------------------------------------
+
+    fn update_particles(&mut self, delta: f32) {
+        for id in self.active_nodes() {
+            let global = self.global_transform(id);
+            let finished = match self.node_mut(id).map(|n| &mut n.kind) {
+                Some(NodeKind::CpuParticles2D(p)) => p.update(delta, &global),
+                _ => false,
+            };
+            if finished {
+                self.emit_signal(id, "finished", []);
+            }
+        }
+    }
+
+    /// Restarts a `CPUParticles2D` (e.g. to replay a one-shot burst).
+    pub fn restart_particles(&mut self, id: NodeId) {
+        if let Some(NodeKind::CpuParticles2D(p)) = self.node_mut(id).map(|n| &mut n.kind) {
+            p.restart();
+        }
+    }
 
     fn update_animations(&mut self, delta: f32) {
         for id in self.active_nodes() {
