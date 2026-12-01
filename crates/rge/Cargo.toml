@@ -1,0 +1,17 @@
+[package]
+name = "rge"
+description = "RGE: a small Godot-inspired 2D game engine in Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rge_core.workspace = true
+rge_render.workspace = true
+winit.workspace = true
+pollster.workspace = true
+log.workspace = true
+env_logger.workspace = true

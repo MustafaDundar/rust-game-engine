@@ -1,0 +1,19 @@
+[package]
+name = "rge_render"
+description = "wgpu-based 2D batch renderer for the RGE game engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rge_core.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }

@@ -1,0 +1,277 @@
+//! # RGE — a small Godot-inspired 2D game engine in Rust
+//!
+//! ```no_run
+//! use rge::prelude::*;
+//!
+//! struct Spin;
+//! impl Script for Spin {
+//!     fn process(&mut self, ctx: &mut Ctx, delta: f32) {
+//!         ctx.rotate(delta);
+//!     }
+//! }
+//!
+//! fn main() {
+//!     rge::run(AppConfig::new("Hello RGE"), |tree| {
+//!         let root = tree.root();
+//!         tree.add_child(
+//!             root,
+//!             Node::rect("Box", vec2(80.0, 80.0), Color::hex(0xffa726))
+//!                 .with_position(vec2(400.0, 300.0))
+//!                 .with_script(Spin),
+//!         );
+//!     })
+//!     .unwrap();
+//! }
+//! ```
+//!
+//! The engine is split into crates:
+//! * [`rge_core`]: scene tree, nodes, scripts, signals, input, areas (no GPU, fully testable)
+//! * [`rge_render`]: wgpu batch renderer
+//! * `rge` (this crate): window, main loop and re-exports
+
+mod keymap;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+pub use rge_core;
+pub use rge_core::*;
+pub use rge_render::{Renderer, RendererError};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::{Window, WindowId};
+
+/// Everything a game usually needs, in one import.
+pub mod prelude {
+    pub use crate::AppConfig;
+    pub use rge_core::prelude::*;
+}
+
+/// Window and loop settings.
+#[derive(Clone, Debug)]
+pub struct AppConfig {
+    pub title: String,
+    /// Initial window size in logical pixels.
+    pub width: u32,
+    pub height: u32,
+    pub resizable: bool,
+    /// Rate of `physics_process` calls per second.
+    pub physics_fps: u32,
+}
+
+impl AppConfig {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_size(mut self, width: u32, height: u32) -> Self {
+        self.width = width;
+        self.height = height;
+        self
+    }
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            title: "RGE".into(),
+            width: 1280,
+            height: 720,
+            resizable: true,
+            physics_fps: 60,
+        }
+    }
+}
+
+/// Errors returned by [`run`].
+#[derive(Debug)]
+pub enum RunError {
+    EventLoop(winit::error::EventLoopError),
+    Renderer(RendererError),
+    Window(winit::error::OsError),
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::EventLoop(e) => write!(f, "event loop error: {e}"),
+            RunError::Renderer(e) => write!(f, "renderer error: {e}"),
+            RunError::Window(e) => write!(f, "window error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+type Setup = Box<dyn FnOnce(&mut SceneTree)>;
+
+struct Gfx {
+    window: Arc<Window>,
+    renderer: Renderer,
+}
+
+struct App {
+    config: AppConfig,
+    setup: Option<Setup>,
+    tree: SceneTree,
+    gfx: Option<Gfx>,
+    last_frame: Option<Instant>,
+    accumulator: f32,
+    error: Option<RunError>,
+}
+
+/// Opens a window, calls `setup` once to build the scene, then runs the game loop.
+///
+/// Returns when the window is closed or a script calls [`SceneTree::quit`].
+pub fn run(
+    config: AppConfig,
+    setup: impl FnOnce(&mut SceneTree) + 'static,
+) -> Result<(), RunError> {
+    let _ = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"),
+    )
+    .try_init();
+    let event_loop = EventLoop::new().map_err(RunError::EventLoop)?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = App {
+        config,
+        setup: Some(Box::new(setup)),
+        tree: SceneTree::new(),
+        gfx: None,
+        last_frame: None,
+        accumulator: 0.0,
+        error: None,
+    };
+    event_loop.run_app(&mut app).map_err(RunError::EventLoop)?;
+    match app.error.take() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+impl App {
+    fn init(&mut self, event_loop: &ActiveEventLoop) -> Result<(), RunError> {
+        let attributes = Window::default_attributes()
+            .with_title(&self.config.title)
+            .with_inner_size(LogicalSize::new(self.config.width, self.config.height))
+            .with_resizable(self.config.resizable);
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(RunError::Window)?,
+        );
+        let size = window.inner_size();
+        let renderer = pollster::block_on(Renderer::new(window.clone(), size.width, size.height))
+            .map_err(RunError::Renderer)?;
+        let logical = size.to_logical::<f32>(window.scale_factor());
+        self.tree
+            .set_viewport_size(vec2(logical.width, logical.height));
+
+        if let Some(setup) = self.setup.take() {
+            setup(&mut self.tree);
+        }
+        self.tree.update_transforms();
+        window.request_redraw();
+        self.gfx = Some(Gfx { window, renderer });
+        Ok(())
+    }
+
+    fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        // Clamp so a stall (e.g. dragging the window) does not explode the simulation.
+        let delta = self
+            .last_frame
+            .map(|t| (now - t).as_secs_f32())
+            .unwrap_or(0.0)
+            .min(0.25);
+        self.last_frame = Some(now);
+
+        let fixed = 1.0 / self.config.physics_fps.max(1) as f32;
+        self.accumulator += delta;
+        while self.accumulator >= fixed {
+            self.tree.physics_step(fixed);
+            self.accumulator -= fixed;
+        }
+        self.tree.process_step(delta);
+
+        let list = self.tree.draw_list();
+        let uploads = self.tree.textures.take_pending();
+        if let Some(gfx) = &mut self.gfx {
+            if let Some(title) = self.tree.take_window_title() {
+                gfx.window.set_title(&title);
+            }
+            gfx.window.pre_present_notify();
+            gfx.renderer.render(&list, uploads);
+        }
+        self.tree.input.end_frame();
+
+        if self.tree.is_quit_requested() {
+            event_loop.exit();
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gfx.is_some() {
+            return;
+        }
+        if let Err(e) = self.init(event_loop) {
+            log::error!("{e}");
+            self.error = Some(e);
+            event_loop.exit();
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(gfx) = &mut self.gfx else { return };
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                gfx.renderer.resize(size.width, size.height);
+                let logical = size.to_logical::<f32>(gfx.window.scale_factor());
+                self.tree
+                    .set_viewport_size(vec2(logical.width, logical.height));
+            }
+            WindowEvent::Focused(false) => self.tree.input.release_all(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.repeat {
+                    return;
+                }
+                if let Some(key) = keymap::map_key(event.physical_key) {
+                    match event.state {
+                        ElementState::Pressed => self.tree.input.press(key),
+                        ElementState::Released => self.tree.input.release(key),
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let logical = position.to_logical::<f32>(gfx.window.scale_factor());
+                self.tree
+                    .input
+                    .set_mouse_position(vec2(logical.x, logical.y));
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(button) = keymap::map_mouse(button) {
+                    match state {
+                        ElementState::Pressed => self.tree.input.press(button),
+                        ElementState::Released => self.tree.input.release(button),
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => self.frame(event_loop),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(gfx) = &self.gfx {
+            gfx.window.request_redraw();
+        }
+    }
+}

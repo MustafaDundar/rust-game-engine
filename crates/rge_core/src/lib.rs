@@ -1,0 +1,45 @@
+//! # rge_core
+//!
+//! The renderer-independent heart of RGE, a small game engine inspired by Godot.
+//!
+//! * [`SceneTree`] owns every node. Nodes form a tree, are addressed by
+//!   [`NodeId`] or by path (`"Player/Sprite"`, `"../Score"`), and can be
+//!   added or freed while the game runs.
+//! * Built-in behaviour lives in [`NodeKind`] (Node2D, Sprite2D, Area2D,
+//!   Timer, Camera2D, ...). Game logic is attached with a [`Script`], which
+//!   receives Godot-style callbacks: `ready`, `process`, `physics_process`,
+//!   `on_signal` and `exit_tree`.
+//! * Nodes talk through **signals**: `emit_signal` on one node, `connect` a
+//!   method name on another.
+//! * [`Input`] provides an action map (`is_action_pressed("jump")`).
+//!
+//! This crate has no windowing or GPU dependencies, so the whole game logic
+//! can be unit-tested headlessly.
+
+mod input;
+mod math;
+mod node;
+mod physics;
+mod render_list;
+mod scene;
+mod script;
+mod texture;
+mod variant;
+
+pub use glam::{Affine2, Vec2, vec2};
+pub use input::{Input, InputEvent, Key, MouseButton};
+pub use math::{Color, Transform2D};
+pub use node::{Node, NodeData, NodeKind, Shape2D};
+pub use render_list::{DrawItem, DrawList, DrawShape};
+pub use scene::{NodeId, SceneTree};
+pub use script::{Ctx, Script};
+pub use texture::{TextureId, TextureUpload, Textures};
+pub use variant::Variant;
+
+/// Everything a game usually needs, in one import.
+pub mod prelude {
+    pub use crate::{
+        Color, Ctx, Input, Key, MouseButton, Node, NodeId, NodeKind, SceneTree, Script, Shape2D,
+        TextureId, Transform2D, Variant, Vec2, vec2,
+    };
+}

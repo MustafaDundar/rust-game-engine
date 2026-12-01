@@ -1,0 +1,59 @@
+// Instanced 2D quads: solid rectangles, textured sprites and anti-aliased circles.
+
+struct Globals {
+    view_proj: mat4x4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> globals: Globals;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var samp: sampler;
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) local: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) @interpolate(flat) shape: u32,
+};
+
+@vertex
+fn vs_main(
+    @builtin(vertex_index) vi: u32,
+    // Columns of the 2x2 matrix that maps the unit square into world space.
+    @location(0) basis: vec4<f32>,
+    @location(1) translation: vec2<f32>,
+    @location(2) shape: u32,
+    @location(3) color: vec4<f32>,
+    @location(4) uv_rect: vec4<f32>,
+) -> VsOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
+        vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0),
+    );
+    let c = corners[vi];
+    let world = basis.xy * c.x + basis.zw * c.y + translation;
+
+    var out: VsOut;
+    out.clip = globals.view_proj * vec4(world, 0.0, 1.0);
+    out.local = c * 2.0 - 1.0;
+    out.uv = mix(uv_rect.xy, uv_rect.zw, c);
+    out.color = color;
+    out.shape = shape;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // Sample and take derivatives in uniform control flow, before branching.
+    var color = textureSample(tex, samp, in.uv) * in.color;
+    let dist = length(in.local);
+    let aa = max(fwidth(dist), 1e-4);
+
+    if in.shape == 1u {
+        color.a *= 1.0 - smoothstep(1.0 - aa, 1.0, dist);
+    }
+    if color.a <= 0.0 {
+        discard;
+    }
+    return color;
+}

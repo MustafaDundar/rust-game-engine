@@ -1,0 +1,44 @@
+use rge_core::{Key, MouseButton};
+use winit::keyboard::{KeyCode, PhysicalKey};
+
+/// Maps a physical winit key to an engine key. Unknown keys are ignored.
+#[rustfmt::skip]
+pub(crate) fn map_key(key: PhysicalKey) -> Option<Key> {
+    let PhysicalKey::Code(code) = key else {
+        return None;
+    };
+    use KeyCode as C;
+    Some(match code {
+        C::KeyA => Key::A, C::KeyB => Key::B, C::KeyC => Key::C, C::KeyD => Key::D,
+        C::KeyE => Key::E, C::KeyF => Key::F, C::KeyG => Key::G, C::KeyH => Key::H,
+        C::KeyI => Key::I, C::KeyJ => Key::J, C::KeyK => Key::K, C::KeyL => Key::L,
+        C::KeyM => Key::M, C::KeyN => Key::N, C::KeyO => Key::O, C::KeyP => Key::P,
+        C::KeyQ => Key::Q, C::KeyR => Key::R, C::KeyS => Key::S, C::KeyT => Key::T,
+        C::KeyU => Key::U, C::KeyV => Key::V, C::KeyW => Key::W, C::KeyX => Key::X,
+        C::KeyY => Key::Y, C::KeyZ => Key::Z,
+        C::Digit0 => Key::Num0, C::Digit1 => Key::Num1, C::Digit2 => Key::Num2,
+        C::Digit3 => Key::Num3, C::Digit4 => Key::Num4, C::Digit5 => Key::Num5,
+        C::Digit6 => Key::Num6, C::Digit7 => Key::Num7, C::Digit8 => Key::Num8,
+        C::Digit9 => Key::Num9,
+        C::ArrowLeft => Key::Left, C::ArrowRight => Key::Right,
+        C::ArrowUp => Key::Up, C::ArrowDown => Key::Down,
+        C::Space => Key::Space, C::Enter | C::NumpadEnter => Key::Enter,
+        C::Escape => Key::Escape, C::Tab => Key::Tab, C::Backspace => Key::Backspace,
+        C::ShiftLeft => Key::LeftShift, C::ShiftRight => Key::RightShift,
+        C::ControlLeft => Key::LeftCtrl, C::ControlRight => Key::RightCtrl,
+        C::AltLeft => Key::LeftAlt, C::AltRight => Key::RightAlt,
+        C::F1 => Key::F1, C::F2 => Key::F2, C::F3 => Key::F3, C::F4 => Key::F4,
+        C::F5 => Key::F5, C::F6 => Key::F6, C::F7 => Key::F7, C::F8 => Key::F8,
+        C::F9 => Key::F9, C::F10 => Key::F10, C::F11 => Key::F11, C::F12 => Key::F12,
+        _ => return None,
+    })
+}
+
+pub(crate) fn map_mouse(button: winit::event::MouseButton) -> Option<MouseButton> {
+    match button {
+        winit::event::MouseButton::Left => Some(MouseButton::Left),
+        winit::event::MouseButton::Right => Some(MouseButton::Right),
+        winit::event::MouseButton::Middle => Some(MouseButton::Middle),
+        _ => None,
+    }
+}
