@@ -3,7 +3,23 @@
 //! Game code registers sounds and queues play/stop commands here. The `rge`
 //! crate drains the queue each frame and plays the sounds with `kira`, so the
 //! core stays free of audio-device dependencies (and testable).
+//!
+//! # Buses
+//!
+//! Like Godot's AudioServer, sounds play on named **buses** that route into
+//! each other and end in `"Master"`. Give music and effects their own buses
+//! and an options menu can set their volumes separately:
+//!
+//! ```
+//! # let mut audio = rge_core::Audio::default();
+//! audio.add_bus("Music", "Master");
+//! audio.add_bus("SFX", "Master");
+//! audio.set_bus_volume_linear("Music", 0.5); // about -6 dB
+//! audio.set_bus_mute("SFX", true);
+//! assert_eq!(audio.effective_volume_db("SFX"), None);
+//! ```
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -36,17 +52,75 @@ pub enum AudioCommand {
         pitch: f32,
         /// The `AudioStreamPlayer` that owns this playback, if any.
         player: Option<NodeId>,
+        /// Bus name; unknown names play on `"Master"` (like Godot).
+        bus: String,
     },
     Stop {
         player: NodeId,
     },
 }
 
-/// Sound registry and command queue. Lives in [`crate::SceneTree::audio`].
-#[derive(Debug, Default)]
+/// A mixer channel (Godot's audio bus).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioBus {
+    pub name: String,
+    /// Volume in decibels; 0 leaves it unchanged, -6 is about half.
+    pub volume_db: f32,
+    pub mute: bool,
+    /// The bus this one feeds into (ignored for `"Master"`).
+    pub send: String,
+}
+
+/// Name of the bus every other bus ends in.
+pub const MASTER_BUS: &str = "Master";
+
+/// Volumes at or below this are treated as silence.
+pub const SILENT_DB: f32 = -80.0;
+
+/// Sound registry, buses and command queue. Lives in [`crate::SceneTree::audio`].
+#[derive(Debug)]
 pub struct Audio {
     sources: Vec<SoundSource>,
     commands: Vec<AudioCommand>,
+    buses: Vec<AudioBus>,
+    bus_version: u64,
+    /// Looping sounds and where the loop starts (seconds).
+    loops: HashMap<SoundId, f64>,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            commands: Vec::new(),
+            buses: vec![AudioBus {
+                name: MASTER_BUS.into(),
+                volume_db: 0.0,
+                mute: false,
+                send: String::new(),
+            }],
+            bus_version: 0,
+            loops: HashMap::new(),
+        }
+    }
+}
+
+/// Converts a 0..1 volume to decibels (0 → silence).
+pub fn linear_to_db(linear: f32) -> f32 {
+    if linear <= 0.0 {
+        SILENT_DB
+    } else {
+        (20.0 * linear.log10()).max(SILENT_DB)
+    }
+}
+
+/// Converts decibels to a 0..1 (or higher) volume.
+pub fn db_to_linear(db: f32) -> f32 {
+    if db <= SILENT_DB {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
+    }
 }
 
 impl Audio {
@@ -93,19 +167,131 @@ impl Audio {
         self.sources.get(id.0 as usize)
     }
 
-    /// Plays a one-shot sound at full volume.
+    /// Plays a one-shot sound at full volume on the `"Master"` bus.
     pub fn play(&mut self, sound: SoundId) {
         self.play_with(sound, 0.0, 1.0);
     }
 
     /// Plays a one-shot sound. `volume_db` is in decibels (0 = unchanged), `pitch` 1 = normal.
     pub fn play_with(&mut self, sound: SoundId, volume_db: f32, pitch: f32) {
+        self.play_on(sound, MASTER_BUS, volume_db, pitch);
+    }
+
+    /// Plays a one-shot sound on a bus.
+    pub fn play_on(&mut self, sound: SoundId, bus: &str, volume_db: f32, pitch: f32) {
         self.commands.push(AudioCommand::Play {
             sound,
             volume_db,
             pitch,
             player: None,
+            bus: bus.to_owned(),
         });
+    }
+
+    /// Makes a sound loop (music, ambience). Its next playbacks restart at
+    /// `loop_start` seconds after reaching the end.
+    pub fn set_looping(&mut self, sound: SoundId, looping: bool) {
+        if looping {
+            self.loops.entry(sound).or_insert(0.0);
+        } else {
+            self.loops.remove(&sound);
+        }
+    }
+
+    /// Loops from `seconds` instead of the beginning (an intro that plays once).
+    pub fn set_loop_start(&mut self, sound: SoundId, seconds: f64) {
+        self.loops.insert(sound, seconds.max(0.0));
+    }
+
+    /// Where the sound loops from, if it loops.
+    pub fn loop_start(&self, sound: SoundId) -> Option<f64> {
+        self.loops.get(&sound).copied()
+    }
+
+    // ----- buses -----
+
+    /// Adds a bus feeding into `send` (or changes where an existing one goes).
+    pub fn add_bus(&mut self, name: &str, send: &str) {
+        match self.buses.iter_mut().find(|b| b.name == name) {
+            Some(b) => b.send = send.to_owned(),
+            None => self.buses.push(AudioBus {
+                name: name.to_owned(),
+                volume_db: 0.0,
+                mute: false,
+                send: send.to_owned(),
+            }),
+        }
+        self.bus_version += 1;
+    }
+
+    pub fn buses(&self) -> &[AudioBus] {
+        &self.buses
+    }
+
+    pub fn bus(&self, name: &str) -> Option<&AudioBus> {
+        self.buses.iter().find(|b| b.name == name)
+    }
+
+    fn bus_mut(&mut self, name: &str) -> Option<&mut AudioBus> {
+        self.bus_version += 1;
+        let found = self.buses.iter_mut().find(|b| b.name == name);
+        if found.is_none() {
+            log::warn!("unknown audio bus '{name}'");
+        }
+        found
+    }
+
+    pub fn set_bus_volume_db(&mut self, name: &str, volume_db: f32) {
+        if let Some(b) = self.bus_mut(name) {
+            b.volume_db = volume_db;
+        }
+    }
+
+    pub fn bus_volume_db(&self, name: &str) -> Option<f32> {
+        self.bus(name).map(|b| b.volume_db)
+    }
+
+    /// Sets a bus volume from 0 (silent) to 1 (unchanged), e.g. from a slider.
+    pub fn set_bus_volume_linear(&mut self, name: &str, volume: f32) {
+        self.set_bus_volume_db(name, linear_to_db(volume));
+    }
+
+    pub fn bus_volume_linear(&self, name: &str) -> Option<f32> {
+        self.bus_volume_db(name).map(db_to_linear)
+    }
+
+    pub fn set_bus_mute(&mut self, name: &str, mute: bool) {
+        if let Some(b) = self.bus_mut(name) {
+            b.mute = mute;
+        }
+    }
+
+    pub fn is_bus_mute(&self, name: &str) -> bool {
+        self.bus(name).is_some_and(|b| b.mute)
+    }
+
+    /// Total volume of a bus including every bus it feeds into, or `None` if
+    /// it (or one of them) is muted. Unknown buses count as `"Master"`.
+    pub fn effective_volume_db(&self, name: &str) -> Option<f32> {
+        let mut total = 0.0;
+        let mut current = self.bus(name).unwrap_or(&self.buses[0]);
+        // Bounded walk, so a loop in the routing cannot hang the game.
+        for _ in 0..=self.buses.len() {
+            if current.mute {
+                return None;
+            }
+            total += current.volume_db;
+            if current.name == MASTER_BUS {
+                break;
+            }
+            current = self.bus(&current.send).unwrap_or(&self.buses[0]);
+        }
+        Some(total)
+    }
+
+    /// Changes every time a bus setting changes (lets the backend update lazily).
+    pub fn bus_version(&self) -> u64 {
+        self.bus_version
     }
 
     pub(crate) fn push(&mut self, command: AudioCommand) {
@@ -147,6 +333,32 @@ pub mod synth {
             .collect()
     }
 
+    /// A little tune: each note is `(frequency in Hz, beats)`, 0 Hz is a rest.
+    /// Uses a soft square wave with short attack/release, so it loops cleanly
+    /// as background music.
+    pub fn melody(sample_rate: u32, bpm: f32, notes: &[(f32, f32)]) -> Vec<f32> {
+        let beat = 60.0 / bpm.max(1.0);
+        let mut out = Vec::new();
+        let mut phase = 0.0f32;
+        for &(hz, beats) in notes {
+            let n = (sample_rate as f32 * beat * beats) as usize;
+            let fade = (sample_rate as f32 * 0.01) as usize; // 10 ms
+            for i in 0..n {
+                if hz <= 0.0 {
+                    out.push(0.0);
+                    continue;
+                }
+                phase = (phase + hz / sample_rate as f32).fract();
+                // Square plus its octave below, softened (less harsh than a pure square).
+                let square = if phase < 0.5 { 1.0 } else { -1.0 };
+                let sine = (phase * std::f32::consts::TAU).sin();
+                let env = (i.min(n - i) as f32 / fade.max(1) as f32).min(1.0);
+                out.push((square * 0.4 + sine * 0.6) * env * 0.2);
+            }
+        }
+        out
+    }
+
     /// White noise with a fade-out, good for hits and explosions.
     pub fn noise(sample_rate: u32, seconds: f32, seed: u32) -> Vec<f32> {
         let n = (sample_rate as f32 * seconds) as usize;
@@ -175,6 +387,12 @@ mod tests {
         assert!(s.iter().all(|v| v.abs() <= 1.0));
         let n = synth::noise(22_050, 0.2, 7);
         assert_eq!(n.len(), 4_410);
+        // Two beats at 120 bpm = 1 second.
+        let m = synth::melody(1000, 120.0, &[(440.0, 1.0), (0.0, 0.5), (220.0, 0.5)]);
+        assert_eq!(m.len(), 1000);
+        assert!(m.iter().all(|v| v.abs() <= 1.0));
+        assert!(m[500..750].iter().all(|v| *v == 0.0), "rest");
+        assert_eq!(m[0], 0.0, "starts silent: no click when looping");
     }
 
     #[test]
@@ -188,9 +406,70 @@ mod tests {
                 sound: id,
                 volume_db: 0.0,
                 pitch: 1.0,
-                player: None
+                player: None,
+                bus: MASTER_BUS.into(),
             }]
         );
         assert!(audio.take_commands().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod bus_tests {
+    use super::*;
+
+    #[test]
+    fn buses_route_into_master() {
+        let mut a = Audio::default();
+        a.add_bus("Music", MASTER_BUS);
+        a.add_bus("Ambience", "Music");
+        a.set_bus_volume_db("Master", -3.0);
+        a.set_bus_volume_db("Music", -6.0);
+        a.set_bus_volume_db("Ambience", -1.0);
+        assert_eq!(a.effective_volume_db("Ambience"), Some(-10.0));
+        assert_eq!(
+            a.effective_volume_db("Nope"),
+            Some(-3.0),
+            "unknown -> Master"
+        );
+        a.set_bus_mute("Music", true);
+        assert_eq!(a.effective_volume_db("Ambience"), None);
+        assert_eq!(a.effective_volume_db("Master"), Some(-3.0));
+        // A routing loop does not hang.
+        a.add_bus("A", "B");
+        a.add_bus("B", "A");
+        let _ = a.effective_volume_db("A");
+    }
+
+    #[test]
+    fn linear_volume_matches_the_6_db_rule() {
+        assert!((linear_to_db(0.5) + 6.02).abs() < 0.01);
+        assert_eq!(linear_to_db(0.0), SILENT_DB);
+        assert!((db_to_linear(-6.0206) - 0.5).abs() < 1e-3);
+        let mut a = Audio::default();
+        a.set_bus_volume_linear("Master", 0.25);
+        assert!((a.bus_volume_linear("Master").unwrap() - 0.25).abs() < 1e-4);
+        let v = a.bus_version();
+        a.set_bus_mute("Master", true);
+        assert!(a.bus_version() > v);
+    }
+
+    #[test]
+    fn looping_and_bus_commands() {
+        let mut a = Audio::default();
+        let s = a.load_pcm(8000, vec![0.0; 8]);
+        a.set_looping(s, true);
+        assert_eq!(a.loop_start(s), Some(0.0));
+        a.set_loop_start(s, 2.5);
+        assert_eq!(a.loop_start(s), Some(2.5));
+        a.set_looping(s, false);
+        assert_eq!(a.loop_start(s), None);
+        a.play_on(s, "SFX", -2.0, 1.5);
+        a.play(s);
+        let cmds = a.take_commands();
+        assert!(
+            matches!(&cmds[0], AudioCommand::Play { bus, volume_db, .. } if bus == "SFX" && *volume_db == -2.0)
+        );
+        assert!(matches!(&cmds[1], AudioCommand::Play { bus, .. } if bus == "Master"));
     }
 }

@@ -1578,6 +1578,7 @@ impl SceneTree {
             volume_db,
             pitch_scale,
             playing,
+            bus,
             ..
         }) = self.node_mut(id).map(|n| &mut n.kind)
         else {
@@ -1589,6 +1590,7 @@ impl SceneTree {
             volume_db: *volume_db,
             pitch: *pitch_scale,
             player: Some(id),
+            bus: bus.clone(),
         };
         self.audio.push(command);
     }

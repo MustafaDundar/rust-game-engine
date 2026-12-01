@@ -43,7 +43,10 @@ mod tween;
 mod variant;
 mod watch;
 
-pub use audio::{Audio, AudioCommand, SoundId, SoundSource, synth};
+pub use audio::{
+    Audio, AudioBus, AudioCommand, MASTER_BUS, SILENT_DB, SoundId, SoundSource, db_to_linear,
+    linear_to_db, synth,
+};
 pub use body::{CharacterBody, MotionMode, SlideCollision};
 pub use camera::{Camera, CameraState};
 pub use config::{ConfigError, ConfigFile};

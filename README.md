@@ -98,6 +98,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   phones, like Godot's `emulate_mouse_from_touch`), `TouchScreenButton` (holds an input action,
   pass-by press for d-pads, shown only on touch screens if you like) and a `TouchJoystick` that
   gives analog `get_vector` input. Keyboard, gamepad and touch all drive the same actions
+- **Audio buses** like Godot's AudioServer: `Master` plus your own (`Music`, `SFX`…) with volume
+  in dB or 0–1, mute and routing; looping music with an optional intro; `AudioStreamPlayer.bus`
 - **Save data** like Godot's `user://`: a per-game folder on desktops, the app's private storage
   on Android and `localStorage` in browsers, written atomically. `ConfigFile` reads and writes
   Godot's settings format, and `fs::save_ron` / `load_ron` store any `serde` struct
@@ -265,6 +267,20 @@ stick to its edges and the mouse position is already converted. `tree.set_conten
 changes it at runtime (the `stretch` example cycles through every mode with the 1/2/3 keys).
 In the browser a stretched game fills the page.
 
+### Music and audio buses
+
+```rust
+tree.audio.add_bus("Music", "Master");
+tree.audio.set_bus_volume_linear("Music", 0.6);    // from an options slider
+let song = tree.audio.load_file("assets/song.ogg");
+tree.audio.set_looping(song, true);                // or set_loop_start(song, 4.0) after an intro
+tree.add_child(root, Node::audio_player("Bgm", song).with_bus("Music").with_autoplay(true));
+tree.audio.set_bus_mute("Music", true);            // a "music off" button
+```
+
+The platformer plays a looping tune generated with `synth::melody` on a `Music` bus; M or the
+menu button mutes it, and the choice is saved.
+
 ### Saving
 
 ```rust
@@ -430,6 +446,7 @@ handler never runs while another script is mutably borrowed.
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
 - [x] Save data (`user://`, `ConfigFile`, serde helpers)
+- [x] Audio buses, looping music
 - [ ] iOS
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
@@ -461,6 +478,7 @@ Desteklenenler:
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
+- Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır
 - Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)
 - Web tarayıcısında çalışma (WebAssembly): WebGPU, yoksa WebGL2. `tools/build_web.sh` ile

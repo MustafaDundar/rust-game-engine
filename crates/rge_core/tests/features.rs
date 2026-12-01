@@ -141,7 +141,8 @@ fn audio_players_queue_commands_and_emit_finished() {
             sound: beep,
             volume_db: -6.0,
             pitch: 1.0,
-            player: Some(music)
+            player: Some(music),
+            bus: "Master".into(),
         }]
     );
 

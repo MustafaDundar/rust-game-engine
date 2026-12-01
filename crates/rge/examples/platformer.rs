@@ -3,7 +3,8 @@
 //! an anchored HUD and generated sounds.
 //!
 //! Run with: `cargo run --example platformer`
-//! Controls: A/D or arrows to run, Space/W/Up to jump (hold for higher), Esc for the menu.
+//! Controls: A/D or arrows to run, Space/W/Up to jump (hold for higher), Esc for the menu,
+//! M toggles the music (saved).
 //! On touch screens on-screen buttons appear; press T to try them with the mouse.
 
 use rge::prelude::*;
@@ -241,6 +242,18 @@ impl Game {
         ctx.set_text("Menu/Record", text);
     }
 
+    fn set_music_muted(&self, ctx: &mut Ctx, muted: bool) {
+        ctx.tree.audio.set_bus_mute("Music", muted);
+        let label = if muted { "Music: off" } else { "Music: on" };
+        if let Some(NodeKind::Button(b)) = ctx
+            .get_node("Menu/Music")
+            .and_then(|id| ctx.tree.node_mut(id))
+            .map(|n| &mut n.kind)
+        {
+            b.text = label.into();
+        }
+    }
+
     /// Stores the finishing time; returns true for a new record.
     fn save_win(&self) -> bool {
         let mut stats = ConfigFile::load(SAVE).unwrap_or_default();
@@ -309,6 +322,7 @@ impl Script for Game {
             ("Level/Goal", "body_entered", "on_goal"),
             ("Menu/Play", "pressed", "on_play"),
             ("Menu/Quit", "pressed", "on_quit"),
+            ("Menu/Music", "pressed", "on_music"),
         ];
         for (path, signal, method) in wire {
             let node = ctx
@@ -322,6 +336,11 @@ impl Script for Game {
         self.total = ctx.tree.get_nodes_in_group("coins").len() as u32;
         self.update_hud(ctx);
         self.show_record(ctx);
+        let muted =
+            ConfigFile::load(SAVE)
+                .unwrap_or_default()
+                .get_bool("audio", "music_muted", false);
+        self.set_music_muted(ctx, muted);
         self.set_menu(ctx, true);
     }
 
@@ -331,6 +350,9 @@ impl Script for Game {
         }
         if self.playing && ctx.input().is_action_just_pressed("ui_cancel") {
             self.set_menu(ctx, true);
+        }
+        if ctx.input().is_key_just_pressed(Key::M) {
+            self.on_signal(ctx, "on_music", &[]);
         }
         // T: try the touch controls on a desktop, with the mouse as a finger.
         if ctx.input().is_key_just_pressed(Key::T) {
@@ -353,6 +375,16 @@ impl Script for Game {
                 self.message(ctx, "Collect every coin, then reach the flag!");
             }
             "on_quit" => ctx.tree.quit(),
+            "on_music" => {
+                let muted = !ctx.tree.audio.is_bus_mute("Music");
+                self.set_music_muted(ctx, muted);
+                // Remember the choice for the next session.
+                let mut stats = ConfigFile::load(SAVE).unwrap_or_default();
+                stats.set_value("audio", "music_muted", muted);
+                if let Err(e) = stats.save(SAVE) {
+                    rge::log::warn!("could not save {SAVE}: {e}");
+                }
+            }
             "on_coin" => {
                 self.collected += 1;
                 ctx.play_sound(self.sounds.coin);
@@ -485,6 +517,17 @@ fn slime_sheet() -> (u32, u32, Vec<u8>) {
     (w, h, rgba)
 }
 
+/// An 8-bar (32-beat) loop in C major: (frequency, beats); 0 Hz is a rest.
+#[rustfmt::skip]
+const TUNE: [(f32, f32); 32] = [
+    (523.3, 1.0), (659.3, 0.5), (784.0, 0.5), (659.3, 1.0), (523.3, 1.0),
+    (587.3, 1.0), (698.5, 0.5), (880.0, 0.5), (698.5, 1.0), (0.0, 1.0),
+    (659.3, 1.0), (784.0, 0.5), (1046.5, 0.5), (784.0, 1.0), (659.3, 1.0),
+    (587.3, 0.5), (659.3, 0.5), (587.3, 0.5), (523.3, 0.5), (493.9, 1.0), (0.0, 1.0),
+    (440.0, 1.0), (523.3, 0.5), (659.3, 0.5), (523.3, 1.0), (440.0, 1.0),
+    (392.0, 1.0), (493.9, 1.0), (587.3, 1.0), (523.3, 3.0), (0.0, 3.0), (0.0, 3.0),
+];
+
 fn arpeggio() -> Vec<f32> {
     [523.0, 659.0, 784.0, 1047.0]
         .iter()
@@ -501,6 +544,14 @@ pub fn main() {
     let result = rge::run(config, |tree| {
         tree.clear_color = Color::hex(0x8ecae6);
         tree.input.add_action("jump", [Key::Space, Key::W, Key::Up]);
+
+        // Background music on its own bus, so it can be muted separately.
+        tree.audio.add_bus("Music", "Master");
+        tree.audio.set_bus_volume_db("Music", -6.0);
+        let music = tree
+            .audio
+            .load_pcm(SAMPLE_RATE, synth::melody(SAMPLE_RATE, 140.0, &TUNE));
+        tree.audio.set_looping(music, true);
 
         let (w, h, px) = coin_sheet();
         let coin_tex = tree.textures.create_rgba(w, h, px, true);
@@ -638,6 +689,9 @@ pub fn main() {
                 })
                 .with_children([
                     Node::node2d("Level").with_children(level),
+                    Node::audio_player("BgMusic", music)
+                        .with_bus("Music")
+                        .with_autoplay(true),
                     Node::canvas_layer("Hud", 1).with_children([
                         Node::rect("Panel", vec2(200.0, 44.0), Color::rgba(0.0, 0.0, 0.0, 0.35))
                             .with_position(vec2(12.0, 12.0)),
@@ -685,7 +739,7 @@ pub fn main() {
                             .with_position(vec2(0.0, -150.0)),
                         Node::label(
                             "Hint",
-                            "A/D run · Space jump · Esc menu",
+                            "A/D run · Space jump · Esc menu · M music",
                             20.0,
                             Color::hex(0xc9d6df),
                         )
@@ -695,7 +749,7 @@ pub fn main() {
                         Node::label("Record", "", 20.0, Color::hex(0xffd166))
                             .with_align(HAlign::Center)
                             .with_anchor(vec2(0.5, 0.5))
-                            .with_position(vec2(0.0, 150.0)),
+                            .with_position(vec2(0.0, 214.0)),
                         Node::button("Play", "Play", vec2(220.0, 56.0))
                             .with_button_colors(
                                 Color::hex(0x2a9d8f),
@@ -707,6 +761,9 @@ pub fn main() {
                         Node::button("Quit", "Quit", vec2(220.0, 56.0))
                             .with_anchor(vec2(0.5, 0.5))
                             .with_position(vec2(-110.0, 76.0)),
+                        Node::button("Music", "Music: on", vec2(220.0, 44.0))
+                            .with_anchor(vec2(0.5, 0.5))
+                            .with_position(vec2(-110.0, 152.0)),
                     ]),
                 ]),
         );

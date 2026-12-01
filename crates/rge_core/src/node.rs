@@ -222,6 +222,8 @@ pub enum NodeKind {
         pitch_scale: f32,
         autoplay: bool,
         playing: bool,
+        /// Bus to play on (see [`crate::Audio::add_bus`]); `"Master"` by default.
+        bus: String,
     },
 }
 
@@ -525,6 +527,7 @@ impl Node {
                 pitch_scale: 1.0,
                 autoplay: false,
                 playing: false,
+                bus: crate::audio::MASTER_BUS.into(),
             },
         )
     }
@@ -725,6 +728,14 @@ impl Node {
     pub fn with_autoplay(mut self, autoplay: bool) -> Self {
         if let NodeKind::AudioStreamPlayer { autoplay: a, .. } = &mut self.kind {
             *a = autoplay;
+        }
+        self
+    }
+
+    /// The bus an `AudioStreamPlayer` plays on, e.g. `"Music"`.
+    pub fn with_bus(mut self, name: &str) -> Self {
+        if let NodeKind::AudioStreamPlayer { bus, .. } = &mut self.kind {
+            *bus = name.to_owned();
         }
         self
     }

@@ -444,6 +444,12 @@ pub struct NodeDesc {
     pub pitch_scale: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub autoplay: Option<bool>,
+    /// AudioStreamPlayer bus name (default `"Master"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bus: Option<String>,
+    /// Loop the stream (music).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looping: Option<bool>,
 
     // CPUParticles2D
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -942,16 +948,26 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             time_left: 0.0,
             running: false,
         },
-        "AudioStreamPlayer" => NodeKind::AudioStreamPlayer {
-            stream: d
+        "AudioStreamPlayer" => {
+            let stream = d
                 .stream
                 .as_ref()
-                .map(|s| tree.audio.load_file(base.join(s))),
-            volume_db: d.volume_db.unwrap_or(0.0),
-            pitch_scale: d.pitch_scale.unwrap_or(1.0),
-            autoplay: d.autoplay.unwrap_or(false),
-            playing: false,
-        },
+                .map(|s| tree.audio.load_file(base.join(s)));
+            if let (Some(s), Some(looping)) = (stream, d.looping) {
+                tree.audio.set_looping(s, looping);
+            }
+            NodeKind::AudioStreamPlayer {
+                stream,
+                volume_db: d.volume_db.unwrap_or(0.0),
+                pitch_scale: d.pitch_scale.unwrap_or(1.0),
+                autoplay: d.autoplay.unwrap_or(false),
+                playing: false,
+                bus: d
+                    .bus
+                    .clone()
+                    .unwrap_or_else(|| crate::audio::MASTER_BUS.into()),
+            }
+        }
         "CPUParticles2D" => {
             let defaults = Particles::default();
             let p = Particles {
@@ -1371,9 +1387,12 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             volume_db,
             pitch_scale,
             autoplay,
+            bus,
             ..
         } => {
             d.stream = stream.and_then(|s| relative_asset(tree.audio.path_of(s), base));
+            d.bus = (bus != crate::audio::MASTER_BUS).then(|| bus.clone());
+            d.looping = stream.and_then(|s| tree.audio.loop_start(s)).map(|_| true);
             d.volume_db = (*volume_db != 0.0).then_some(*volume_db);
             d.pitch_scale = (*pitch_scale != 1.0).then_some(*pitch_scale);
             d.autoplay = autoplay.then_some(true);
