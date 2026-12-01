@@ -140,7 +140,7 @@ cargo run --example tilemap          # tile level, slimes with RayCast2D, paint 
 cargo run --example scene_file       # level loaded from .ron, particles, save/reload
 cargo run --example platformer       # menu, physics, tweens, moving platform
 cargo run --example stretch          # one 320x180 design in any window size; resize it
-cargo run --example physics          # RigidBody2D playground: boxes, balls, polygon rocks, a concave bowl
+cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
 ```
@@ -349,6 +349,30 @@ ctx.tree.animation_player_mut(anim).unwrap().queue("idle");
 
 Like Godot, the player emits `animation_started`, `animation_finished` (not for loops),
 `animation_changed` when the queue moves on, and `current_animation_changed`.
+
+### Joints
+
+```rust
+// Paths go from the joint to the bodies. An empty node_b pins node_a to the world.
+Node::pin_joint("Hinge", "../Door", "../Frame").with_position(hinge_point),
+Node::spring_joint("Spring", "../Ceiling", "../Crate", 80.0),        // 80 px along the joint's +Y
+Node::groove_joint("Rail", "../Track", "../Cart", 200.0, 0.0),       // Cart slides along 200 px
+// Pin options: softness, angular limits, and a motor.
+Node::pin_joint("Wheel", "../Car", "../Tire").with_joint(|j| {
+    if let JointKind::Pin { motor_enabled, motor_target_velocity, .. } = &mut j.kind {
+        *motor_enabled = true;
+        *motor_target_velocity = 6.0;   // radians per second
+    }
+}),
+```
+
+The joints follow Godot's `PinJoint2D`, `DampedSpringJoint2D` and `GrooveJoint2D`, with
+Godot's parameters and defaults. The solver is Chipmunk2D's, as in Godot's own 2D physics, and
+joints are solved together with contacts. By default joined bodies don't collide with each other
+(`disable_collision`). Bodies joined into one group fall asleep and wake up together. One
+deliberate difference: a pin inside its rotation limits turns freely, as in Chipmunk's
+`cpRotaryLimitJoint`; Godot's port locks it there. Press F4 to see joints. The physics example
+has a wrecking ball on a chain and a crate hanging on a spring.
 
 ### Paths and moving platforms
 
@@ -649,9 +673,9 @@ handler never runs while another script is mutably borrowed.
 - [x] Rotated obstacles and slopes for `CharacterBody2D`
 - [x] `Polygon2D`, `Line2D`, `CollisionPolygon2D` and convex polygon shapes
 - [x] `Path2D`, `PathFollow2D` and moving platforms
+- [x] `PinJoint2D` (limits, motor), `DampedSpringJoint2D`, `GrooveJoint2D`
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
 - [x] `AnimationPlayer` with value and method tracks
-- [ ] Physics joints (pin, spring, groove)
 - [ ] More UI widgets (`ScrollContainer`, `OptionButton`, text selection), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
@@ -692,6 +716,7 @@ Desteklenenler:
 - Godot'daki gibi `AnimationPlayer`: anahtar karelerle (keyframe) konum, dönüş, boyut ve renk animasyonu, belirli anlarda fonksiyon çağırma
 - Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
 - Gerçek fizik (RigidBody2D): kutular, toplar ve çokgen kayalar düşer, üst üste durur, devrilir, yuvarlanır, seker
+- Fizik eklemleri: pim (PinJoint2D, motor ve dönüş sınırı), yay (DampedSpringJoint2D), ray (GrooveJoint2D) — zincirler, sarkaçlar, yıkım topu
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
 - Arayüz: VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme

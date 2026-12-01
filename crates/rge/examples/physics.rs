@@ -4,10 +4,12 @@
 //! Run with: `cargo run --example physics`
 //! Controls: left click / tap drops a box, right click drops a ball, middle
 //! click (or E) drops a rock, Space blasts everything away from the mouse,
-//! R resets, F4 shows the collision shapes (sleeping bodies turn grey), Esc quits.
+//! R resets, F4 shows the collision shapes and joints (sleeping bodies turn
+//! grey), Esc quits. A wrecking ball hangs on a chain of PinJoint2Ds, and a
+//! crate bobs on a DampedSpringJoint2D.
 
 use rge::prelude::*;
-use rge::rge_core::Shape2D;
+use rge::rge_core::{JointKind, Shape2D};
 
 const W: f32 = 1280.0;
 const H: f32 = 720.0;
@@ -88,6 +90,66 @@ fn bowl() -> Node {
         )
 }
 
+/// A wrecking ball: links joined by PinJoint2Ds below a hook, and a heavy ball.
+fn wrecking_ball(nodes: &mut Vec<Node>, hook: Vec2, links: usize) {
+    let link = 26.0;
+    nodes.push(
+        Node::static_body(
+            "Hook",
+            Shape2D::Rect {
+                size: vec2(24.0, 12.0),
+            },
+        )
+        .with_position(hook)
+        .with_child(
+            Node::rect("Look", vec2(24.0, 12.0), Color::hex(0x3d405b))
+                .with_position(vec2(-12.0, -6.0)),
+        ),
+    );
+    for i in 0..links {
+        let top = hook + vec2(0.0, 6.0 + i as f32 * link);
+        nodes.push(
+            Node::rigid_body(
+                format!("Link{i}"),
+                Shape2D::Rect {
+                    size: vec2(6.0, link),
+                },
+            )
+            .with_position(top + vec2(0.0, link * 0.5))
+            .with_child(
+                Node::rect("Look", vec2(6.0, link), Color::hex(0xc9d6df))
+                    .with_position(vec2(-3.0, -link * 0.5)),
+            ),
+        );
+        let above = if i == 0 {
+            "../Hook".to_owned()
+        } else {
+            format!("../Link{}", i - 1)
+        };
+        nodes.push(
+            Node::pin_joint(format!("Pin{i}"), &above, &format!("../Link{i}")).with_position(top),
+        );
+    }
+    let bottom = hook + vec2(0.0, 6.0 + links as f32 * link);
+    let r = 30.0;
+    nodes.push(
+        ball_node(
+            "Wrecker".into(),
+            bottom + vec2(0.0, r),
+            r,
+            Color::hex(0x495057),
+        )
+        .with_rigid(|b| {
+            b.mass = 12.0;
+            b.bounce = 0.1;
+        }),
+    );
+    nodes.push(
+        Node::pin_joint("PinBall", &format!("../Link{}", links - 1), "../Wrecker")
+            .with_position(bottom),
+    );
+}
+
 /// The starting scene: a pyramid of crates and a few balls on a ramp.
 fn level() -> Vec<Node> {
     let mut nodes = Vec::new();
@@ -113,6 +175,40 @@ fn level() -> Vec<Node> {
             color(i + 3),
         ));
     }
+    wrecking_ball(&mut nodes, vec2(1080.0, 60.0), 9);
+    // A crate hanging on a spring (rest length 80 px; it stretches under its weight).
+    nodes.push(
+        Node::static_body(
+            "SpringHook",
+            Shape2D::Rect {
+                size: vec2(24.0, 12.0),
+            },
+        )
+        .with_position(vec2(560.0, 60.0))
+        .with_child(
+            Node::rect("Look", vec2(24.0, 12.0), Color::hex(0x3d405b))
+                .with_position(vec2(-12.0, -6.0)),
+        ),
+    );
+    nodes.push(crate_node(
+        "SpringCrate".into(),
+        vec2(560.0, 140.0),
+        vec2(40.0, 40.0),
+        color(4),
+    ));
+    nodes.push(
+        Node::spring_joint("Spring", "../SpringHook", "../SpringCrate", 80.0)
+            .with_position(vec2(560.0, 60.0))
+            .with_joint(|j| {
+                if let JointKind::DampedSpring {
+                    stiffness, damping, ..
+                } = &mut j.kind
+                {
+                    *stiffness = 30.0;
+                    *damping = 0.4;
+                }
+            }),
+    );
     for i in 0..3 {
         nodes.push(rock_node(
             format!("Rock{i}"),
@@ -134,10 +230,15 @@ impl Playground {
         let Some(level) = ctx.get_node("Level") else {
             return Vec::new();
         };
-        ctx.tree
+        let children = ctx
+            .tree
             .node(level)
             .map(|n| n.children().to_vec())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        children
+            .into_iter()
+            .filter(|&id| ctx.tree.rigid_body(id).is_some())
+            .collect()
     }
 
     fn reset(&mut self, ctx: &mut Ctx) {

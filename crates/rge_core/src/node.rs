@@ -329,6 +329,9 @@ pub enum NodeKind {
     LineEdit(Box<crate::LineEdit>),
     /// A filled polygon (see [`crate::Polygon2D`]).
     Polygon2D(Box<crate::Polygon2D>),
+    /// Connects two bodies (see [`crate::Joint`]): Godot's `PinJoint2D`,
+    /// `DampedSpringJoint2D` or `GrooveJoint2D`.
+    Joint2D(Box<crate::Joint>),
     /// Holds a [`crate::Curve2D`] for `PathFollow2D` children to move along.
     Path2D(Box<crate::Curve2D>),
     /// Placed `progress` pixels along its parent `Path2D` (see [`crate::PathFollow`]).
@@ -401,6 +404,7 @@ impl NodeKind {
             NodeKind::Slider(_) => "HSlider",
             NodeKind::LineEdit(_) => "LineEdit",
             NodeKind::Polygon2D(_) => "Polygon2D",
+            NodeKind::Joint2D(j) => j.kind.class_name(),
             NodeKind::Path2D(_) => "Path2D",
             NodeKind::PathFollow2D(_) => "PathFollow2D",
             NodeKind::Line2D(_) => "Line2D",
@@ -1009,6 +1013,61 @@ impl Node {
     pub fn with_max_length(mut self, max_length: usize) -> Self {
         if let NodeKind::LineEdit(e) = &mut self.kind {
             e.max_length = max_length;
+        }
+        self
+    }
+
+    /// Pins two bodies together at this node's position (Godot's `PinJoint2D`).
+    /// `node_a` / `node_b` are paths from the joint; leave `node_b` empty to
+    /// pin `node_a` to the world.
+    pub fn pin_joint(name: impl Into<String>, node_a: &str, node_b: &str) -> Self {
+        Self::joint(name, crate::JointKind::pin(), node_a, node_b)
+    }
+
+    /// A spring from this node's position (on A) to `length` below it (on B)
+    /// (Godot's `DampedSpringJoint2D`; rotate the node to aim it).
+    pub fn spring_joint(name: impl Into<String>, node_a: &str, node_b: &str, length: f32) -> Self {
+        Self::joint(
+            name,
+            crate::JointKind::damped_spring(length),
+            node_a,
+            node_b,
+        )
+    }
+
+    /// B slides along a groove on A from this node down to `length`
+    /// (Godot's `GrooveJoint2D`).
+    pub fn groove_joint(
+        name: impl Into<String>,
+        node_a: &str,
+        node_b: &str,
+        length: f32,
+        initial_offset: f32,
+    ) -> Self {
+        Self::joint(
+            name,
+            crate::JointKind::groove(length, initial_offset),
+            node_a,
+            node_b,
+        )
+    }
+
+    pub fn joint(
+        name: impl Into<String>,
+        kind: crate::JointKind,
+        node_a: &str,
+        node_b: &str,
+    ) -> Self {
+        Self::new(
+            name,
+            NodeKind::Joint2D(Box::new(crate::Joint::new(kind, node_a, node_b))),
+        )
+    }
+
+    /// Runs `f` on a joint (bias, disable_collision, kind parameters…).
+    pub fn with_joint(mut self, f: impl FnOnce(&mut crate::Joint)) -> Self {
+        if let NodeKind::Joint2D(j) = &mut self.kind {
+            f(j);
         }
         self
     }

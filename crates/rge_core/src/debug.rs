@@ -4,7 +4,7 @@
 use glam::{Affine2, Vec2};
 
 use crate::physics::WorldShape;
-use crate::{Color, DrawItem, DrawShape, HAlign, Key, NodeKind, SceneTree, TextureId};
+use crate::{Color, DrawItem, DrawShape, HAlign, Key, NodeId, NodeKind, SceneTree, TextureId};
 
 /// Debug drawing settings. Lives in [`SceneTree::debug`].
 #[derive(Clone, Debug)]
@@ -69,6 +69,8 @@ const RAY: Color = Color::rgba(0.7, 0.9, 1.0, 0.9);
 const RAY_HIT: Color = Color::rgba(1.0, 0.3, 0.25, 0.95);
 /// Paths (Godot's "Visible Paths" debug color is a light blue too).
 const PATH: Color = Color::rgba(0.45, 0.8, 1.0, 0.85);
+/// Joints: a dot at each anchor and a line between them.
+const JOINT: Color = Color::rgba(1.0, 0.75, 0.3, 0.9);
 const RIGID_SLEEPING: Color = Color::rgba(0.55, 0.5, 0.65, 0.35);
 
 impl SceneTree {
@@ -214,6 +216,55 @@ impl SceneTree {
                     DrawShape::Rect,
                     false,
                 ));
+            }
+            for id in self.tree_order() {
+                let Some(n) = self.node(id) else { continue };
+                let NodeKind::Joint2D(j) = &n.kind else {
+                    continue;
+                };
+                let Some(s) = &j.setup else { continue };
+                let anchor_at = |node: Option<NodeId>, local: Vec2| match node {
+                    Some(b) => {
+                        let g = self.global_transform(b);
+                        let angle = g.matrix2.x_axis.y.atan2(g.matrix2.x_axis.x);
+                        g.translation + Vec2::from_angle(angle).rotate(local)
+                    }
+                    None => local,
+                };
+                let (from, to) = match j.kind {
+                    crate::JointKind::Groove { .. } => (
+                        anchor_at(Some(s.a), s.groove.0),
+                        anchor_at(Some(s.a), s.groove.1),
+                    ),
+                    _ => (anchor_at(Some(s.a), s.anchor_a), anchor_at(s.b, s.anchor_b)),
+                };
+                let e = to - from;
+                let t = px * 2.0;
+                if e.length() > 0.5 {
+                    items.push(world(
+                        Affine2::from_scale_angle_translation(
+                            Vec2::new(e.length(), t),
+                            e.y.atan2(e.x),
+                            from - e.perp().normalize_or_zero() * t * 0.5,
+                        ),
+                        JOINT,
+                        DrawShape::Rect,
+                        false,
+                    ));
+                }
+                let mut dots = vec![from, to];
+                if let crate::JointKind::Groove { .. } = j.kind {
+                    dots.push(anchor_at(s.b, s.anchor_b));
+                }
+                for p in dots {
+                    let size = Vec2::splat(px * 7.0);
+                    items.push(world(
+                        Affine2::from_scale_angle_translation(size, 0.0, p - size * 0.5),
+                        JOINT,
+                        DrawShape::Circle,
+                        false,
+                    ));
+                }
             }
             for id in self.tree_order() {
                 let Some(n) = self.node(id) else { continue };

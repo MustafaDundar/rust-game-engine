@@ -853,6 +853,43 @@ impl SceneTree {
             b.w *= (1.0 - dt * (settings.default_angular_damp + rb.angular_damp)).max(0.0);
         }
 
+        // ---- joints: set up anchors, wake jointed bodies ----
+        let index: HashMap<NodeId, usize> = bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.key.1 == 0)
+            .map(|(i, b)| (b.key.0, i))
+            .collect();
+        let joint_ids = self.configure_joints();
+        let mut no_collide: HashSet<(usize, usize)> = HashSet::new();
+        for &jid in &joint_ids {
+            let Some((joint, s)) = self.joint_with_setup(jid) else {
+                continue;
+            };
+            let (ia, ib) = (
+                index.get(&s.a).copied(),
+                s.b.and_then(|b| index.get(&b).copied()),
+            );
+            if let (Some(x), Some(y)) = (ia, ib) {
+                if joint.disable_collision {
+                    no_collide.insert((x.min(y), x.max(y)));
+                }
+                // A joint keeps its bodies awake together.
+                for (p, q) in [(x, y), (y, x)] {
+                    if bodies[p].awake
+                        && !bodies[q].awake
+                        && let Some(r) = bodies[q].rigid
+                        && let Some(rb) = self.rigid_body_mut(rigid_ids[r])
+                        && !rb.freeze
+                    {
+                        rb.sleeping = false;
+                        rb.still_time = 0.0;
+                        bodies[q].awake = true;
+                    }
+                }
+            }
+        }
+
         // ---- find contacts ----
         // Pairs where nothing is awake are skipped; when a moving body hits a
         // sleeping one, that one wakes up and its own contacts are found in
@@ -871,6 +908,9 @@ impl SceneTree {
                         continue;
                     }
                     checked.insert((i, j));
+                    if no_collide.contains(&(i, j)) {
+                        continue;
+                    }
                     let wants = if j < rigid_count {
                         a.mask & b.layer != 0 || b.mask & a.layer != 0
                     } else {
@@ -975,6 +1015,53 @@ impl SceneTree {
             apply(&mut bodies, c.a, c.b, c.ra, c.rb, p, &inv);
         }
 
+        // ---- set up joints (warm started) ----
+        // Ends that are not in the simulation (the world, or a body without
+        // a shape) become fixed helper bodies at the end of the list.
+        let mut solving = Vec::new();
+        for &jid in &joint_ids {
+            let Some((joint, s)) = self.joint_with_setup(jid) else {
+                continue;
+            };
+            let mut end = |node: Option<NodeId>| -> usize {
+                if let Some(i) = node.and_then(|n| index.get(&n).copied()) {
+                    return i;
+                }
+                let g = node.map_or(Affine2::IDENTITY, |n| self.global_transform(n));
+                bodies.push(SimBody {
+                    key: (node.unwrap_or(jid), u32::MAX),
+                    rigid: None,
+                    placed: Placed {
+                        geom: Geom::Circle(0.0),
+                        pos: g.translation,
+                        rot: Mat2::from_angle(rotation_of(&g)),
+                    },
+                    angle: rotation_of(&g),
+                    v: Vec2::ZERO,
+                    w: 0.0,
+                    speed: 0.0,
+                    inv_m: 0.0,
+                    inv_i: 0.0,
+                    friction: 0.0,
+                    bounce: 0.0,
+                    layer: 0,
+                    mask: 0,
+                    awake: false,
+                    bias_v: Vec2::ZERO,
+                });
+                bodies.len() - 1
+            };
+            let ends = crate::joints::Ends {
+                a: end(Some(s.a)),
+                b: end(s.b),
+            };
+            if !bodies[ends.a].awake && !bodies[ends.b].awake {
+                continue;
+            }
+            let j = crate::joints::setup(&joint, &s, &mut bodies, &ends, dt);
+            solving.push((jid, ends, j));
+        }
+
         // ---- solve velocities ----
         // Contacts of the same pair are next to each other.
         let mut groups: Vec<(usize, usize)> = Vec::new();
@@ -986,6 +1073,9 @@ impl SceneTree {
             let _ = k;
         }
         for _ in 0..settings.solver_iterations {
+            for (_, ends, j) in &mut solving {
+                crate::joints::solve(j, &mut bodies, ends);
+            }
             for &(first, len) in &groups {
                 for c in &mut contacts[first..first + len] {
                     solve_bias(&mut bodies, c, &inv);
@@ -1005,6 +1095,42 @@ impl SceneTree {
             new_cache.insert((bodies[c.a].key, bodies[c.b].key, c.feature), (c.pn, c.pt));
         }
         self.rigid_cache = new_cache;
+        for (jid, _, j) in &solving {
+            let (p, j_acc) = crate::joints::carried(j);
+            if let Some(NodeKind::Joint2D(joint)) = self.node_mut(*jid).map(|n| &mut n.kind)
+                && let Some(s) = &mut joint.setup
+            {
+                s.p = p;
+                s.j_acc = j_acc;
+            }
+        }
+
+        // ---- sleeping: bodies joined by joints sleep together ----
+        let mut island: Vec<usize> = (0..bodies.len()).collect();
+        fn root(island: &mut [usize], mut i: usize) -> usize {
+            while island[i] != i {
+                island[i] = island[island[i]];
+                i = island[i];
+            }
+            i
+        }
+        for (_, ends, _) in &solving {
+            if ends.a < rigid_count && ends.b < rigid_count {
+                let (x, y) = (root(&mut island, ends.a), root(&mut island, ends.b));
+                island[x] = y;
+            }
+        }
+        let mut restless: HashSet<usize> = HashSet::new();
+        for (i, b) in bodies.iter().enumerate().take(rigid_count) {
+            let slow = b.v.length() < settings.sleep_threshold_linear
+                && b.w.abs() < settings.sleep_threshold_angular;
+            if b.awake && !slow {
+                restless.insert(root(&mut island, i));
+            }
+        }
+        let island_slow: Vec<bool> = (0..rigid_count)
+            .map(|i| !restless.contains(&root(&mut island, i)))
+            .collect();
 
         // ---- integrate positions and write back ----
         let mut touching_by: HashMap<usize, Vec<NodeId>> = HashMap::new();
@@ -1033,9 +1159,7 @@ impl SceneTree {
             if b.awake {
                 rb.linear_velocity = b.v;
                 rb.angular_velocity = b.w;
-                let slow = b.v.length() < settings.sleep_threshold_linear
-                    && b.w.abs() < settings.sleep_threshold_angular;
-                if rb.can_sleep && slow {
+                if rb.can_sleep && island_slow[i] {
                     rb.still_time += dt;
                     if rb.still_time > settings.time_before_sleep {
                         rb.sleeping = true;
@@ -1191,6 +1315,169 @@ fn solve_normal_pair(
     bodies[c1.b].w += (cross(c1.rb, p1) + cross(c2.rb, p2)) * iib;
     c1.pn = x.x;
     c2.pn = x.y;
+}
+
+impl crate::joints::JointBody for SimBody {
+    fn pos(&self) -> Vec2 {
+        self.placed.pos
+    }
+    fn rot(&self) -> Mat2 {
+        self.placed.rot
+    }
+    fn vel(&self) -> (Vec2, f32) {
+        (self.v, self.w)
+    }
+    /// Sleeping and fixed bodies don't move.
+    fn inv(&self) -> (f32, f32) {
+        if self.awake {
+            (self.inv_m, self.inv_i)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+    fn add(&mut self, dv: Vec2, dw: f32) {
+        self.v += dv;
+        self.w += dw;
+    }
+}
+
+impl SceneTree {
+    /// Finds every joint and fixes its anchors the first time it can.
+    fn configure_joints(&mut self) -> Vec<NodeId> {
+        let ids: Vec<NodeId> = self
+            .tree_order()
+            .into_iter()
+            .filter(|&id| {
+                self.node(id).is_some_and(|n| {
+                    n.is_ready && !n.queued_for_free && matches!(n.kind, NodeKind::Joint2D(_))
+                })
+            })
+            .collect();
+        for &id in &ids {
+            let Some(NodeKind::Joint2D(joint)) = self.node(id).map(|n| &n.kind) else {
+                continue;
+            };
+            let find = |path: &str| {
+                (!path.is_empty())
+                    .then(|| self.get_node_from(id, path))
+                    .flatten()
+                    .filter(|&n| {
+                        matches!(
+                            self.node(n).map(|n| &n.kind),
+                            Some(
+                                NodeKind::RigidBody2D(_)
+                                    | NodeKind::StaticBody2D { .. }
+                                    | NodeKind::CharacterBody2D(_)
+                            )
+                        )
+                    })
+            };
+            let (mut a, mut b) = (find(&joint.node_a), find(&joint.node_b));
+            if a.is_none() {
+                std::mem::swap(&mut a, &mut b);
+            }
+            let Some(a) = a else {
+                continue;
+            };
+            // Set up once, or again if the bodies changed.
+            if joint.setup.as_ref().is_some_and(|s| s.a == a && s.b == b) {
+                continue;
+            }
+            let kind = joint.kind;
+            let g = self.global_transform(id);
+            let pose = |n: NodeId| {
+                let t = self.global_transform(n);
+                (t.translation, rotation_of(&t))
+            };
+            let local = |n: Option<NodeId>, world: Vec2| match n {
+                Some(n) => {
+                    let (p, angle) = pose(n);
+                    Mat2::from_angle(-angle) * (world - p)
+                }
+                None => world,
+            };
+            let origin = g.translation;
+            let (anchor_a, anchor_b, groove, rest_length) = match kind {
+                crate::JointKind::Pin { .. } => (
+                    local(Some(a), origin),
+                    local(b, origin),
+                    (Vec2::ZERO, Vec2::ZERO),
+                    0.0,
+                ),
+                crate::JointKind::DampedSpring {
+                    length,
+                    rest_length,
+                    ..
+                } => {
+                    let end = g.transform_point2(Vec2::new(0.0, length));
+                    let rest = if rest_length != 0.0 {
+                        rest_length
+                    } else {
+                        origin.distance(end)
+                    };
+                    (
+                        local(Some(a), origin),
+                        local(b, end),
+                        (Vec2::ZERO, Vec2::ZERO),
+                        rest,
+                    )
+                }
+                crate::JointKind::Groove {
+                    length,
+                    initial_offset,
+                } => {
+                    let g2 = g.transform_point2(Vec2::new(0.0, length));
+                    let anchor = g.transform_point2(Vec2::new(0.0, initial_offset));
+                    (
+                        Vec2::ZERO,
+                        local(b, anchor),
+                        (local(Some(a), origin), local(Some(a), g2)),
+                        0.0,
+                    )
+                }
+            };
+            let initial_angle = b.map_or(0.0, |b| {
+                let d = pose(b).0 - pose(a).0;
+                d.y.atan2(d.x)
+            });
+            let setup = crate::joints::JointSetup {
+                a,
+                b,
+                anchor_a,
+                anchor_b,
+                groove,
+                rest_length,
+                initial_angle,
+                p: Vec2::ZERO,
+                j_acc: 0.0,
+            };
+            if let Some(NodeKind::Joint2D(joint)) = self.node_mut(id).map(|n| &mut n.kind) {
+                joint.setup = Some(setup);
+            }
+        }
+        ids
+    }
+
+    fn joint_with_setup(&self, id: NodeId) -> Option<(crate::Joint, crate::joints::JointSetup)> {
+        match self.node(id).map(|n| &n.kind) {
+            Some(NodeKind::Joint2D(j)) => Some(((**j).clone(), j.setup.clone()?)),
+            _ => None,
+        }
+    }
+
+    pub fn joint(&self, id: NodeId) -> Option<&crate::Joint> {
+        match &self.node(id)?.kind {
+            NodeKind::Joint2D(j) => Some(j),
+            _ => None,
+        }
+    }
+
+    pub fn joint_mut(&mut self, id: NodeId) -> Option<&mut crate::Joint> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::Joint2D(j) => Some(j),
+            _ => None,
+        }
+    }
 }
 
 fn apply(

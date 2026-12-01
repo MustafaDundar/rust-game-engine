@@ -200,6 +200,30 @@ pub enum KeyValueDesc {
     Color(ColorValue),
 }
 
+/// A number, or a `(min, max)` range.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NumOrRange {
+    One(f32),
+    Range(f32, f32),
+}
+
+impl NumOrRange {
+    fn range(self) -> (f32, f32) {
+        match self {
+            NumOrRange::One(v) => (v, v),
+            NumOrRange::Range(a, b) => (a, b),
+        }
+    }
+
+    fn one(self) -> f32 {
+        match self {
+            NumOrRange::One(v) => v,
+            NumOrRange::Range(a, _) => a,
+        }
+    }
+}
+
 /// A `Path2D` point: `(x, y)` or `(position: (x, y), in: (x, y), out: (x, y))`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -587,6 +611,36 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_cap_mode: Option<crate::LineCap>,
 
+    // Joints
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_a: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_b: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bias: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_collision: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub softness: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angular_limit_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angular_limit_lower: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angular_limit_upper: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motor_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motor_target_velocity: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest_length: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stiffness: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_offset: Option<f32>,
+
     // Path2D / PathFollow2D
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub curve: Vec<CurvePointDesc>,
@@ -781,8 +835,9 @@ pub struct NodeDesc {
     pub initial_velocity: Option<(f32, f32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub angular_velocity: Option<(f32, f32)>,
+    /// A `(min, max)` range for particles, a single ratio for spring joints.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub damping: Option<(f32, f32)>,
+    pub damping: Option<NumOrRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale_amount: Option<(f32, f32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1254,6 +1309,36 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             s.fill_color = color(&d.color, s.fill_color)?;
             NodeKind::Slider(Box::new(s))
         }
+        "PinJoint2D" | "DampedSpringJoint2D" | "GrooveJoint2D" => {
+            let kind = match type_name {
+                "PinJoint2D" => crate::JointKind::Pin {
+                    softness: d.softness.unwrap_or(0.0),
+                    angular_limit_enabled: d.angular_limit_enabled.unwrap_or(false),
+                    angular_limit_lower: d.angular_limit_lower.unwrap_or(0.0),
+                    angular_limit_upper: d.angular_limit_upper.unwrap_or(0.0),
+                    motor_enabled: d.motor_enabled.unwrap_or(false),
+                    motor_target_velocity: d.motor_target_velocity.unwrap_or(0.0),
+                },
+                "DampedSpringJoint2D" => crate::JointKind::DampedSpring {
+                    length: d.length.unwrap_or(50.0),
+                    rest_length: d.rest_length.unwrap_or(0.0),
+                    stiffness: d.stiffness.unwrap_or(20.0),
+                    damping: d.damping.map_or(1.0, NumOrRange::one),
+                },
+                _ => crate::JointKind::Groove {
+                    length: d.length.unwrap_or(50.0),
+                    initial_offset: d.initial_offset.unwrap_or(25.0),
+                },
+            };
+            let mut j = crate::Joint::new(
+                kind,
+                d.node_a.clone().unwrap_or_default(),
+                d.node_b.clone().unwrap_or_default(),
+            );
+            j.bias = d.bias.unwrap_or(0.0);
+            j.disable_collision = d.disable_collision.unwrap_or(true);
+            NodeKind::Joint2D(Box::new(j))
+        }
         "Path2D" => {
             let mut c = crate::Curve2D::new();
             for p in &d.curve {
@@ -1499,7 +1584,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 gravity: d.gravity.map(v2).unwrap_or(defaults.gravity),
                 initial_velocity: d.initial_velocity.unwrap_or(defaults.initial_velocity),
                 angular_velocity: d.angular_velocity.unwrap_or(defaults.angular_velocity),
-                damping: d.damping.unwrap_or(defaults.damping),
+                damping: d.damping.map_or(defaults.damping, NumOrRange::range),
                 scale_amount: d.scale_amount.unwrap_or(defaults.scale_amount),
                 scale_end: d.scale_end.unwrap_or(defaults.scale_end),
                 color: color(&d.color, defaults.color)?,
@@ -1797,6 +1882,48 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.toggle_mode = (b.toggle_mode != default_toggle).then_some(b.toggle_mode);
             d.button_pressed = b.button_pressed.then_some(true);
             d.button_group = b.button_group.clone();
+        }
+        NodeKind::Joint2D(j) => {
+            d.node_a = (!j.node_a.is_empty()).then(|| j.node_a.clone());
+            d.node_b = (!j.node_b.is_empty()).then(|| j.node_b.clone());
+            d.bias = (j.bias != 0.0).then_some(j.bias);
+            d.disable_collision = (!j.disable_collision).then_some(false);
+            let nz = |v: f32| (v != 0.0).then_some(v);
+            match j.kind {
+                crate::JointKind::Pin {
+                    softness,
+                    angular_limit_enabled,
+                    angular_limit_lower,
+                    angular_limit_upper,
+                    motor_enabled,
+                    motor_target_velocity,
+                } => {
+                    d.softness = nz(softness);
+                    d.angular_limit_enabled = angular_limit_enabled.then_some(true);
+                    d.angular_limit_lower = nz(angular_limit_lower);
+                    d.angular_limit_upper = nz(angular_limit_upper);
+                    d.motor_enabled = motor_enabled.then_some(true);
+                    d.motor_target_velocity = nz(motor_target_velocity);
+                }
+                crate::JointKind::DampedSpring {
+                    length,
+                    rest_length,
+                    stiffness,
+                    damping,
+                } => {
+                    d.length = Some(length);
+                    d.rest_length = nz(rest_length);
+                    d.stiffness = (stiffness != 20.0).then_some(stiffness);
+                    d.damping = (damping != 1.0).then_some(NumOrRange::One(damping));
+                }
+                crate::JointKind::Groove {
+                    length,
+                    initial_offset,
+                } => {
+                    d.length = Some(length);
+                    d.initial_offset = Some(initial_offset);
+                }
+            }
         }
         NodeKind::Path2D(c) => {
             d.curve = c
@@ -2105,7 +2232,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.gravity = Some(t2(p.gravity));
             d.initial_velocity = Some(p.initial_velocity);
             d.angular_velocity = Some(p.angular_velocity);
-            d.damping = Some(p.damping);
+            d.damping = Some(NumOrRange::Range(p.damping.0, p.damping.1));
             d.scale_amount = Some(p.scale_amount);
             d.scale_end = Some(p.scale_end);
             d.color = col(p.color);

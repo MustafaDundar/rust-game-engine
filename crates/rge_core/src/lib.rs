@@ -29,6 +29,7 @@ mod draw2d;
 pub mod fs;
 mod geometry;
 mod input;
+mod joints;
 mod math;
 mod node;
 mod particles;
@@ -69,6 +70,7 @@ pub use glam::{Affine2, Vec2, vec2};
 pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
 };
+pub use joints::{Joint, JointKind};
 pub use math::{Color, Transform2D};
 pub use node::{
     AnimatedSprite, Button, ButtonStyle, Node, NodeData, NodeKind, Shape2D, SpriteAnimation,
