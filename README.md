@@ -29,7 +29,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   groups, reparenting, deferred `queue_free`, and Godot-style unique names (`Coin`, `Coin2`, …)
 - **Built-in nodes**: `Node`, `Node2D`, `Sprite2D`, `AnimatedSprite2D`, `ColorRect`, `Circle2D`,
   `Label`, `Button`, `Camera2D`, `CanvasLayer`, `Area2D`, `StaticBody2D`, `CharacterBody2D`,
-  `RigidBody2D`, `RayCast2D`, `CPUParticles2D`, `Timer`, `AudioStreamPlayer`
+  `RigidBody2D`, `RayCast2D`, `AnimationPlayer`, `CPUParticles2D`, `Timer`, `AudioStreamPlayer`
 - **Scene files**: the engine's version of Godot's `.tscn` and `PackedScene`. You describe a tree
   in a readable RON file and load it with `tree.load_scene(parent, "level.ron")`. Scenes can be
   instanced inside other scenes, and a live tree can be saved back with `PackedScene::pack`.
@@ -84,6 +84,10 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **Collision layers and masks** for bodies and areas
 - **Area2D** emits `area_entered`, `area_exited`, `body_entered` and `body_exited`. Shapes can be
   circles or rectangles
+- **AnimationPlayer**: keyframe tracks for position, rotation, scale and color, plus method
+  tracks that call script functions. Nearest, linear and cubic interpolation, Godot's per-key
+  easing curve, linear and ping-pong loops, `play_backwards`, `pause`, `seek`, `queue`,
+  `autoplay` and Godot's signals. Animations can be written in scene files
 - **Ray casts**: a `RayCast2D` node updates every physics frame like Godot's. `intersect_ray`
   and `intersect_point` query the world directly, with masks, exclusions, areas and
   `hit_from_inside`
@@ -312,6 +316,39 @@ Node::static_body("Ramp", Shape2D::Rect { size: vec2(600.0, 40.0) })
     .with_rotation(-25f32.to_radians())
 ```
 
+### Keyframe animation
+
+An `AnimationPlayer` animates its parent's children from keyframes. Track paths are
+`"Node:property"`, and the properties are the ones tweens use: `position`, `position:x`,
+`position:y`, `rotation`, `scale`, `modulate` and `modulate:a`. The coins in the examples spin
+with one (`examples/scenes/coin.ron`). Shortened, with a method track added:
+
+```ron
+(name: "Anim", type: "AnimationPlayer", autoplay: "spin", library: {
+    "spin": (length: 1.6, loop_mode: Linear, tracks: [
+        // (time, value) or (time, value, easing): -1.6 eases in and out
+        (path: "Body:scale", keys: [(0, (1, 1)), (0.3, (0.12, 1), -1.6), (0.6, (1, 1))]),
+        (path: "Glow:scale", keys: [(0, (1, 1)), (0.8, (1.3, 1.3)), (1.6, (1, 1))], interpolation: Cubic),
+        (path: ".", calls: [(0.3, "on_edge")]),   // calls the coin script's on_signal("on_edge")
+    ]),
+}),
+```
+
+The same in code, then played from a script:
+
+```rust
+let jump = Animation::new(0.4)
+    .value_track("Sprite:scale", [(0.0, vec2(1.0, 1.0)), (0.1, vec2(1.3, 0.7)), (0.4, vec2(1.0, 1.0))])
+    .method_track(".", [(0.1, "on_takeoff")]);
+let player = AnimationPlayer::new().with_animation("jump", jump);
+// ...
+ctx.play_animation("Anim", "jump");           // same call as for AnimatedSprite2D
+ctx.tree.animation_player_mut(anim).unwrap().queue("idle");
+```
+
+Like Godot, the player emits `animation_started`, `animation_finished` (not for loops),
+`animation_changed` when the queue moves on, and `current_animation_changed`.
+
 ### Ray casts
 
 A `RayCast2D` casts from its node to `target_position` at the start of every physics frame, so
@@ -532,6 +569,7 @@ handler never runs while another script is mutably borrowed.
 - [x] `RigidBody2D` (boxes and circles)
 - [x] Rotated obstacles and slopes for `CharacterBody2D`
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
+- [x] `AnimationPlayer` with value and method tracks
 - [ ] Polygon collision shapes, joints
 - [ ] More UI widgets (`CheckBox`, `LineEdit`, `ScrollContainer`), themes
 - [ ] Crisp zoomed text (SDF fonts)
@@ -570,6 +608,7 @@ Desteklenenler:
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
+- Godot'daki gibi `AnimationPlayer`: anahtar karelerle (keyframe) konum, dönüş, boyut ve renk animasyonu, belirli anlarda fonksiyon çağırma
 - Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
 - Gerçek fizik (RigidBody2D): kutular ve toplar düşer, üst üste durur, devrilir, yuvarlanır, seker
 - Arayüz: VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), klavye/gamepad ile menüde gezinme

@@ -18,6 +18,7 @@
 //! This crate has no windowing or GPU dependencies, so the whole game logic
 //! can be unit-tested headlessly.
 
+mod animation;
 mod audio;
 mod body;
 mod camera;
@@ -46,6 +47,10 @@ pub mod ui;
 mod variant;
 mod watch;
 
+pub use animation::{
+    Animation, AnimationPlayer, AnimationProcess, Interpolation, Keyframe, LoopMode, Track,
+    TrackKind, UpdateMode,
+};
 pub use audio::{
     Audio, AudioBus, AudioCommand, MASTER_BUS, SILENT_DB, SoundId, SoundSource, db_to_linear,
     linear_to_db, synth,
@@ -81,9 +86,10 @@ pub use watch::FileWatcher;
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Camera, Color, ConfigFile, ContentScale, Ctx, Ease, FontId, GamepadAxis, GamepadButton,
-        HAlign, Input, Key, MouseButton, Node, NodeId, NodeKind, RayHit, RayQuery, ScaleMode,
-        SceneTree, Script, Shape2D, SoundId, StretchAspect, StretchMode, TextureId, TouchPhase,
-        TouchVisibility, Trans, Transform2D, Variant, Vec2, synth, vec2,
+        Animation, AnimationPlayer, Camera, Color, ConfigFile, ContentScale, Ctx, Ease, FontId,
+        GamepadAxis, GamepadButton, HAlign, Input, Key, LoopMode, MouseButton, Node, NodeId,
+        NodeKind, RayHit, RayQuery, ScaleMode, SceneTree, Script, Shape2D, SoundId, StretchAspect,
+        StretchMode, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D, Variant, Vec2,
+        synth, vec2,
     };
 }

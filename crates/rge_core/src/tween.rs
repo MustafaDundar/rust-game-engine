@@ -207,7 +207,7 @@ impl From<Color> for TweenValue {
 }
 
 impl TweenValue {
-    fn lerp(self, to: TweenValue, w: f32) -> TweenValue {
+    pub(crate) fn lerp(self, to: TweenValue, w: f32) -> TweenValue {
         match (self, to) {
             (TweenValue::Float(a), TweenValue::Float(b)) => TweenValue::Float(a + (b - a) * w),
             (TweenValue::Vec2(a), TweenValue::Vec2(b)) => TweenValue::Vec2(a + (b - a) * w),
@@ -279,7 +279,7 @@ impl TweenProperty {
         }
     }
 
-    fn get(self, node: &mut NodeData) -> Option<TweenValue> {
+    pub(crate) fn get(self, node: &mut NodeData) -> Option<TweenValue> {
         let t = &node.transform;
         Some(match self {
             Self::Position => t.position.into(),
@@ -292,7 +292,7 @@ impl TweenProperty {
         })
     }
 
-    fn set(self, node: &mut NodeData, value: TweenValue) {
+    pub(crate) fn set(self, node: &mut NodeData, value: TweenValue) {
         let t = &mut node.transform;
         match (self, value) {
             (Self::Position, TweenValue::Vec2(v)) => t.position = v,

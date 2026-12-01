@@ -175,6 +175,158 @@ pub struct AnimationDesc {
     pub looping: bool,
 }
 
+/// `autoplay: true` for sounds, or `autoplay: "idle"` for an `AnimationPlayer`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AutoplayDesc {
+    Flag(bool),
+    Name(String),
+}
+
+/// A keyframe value: `0.5`, `(x, y)`, or a color (`"#ff0000"`, `(r, g, b)`, `(r, g, b, a)`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum KeyValueDesc {
+    Float(f32),
+    Vec2(f32, f32),
+    Color(ColorValue),
+}
+
+/// A key: `(time, value)` or `(time, value, transition)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum KeyDesc {
+    Plain(f32, KeyValueDesc),
+    Eased(f32, KeyValueDesc, f32),
+}
+
+/// One track of a keyframe animation. `path` is `"Node:property"` for a value
+/// track with `keys`, or a node path for a method track with `calls`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackDesc {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<KeyDesc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<(f32, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpolation: Option<crate::Interpolation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<crate::UpdateMode>,
+}
+
+/// A keyframe animation in an `AnimationPlayer`'s `library`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeyframeAnimationDesc {
+    pub length: f32,
+    #[serde(default, skip_serializing_if = "is_no_loop")]
+    pub loop_mode: crate::LoopMode,
+    #[serde(default)]
+    pub tracks: Vec<TrackDesc>,
+}
+
+fn is_no_loop(l: &crate::LoopMode) -> bool {
+    *l == crate::LoopMode::None
+}
+
+impl KeyframeAnimationDesc {
+    fn to_animation(&self, node: &str) -> Result<crate::Animation, SceneError> {
+        let mut anim = crate::Animation::new(self.length).with_loop(self.loop_mode);
+        for t in &self.tracks {
+            if !t.calls.is_empty() {
+                anim =
+                    anim.method_track(&t.path, t.calls.iter().map(|(time, m)| (*time, m.as_str())));
+                continue;
+            }
+            let mut keys = Vec::new();
+            for k in &t.keys {
+                let (time, v, transition) = match k {
+                    KeyDesc::Plain(time, v) => (*time, v, 1.0),
+                    KeyDesc::Eased(time, v, e) => (*time, v, *e),
+                };
+                let value: crate::tween::TweenValue = match v {
+                    KeyValueDesc::Float(f) => (*f).into(),
+                    KeyValueDesc::Vec2(x, y) => Vec2::new(*x, *y).into(),
+                    KeyValueDesc::Color(c) => c.to_color(node)?.into(),
+                };
+                keys.push(crate::Keyframe::new(time, value).with_transition(transition));
+            }
+            let before = anim.tracks.len();
+            anim = anim.value_track_keys(&t.path, keys);
+            if anim.tracks.len() == before {
+                return Err(SceneError::Parse {
+                    path: PathBuf::from(node),
+                    message: format!(
+                        "track '{}': not an animatable property (use position, position:x, \
+                         position:y, rotation, scale, modulate or modulate:a)",
+                        t.path
+                    ),
+                });
+            }
+            if let Some(i) = t.interpolation {
+                anim = anim.with_interpolation(i);
+            }
+            if let Some(u) = t.update {
+                anim = anim.with_update(u);
+            }
+        }
+        Ok(anim)
+    }
+
+    fn from_animation(a: &crate::Animation) -> Self {
+        let tracks = a
+            .tracks
+            .iter()
+            .map(|t| match &t.kind {
+                crate::TrackKind::Method { calls } => TrackDesc {
+                    path: t.node_path.clone(),
+                    keys: Vec::new(),
+                    calls: calls
+                        .iter()
+                        .map(|(time, m, _)| (*time, m.clone()))
+                        .collect(),
+                    interpolation: None,
+                    update: None,
+                },
+                crate::TrackKind::Value {
+                    keys,
+                    interpolation,
+                    update,
+                    ..
+                } => TrackDesc {
+                    path: format!("{}:{}", t.node_path, t.property_path),
+                    keys: keys
+                        .iter()
+                        .map(|k| {
+                            let v = match k.value {
+                                crate::tween::TweenValue::Float(f) => KeyValueDesc::Float(f),
+                                crate::tween::TweenValue::Vec2(v) => KeyValueDesc::Vec2(v.x, v.y),
+                                crate::tween::TweenValue::Color(c) => {
+                                    KeyValueDesc::Color(ColorValue::from_color(c))
+                                }
+                            };
+                            if k.transition == 1.0 {
+                                KeyDesc::Plain(k.time, v)
+                            } else {
+                                KeyDesc::Eased(k.time, v, k.transition)
+                            }
+                        })
+                        .collect(),
+                    calls: Vec::new(),
+                    interpolation: (*interpolation != crate::Interpolation::Linear)
+                        .then_some(*interpolation),
+                    update: (*update != crate::UpdateMode::Continuous).then_some(*update),
+                },
+            })
+            .collect();
+        Self {
+            length: a.length,
+            loop_mode: a.loop_mode,
+            tracks,
+        }
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -398,6 +550,17 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_monitor: Option<bool>,
 
+    // AnimationPlayer
+    /// Keyframe animations by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub library: BTreeMap<String, KeyframeAnimationDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_node: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed_scale: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_callback: Option<crate::AnimationProcess>,
+
     // RayCast2D
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_position: Option<(f32, f32)>,
@@ -507,7 +670,7 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pitch_scale: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub autoplay: Option<bool>,
+    pub autoplay: Option<AutoplayDesc>,
     /// AudioStreamPlayer bus name (default `"Master"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bus: Option<String>,
@@ -1074,6 +1237,22 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             b.contact_monitor = d.contact_monitor.unwrap_or(false);
             NodeKind::RigidBody2D(Box::new(b))
         }
+        "AnimationPlayer" => {
+            let mut p = crate::AnimationPlayer::new();
+            for (name, a) in &d.library {
+                p.add_animation(name, a.to_animation(&d.name)?);
+            }
+            p.autoplay = match &d.autoplay {
+                Some(AutoplayDesc::Name(n)) => Some(n.clone()),
+                _ => None,
+            };
+            if let Some(r) = &d.root_node {
+                p.root_node = r.clone();
+            }
+            p.speed_scale = d.speed_scale.unwrap_or(1.0);
+            p.process_callback = d.process_callback.unwrap_or_default();
+            NodeKind::AnimationPlayer(Box::new(p))
+        }
         "RayCast2D" => {
             let mut r = crate::RayCast::default();
             r.target_position = d.target_position.map(v2).unwrap_or(r.target_position);
@@ -1104,7 +1283,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 stream,
                 volume_db: d.volume_db.unwrap_or(0.0),
                 pitch_scale: d.pitch_scale.unwrap_or(1.0),
-                autoplay: d.autoplay.unwrap_or(false),
+                autoplay: matches!(d.autoplay, Some(AutoplayDesc::Flag(true))),
                 playing: false,
                 bus: d
                     .bus
@@ -1562,6 +1741,20 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.can_sleep = (!b.can_sleep).then_some(false);
             d.contact_monitor = b.contact_monitor.then_some(true);
         }
+        NodeKind::AnimationPlayer(p) => {
+            d.library = p
+                .animation_names()
+                .filter_map(|n| {
+                    p.animation(n)
+                        .map(|a| (n.to_owned(), KeyframeAnimationDesc::from_animation(a)))
+                })
+                .collect();
+            d.autoplay = p.autoplay.clone().map(AutoplayDesc::Name);
+            d.root_node = (p.root_node != "..").then(|| p.root_node.clone());
+            d.speed_scale = (p.speed_scale != 1.0).then_some(p.speed_scale);
+            d.process_callback =
+                (p.process_callback != crate::AnimationProcess::Idle).then_some(p.process_callback);
+        }
         NodeKind::RayCast2D(r) => {
             let def = crate::RayCast::default();
             d.target_position =
@@ -1596,7 +1789,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.looping = stream.and_then(|s| tree.audio.loop_start(s)).map(|_| true);
             d.volume_db = (*volume_db != 0.0).then_some(*volume_db);
             d.pitch_scale = (*pitch_scale != 1.0).then_some(*pitch_scale);
-            d.autoplay = autoplay.then_some(true);
+            d.autoplay = autoplay.then_some(AutoplayDesc::Flag(true));
         }
         NodeKind::TileMapLayer(t) => {
             let ts = &t.tile_set;

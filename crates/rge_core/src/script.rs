@@ -147,8 +147,8 @@ impl<'a> Ctx<'a> {
         self.tree.audio.play(sound);
     }
 
-    /// Plays an animation on this node, or on its `AnimatedSprite2D` at `path`
-    /// when this node is not one itself.
+    /// Plays animation `name` on the `AnimatedSprite2D` or `AnimationPlayer`
+    /// at `path` (`"."` for this node).
     pub fn play_animation(&mut self, path: &str, name: &str) {
         if let Some(id) = self.get_node(path) {
             self.tree.play_animation(id, name);

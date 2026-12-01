@@ -187,6 +187,8 @@ pub enum NodeKind {
     /// Casts a ray from the node to `target_position` every physics frame and
     /// reports the first body it hits (see [`crate::RayCast`]).
     RayCast2D(Box<crate::RayCast>),
+    /// Plays keyframe animations on other nodes (see [`crate::AnimationPlayer`]).
+    AnimationPlayer(Box<crate::AnimationPlayer>),
     /// Emits `timeout` every `wait_time` seconds (once if `one_shot`).
     Timer {
         wait_time: f32,
@@ -263,6 +265,7 @@ impl NodeKind {
             NodeKind::CharacterBody2D(_) => "CharacterBody2D",
             NodeKind::RigidBody2D(_) => "RigidBody2D",
             NodeKind::RayCast2D(_) => "RayCast2D",
+            NodeKind::AnimationPlayer(_) => "AnimationPlayer",
             NodeKind::Timer { .. } => "Timer",
             NodeKind::Label { .. } => "Label",
             NodeKind::CanvasLayer { .. } => "CanvasLayer",
@@ -661,6 +664,12 @@ impl Node {
             name,
             NodeKind::RayCast2D(Box::new(crate::RayCast::new(target_position))),
         )
+    }
+
+    /// Godot's `AnimationPlayer`: plays keyframe [`crate::Animation`]s. Tracks are
+    /// relative to its parent, so add it as a child of the node it animates.
+    pub fn animation_player(name: impl Into<String>, player: crate::AnimationPlayer) -> Self {
+        Self::new(name, NodeKind::AnimationPlayer(Box::new(player)))
     }
 
     /// Runs `f` on the `RayCast` of a ray cast node (mask, exceptions…).

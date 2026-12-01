@@ -688,6 +688,7 @@ impl SceneTree {
         }
         // Like Godot, rays update before `physics_process` reads them.
         self.update_raycasts();
+        self.update_animation_players(crate::AnimationProcess::Physics, delta);
         for id in self.active_nodes() {
             if self.node(id).is_some_and(|n| !n.queued_for_free) {
                 self.call_script(id, |s, ctx| s.physics_process(ctx, delta));
@@ -720,6 +721,7 @@ impl SceneTree {
             self.update_touch_controls();
         }
         self.touch_controls_done = false;
+        self.update_animation_players(crate::AnimationProcess::Idle, delta);
         self.flush_signals();
         for id in self.active_nodes() {
             if self.node(id).is_some_and(|n| !n.queued_for_free) {
@@ -1647,9 +1649,14 @@ impl SceneTree {
         }
     }
 
-    /// Plays animation `name` on an `AnimatedSprite2D` from its first frame.
-    /// Does nothing if that animation is already playing.
+    /// Plays animation `name` on an `AnimatedSprite2D` from its first frame, or
+    /// on an `AnimationPlayer` (Godot's `play(name)`). Does nothing if that
+    /// animation is already playing.
     pub fn play_animation(&mut self, id: NodeId, name: &str) {
+        if self.animation_player(id).is_some() {
+            self.animation_play_custom(id, name, 1.0, false);
+            return;
+        }
         if let Some(NodeKind::AnimatedSprite2D(s)) = self.node_mut(id).map(|n| &mut n.kind) {
             if s.playing && s.animation == name {
                 return;
@@ -1665,7 +1672,12 @@ impl SceneTree {
         }
     }
 
+    /// Stops an `AnimatedSprite2D`, or stops and rewinds an `AnimationPlayer`.
     pub fn stop_animation(&mut self, id: NodeId) {
+        if self.animation_player(id).is_some() {
+            self.animation_stop(id, false);
+            return;
+        }
         if let Some(NodeKind::AnimatedSprite2D(s)) = self.node_mut(id).map(|n| &mut n.kind) {
             s.playing = false;
         }

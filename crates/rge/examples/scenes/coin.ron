@@ -1,4 +1,6 @@
 // A collectible coin. Instanced many times from level.ron.
+// The Coin script bobs it with a tween; the AnimationPlayer spins and twinkles it
+// with keyframes (like Godot, its track paths are relative to its parent, the coin).
 (
     name: "Coin",
     type: "Area2D",
@@ -9,5 +11,15 @@
         (name: "Glow", type: "Circle2D", radius: 16, color: "#ffd16640"),
         (name: "Body", type: "Circle2D", radius: 10, color: "#ffd166"),
         (name: "Shine", type: "Circle2D", radius: 3, color: "#fff6d5", position: (-3, -3)),
+        (name: "Anim", type: "AnimationPlayer", autoplay: "spin", library: {
+            "spin": (length: 1.6, loop_mode: Linear, tracks: [
+                // Squash the coin to a sliver and back: a spin seen from the side.
+                (path: "Body:scale", keys: [(0, (1, 1)), (0.3, (0.12, 1), -1.6), (0.6, (1, 1))]),
+                (path: "Body:modulate", keys: [(0, "#ffd166"), (0.3, "#e0a526"), (0.6, "#ffd166")]),
+                (path: "Shine:modulate:a", keys: [(0, 1), (0.1, 0), (0.5, 0), (0.6, 1)]),
+                (path: "Glow:scale", keys: [(0, (1, 1)), (0.8, (1.3, 1.3)), (1.6, (1, 1))],
+                 interpolation: Cubic),
+            ]),
+        }),
     ],
 )
