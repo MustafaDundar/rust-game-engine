@@ -239,14 +239,14 @@ impl Game {
             ),
             None => "No record yet".to_owned(),
         };
-        ctx.set_text("Menu/Record", text);
+        ctx.set_text("Menu/Box/Record", text);
     }
 
     fn set_music_muted(&self, ctx: &mut Ctx, muted: bool) {
         ctx.tree.audio.set_bus_mute("Music", muted);
         let label = if muted { "Music: off" } else { "Music: on" };
         if let Some(NodeKind::Button(b)) = ctx
-            .get_node("Menu/Music")
+            .get_node("Menu/Box/Music")
             .and_then(|id| ctx.tree.node_mut(id))
             .map(|n| &mut n.kind)
         {
@@ -304,6 +304,10 @@ impl Game {
         if let Some(player) = ctx.get_node("Level/Player") {
             ctx.tree.node_mut(player).unwrap().processing = !open;
         }
+        // Keyboard and gamepad users start on "Play".
+        if open && let Some(play) = ctx.get_node("Menu/Box/Play") {
+            ctx.tree.grab_focus(play);
+        }
         if open && let Some(title) = ctx.get_node("Menu/Title") {
             ctx.tree
                 .create_tween(title)
@@ -320,9 +324,10 @@ impl Script for Game {
         let wire = [
             ("Level/Player", "fell", "on_fell"),
             ("Level/Goal", "body_entered", "on_goal"),
-            ("Menu/Play", "pressed", "on_play"),
-            ("Menu/Quit", "pressed", "on_quit"),
-            ("Menu/Music", "pressed", "on_music"),
+            ("Menu/Box/Play", "pressed", "on_play"),
+            ("Menu/Box/Quit", "pressed", "on_quit"),
+            ("Menu/Box/Music", "pressed", "on_music"),
+            ("Menu/Box/Volume/Slider", "value_changed", "on_volume"),
         ];
         for (path, signal, method) in wire {
             let node = ctx
@@ -336,11 +341,15 @@ impl Script for Game {
         self.total = ctx.tree.get_nodes_in_group("coins").len() as u32;
         self.update_hud(ctx);
         self.show_record(ctx);
-        let muted =
-            ConfigFile::load(SAVE)
-                .unwrap_or_default()
-                .get_bool("audio", "music_muted", false);
-        self.set_music_muted(ctx, muted);
+        let saved = ConfigFile::load(SAVE).unwrap_or_default();
+        self.set_music_muted(ctx, saved.get_bool("audio", "music_muted", false));
+        if let Some(slider) = ctx.get_node("Menu/Box/Volume/Slider") {
+            let volume = saved.get_f32("audio", "music_volume", 0.5) as f64;
+            ctx.tree.set_slider_value(slider, volume);
+            ctx.tree
+                .audio
+                .set_bus_volume_linear("Music", volume as f32 * 0.5);
+        }
         self.set_menu(ctx, true);
     }
 
@@ -375,6 +384,17 @@ impl Script for Game {
                 self.message(ctx, "Collect every coin, then reach the flag!");
             }
             "on_quit" => ctx.tree.quit(),
+            "on_volume" => {
+                let volume = args.first().and_then(Variant::as_float).unwrap_or(1.0);
+                ctx.tree
+                    .audio
+                    .set_bus_volume_linear("Music", volume as f32 * 0.5);
+                let mut stats = ConfigFile::load(SAVE).unwrap_or_default();
+                stats.set_value("audio", "music_volume", volume);
+                if let Err(e) = stats.save(SAVE) {
+                    rge::log::warn!("could not save {SAVE}: {e}");
+                }
+            }
             "on_music" => {
                 let muted = !ctx.tree.audio.is_bus_mute("Music");
                 self.set_music_muted(ctx, muted);
@@ -547,7 +567,6 @@ pub fn main() {
 
         // Background music on its own bus, so it can be muted separately.
         tree.audio.add_bus("Music", "Master");
-        tree.audio.set_bus_volume_db("Music", -6.0);
         let music = tree
             .audio
             .load_pcm(SAMPLE_RATE, synth::melody(SAMPLE_RATE, 140.0, &TUNE));
@@ -746,24 +765,28 @@ pub fn main() {
                         .with_align(HAlign::Center)
                         .with_anchor(vec2(0.5, 0.5))
                         .with_position(vec2(0.0, -60.0)),
-                        Node::label("Record", "", 20.0, Color::hex(0xffd166))
-                            .with_align(HAlign::Center)
+                        // Buttons and options stacked by a container, centered
+                        // below the title; arrows/gamepad move the focus.
+                        Node::vbox("Box")
                             .with_anchor(vec2(0.5, 0.5))
-                            .with_position(vec2(0.0, 214.0)),
-                        Node::button("Play", "Play", vec2(220.0, 56.0))
-                            .with_button_colors(
-                                Color::hex(0x2a9d8f),
-                                Color::hex(0x38b2a3),
-                                Color::hex(0x1f776c),
-                            )
-                            .with_anchor(vec2(0.5, 0.5))
-                            .with_position(vec2(-110.0, 0.0)),
-                        Node::button("Quit", "Quit", vec2(220.0, 56.0))
-                            .with_anchor(vec2(0.5, 0.5))
-                            .with_position(vec2(-110.0, 76.0)),
-                        Node::button("Music", "Music: on", vec2(220.0, 44.0))
-                            .with_anchor(vec2(0.5, 0.5))
-                            .with_position(vec2(-110.0, 152.0)),
+                            .with_position(vec2(-130.0, -20.0))
+                            .with_min_size(vec2(260.0, 0.0))
+                            .with_separation(14.0)
+                            .with_children([
+                                Node::button("Play", "Play", vec2(260.0, 56.0)).with_button_colors(
+                                    Color::hex(0x2a9d8f),
+                                    Color::hex(0x38b2a3),
+                                    Color::hex(0x1f776c),
+                                ),
+                                Node::button("Quit", "Quit", vec2(260.0, 52.0)),
+                                Node::button("Music", "Music: on", vec2(260.0, 44.0)),
+                                Node::hbox("Volume").with_separation(12.0).with_children([
+                                    Node::label("Label", "Volume", 20.0, Color::hex(0xc9d6df)),
+                                    Node::hslider("Slider", 0.0, 1.0, 0.5, 170.0).with_step(0.05),
+                                ]),
+                                Node::label("Record", "", 20.0, Color::hex(0xffd166))
+                                    .with_align(HAlign::Center),
+                            ]),
                     ]),
                 ]),
         );

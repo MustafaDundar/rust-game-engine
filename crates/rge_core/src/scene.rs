@@ -36,6 +36,8 @@ struct PendingCall {
 
 /// Safety valve against signal handlers that endlessly re-emit.
 const MAX_SIGNALS_PER_FLUSH: usize = 100_000;
+/// Outline drawn behind the control that has keyboard/gamepad focus.
+const FOCUS_COLOR: Color = Color::rgba(1.0, 0.85, 0.35, 0.95);
 
 /// Owns all nodes and runs the game loop callbacks, like Godot's `SceneTree`.
 ///
@@ -80,6 +82,8 @@ pub struct SceneTree {
     pub(crate) touch_held: Vec<(NodeId, String)>,
     /// Touch controls already ran this frame (before physics).
     touch_controls_done: bool,
+    /// The control with keyboard/gamepad focus.
+    pub(crate) focused: Option<NodeId>,
     last_camera: Option<NodeId>,
     time: f64,
     quit_requested: bool,
@@ -146,6 +150,7 @@ impl SceneTree {
             mouse_finger: None,
             touch_held: Vec::new(),
             touch_controls_done: false,
+            focused: None,
             last_camera: None,
             time: 0.0,
             quit_requested: false,
@@ -698,6 +703,8 @@ impl SceneTree {
         self.update_animations(delta);
         self.update_particles(delta);
         self.update_buttons();
+        self.update_sliders();
+        self.update_focus();
         if !self.touch_controls_done {
             self.update_touch_controls();
         }
@@ -713,6 +720,7 @@ impl SceneTree {
         self.flush_signals();
         self.flush_ready();
         self.flush_free();
+        self.update_layout();
         self.update_transforms();
         self.update_cameras(delta);
         self.time += delta as f64;
@@ -1325,7 +1333,74 @@ impl SceneTree {
                         ))
                     }
                 }
+                NodeKind::Container(c) => c.color.map(|color| {
+                    item(
+                        quad(c.size(), c.top_left()),
+                        color,
+                        crate::TextureId::WHITE,
+                        DrawShape::Rect,
+                        [0.0, 0.0, 1.0, 1.0],
+                    )
+                }),
+                NodeKind::Slider(s) => {
+                    let key = (ctx.layer, ctx.z, order);
+                    let h = s.size.y;
+                    let track_h = (h * 0.25).max(2.0);
+                    let track_y = (h - track_h) * 0.5;
+                    let x = s.ratio() * s.size.x;
+                    if self.focused == Some(id) {
+                        items.push((
+                            key,
+                            item(
+                                quad(s.size + Vec2::splat(6.0), Vec2::splat(-3.0)),
+                                FOCUS_COLOR,
+                                crate::TextureId::WHITE,
+                                DrawShape::Rect,
+                                [0.0, 0.0, 1.0, 1.0],
+                            ),
+                        ));
+                    }
+                    for (size, offset, color) in [
+                        (
+                            Vec2::new(s.size.x, track_h),
+                            Vec2::new(0.0, track_y),
+                            s.track_color,
+                        ),
+                        (Vec2::new(x, track_h), Vec2::new(0.0, track_y), s.fill_color),
+                    ] {
+                        items.push((
+                            key,
+                            item(
+                                quad(size, offset),
+                                color,
+                                crate::TextureId::WHITE,
+                                DrawShape::Rect,
+                                [0.0, 0.0, 1.0, 1.0],
+                            ),
+                        ));
+                    }
+                    let r = h * 0.45;
+                    Some(item(
+                        quad(Vec2::splat(r * 2.0), Vec2::new(x - r, h * 0.5 - r)),
+                        s.grabber_color,
+                        crate::TextureId::WHITE,
+                        DrawShape::Circle,
+                        [0.0, 0.0, 1.0, 1.0],
+                    ))
+                }
                 NodeKind::Button(b) => {
+                    if self.focused == Some(id) {
+                        items.push((
+                            (ctx.layer, ctx.z, order),
+                            item(
+                                quad(b.size + Vec2::splat(6.0), Vec2::splat(-3.0)),
+                                FOCUS_COLOR,
+                                crate::TextureId::WHITE,
+                                DrawShape::Rect,
+                                [0.0, 0.0, 1.0, 1.0],
+                            ),
+                        ));
+                    }
                     texts.push(TextJob {
                         order,
                         global: n.global,
@@ -1489,6 +1564,10 @@ impl SceneTree {
                         signals.push("pressed");
                     }
                 }
+            }
+            // Clicking a button gives it focus, like Godot's FOCUS_ALL.
+            if down && inside {
+                self.focused = Some(id);
             }
             for signal in signals {
                 self.emit_signal(id, signal, []);

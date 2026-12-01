@@ -10,7 +10,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 | Tilemap (auto-tiled terrain, painted with the mouse, hot reloaded) | Debug overlay: F3 stats, F4 collision shapes |
 |---|---|
 | ![Tilemap demo](docs/tilemap.png) | ![Debug overlay](docs/debug_overlay.png) |
-| **Platformer** | **Start menu** |
+| **Platformer** | **Start menu** (a `VBoxContainer`; the volume slider has gamepad/keyboard focus) |
 | ![Platformer demo](docs/platformer.png) | ![Platformer menu](docs/platformer_menu.png) |
 | **Scene file** (level, particles and one-way platforms from `.ron`) | |
 | ![Scene file demo](docs/scene_file.png) | |
@@ -87,6 +87,10 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **Buttons** for mouse UI, with hover and pressed states and the `pressed`, `button_down`,
   `button_up`, `mouse_entered` and `mouse_exited` signals. **Anchors** keep UI pinned to window
   edges or the center when the window is resized
+- **UI containers and focus**: `VBoxContainer`, `HBoxContainer`, `MarginContainer`,
+  `CenterContainer` and `PanelContainer` lay out buttons, labels and sliders (with separation,
+  alignment and fill like Godot's defaults); `HSlider` with `value_changed`; keyboard/gamepad focus
+  that moves to the nearest control with `ui_up/down/left/right` and presses with `ui_accept`
 - **Instanced wgpu renderer** that batches by texture and draws anti-aliased circles, z-index
   ordering, tiling sprites and pixel-art filtering
 - **Stretch modes** like Godot's *Display → Window → Stretch*: design for one base resolution and
@@ -267,6 +271,26 @@ stick to its edges and the mouse position is already converted. `tree.set_conten
 changes it at runtime (the `stretch` example cycles through every mode with the 1/2/3 keys).
 In the browser a stretched game fills the page.
 
+### Menus: containers, sliders and focus
+
+```rust
+Node::canvas_layer("Menu", 1).with_child(
+    Node::panel("Options")                       // background + 16 px margins
+        .with_anchor(vec2(0.5, 0.5))
+        .with_pivot(vec2(0.5, 0.5))              // stays centered whatever its size
+        .with_child(Node::vbox("Box").with_separation(12.0).with_children([
+            Node::label("Title", "Options", 32.0, Color::WHITE).with_align(HAlign::Center),
+            Node::hslider("Music", 0.0, 1.0, 0.8, 240.0).with_step(0.05),
+            Node::button("Back", "Back", vec2(240.0, 48.0)),
+        ])),
+)
+// later: tree.grab_focus(back_button); connect "value_changed" on the slider
+```
+
+Containers re-layout every frame, so text changes and window resizes just work. Scene files
+support them too (`type: "VBoxContainer"`, `separation`, `alignment`, `margins`, `pivot`,
+`type: "HSlider"` with `min_value`/`max_value`/`step`/`value`).
+
 ### Music and audio buses
 
 ```rust
@@ -441,7 +465,8 @@ handler never runs while another script is mutably borrowed.
 - [x] Debug overlay (stats, collision shapes)
 - [ ] Animated tiles and per-tile custom data
 - [ ] Rotated and polygon collision shapes, `RigidBody2D`
-- [ ] More UI (`Panel`, containers, keyboard focus)
+- [x] UI containers, `HSlider`, keyboard/gamepad focus
+- [ ] More UI widgets (`CheckBox`, `LineEdit`, `ScrollContainer`), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
@@ -478,6 +503,7 @@ Desteklenenler:
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
+- Arayüz: VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), klavye/gamepad ile menüde gezinme
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır
 - Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)

@@ -215,6 +215,12 @@ pub enum NodeKind {
     TouchScreenButton(Box<crate::TouchScreenButton>),
     /// An on-screen analog stick that presses movement actions with analog strength.
     TouchJoystick(Box<crate::TouchJoystick>),
+    /// Lays out its control children: VBox, HBox, Margin, Center or Panel
+    /// (see [`crate::ui`]).
+    Container(Box<crate::Container>),
+    /// A horizontal slider (Godot's `HSlider`). Emits `value_changed(value)`,
+    /// `drag_started` and `drag_ended`.
+    Slider(Box<crate::Slider>),
     /// Plays a sound. Emits `finished` when playback ends.
     AudioStreamPlayer {
         stream: Option<SoundId>,
@@ -259,6 +265,14 @@ impl NodeKind {
             NodeKind::TileMapLayer(_) => "TileMapLayer",
             NodeKind::TouchScreenButton(_) => "TouchScreenButton",
             NodeKind::TouchJoystick(_) => "TouchJoystick",
+            NodeKind::Container(c) => match c.kind {
+                crate::ContainerKind::VBox => "VBoxContainer",
+                crate::ContainerKind::HBox => "HBoxContainer",
+                crate::ContainerKind::Margin => "MarginContainer",
+                crate::ContainerKind::Center => "CenterContainer",
+                crate::ContainerKind::Panel => "PanelContainer",
+            },
+            NodeKind::Slider(_) => "HSlider",
         }
     }
 }
@@ -619,6 +633,102 @@ impl Node {
     pub fn with_passby_press(mut self, passby: bool) -> Self {
         if let NodeKind::TouchScreenButton(b) = &mut self.kind {
             b.passby_press = passby;
+        }
+        self
+    }
+
+    /// A container stacking its children vertically (Godot's `VBoxContainer`).
+    pub fn vbox(name: impl Into<String>) -> Self {
+        Self::container(name, crate::ContainerKind::VBox)
+    }
+
+    /// A container placing its children in a row (Godot's `HBoxContainer`).
+    pub fn hbox(name: impl Into<String>) -> Self {
+        Self::container(name, crate::ContainerKind::HBox)
+    }
+
+    /// Insets its children by `margins` (left, top, right, bottom).
+    pub fn margin_container(name: impl Into<String>, margins: [f32; 4]) -> Self {
+        Self::container(name, crate::ContainerKind::Margin).with_margins(margins)
+    }
+
+    /// Centers its children inside `size`.
+    pub fn center_container(name: impl Into<String>, size: Vec2) -> Self {
+        Self::container(name, crate::ContainerKind::Center).with_min_size(size)
+    }
+
+    /// A background panel around its children (Godot's `PanelContainer`).
+    pub fn panel(name: impl Into<String>) -> Self {
+        Self::container(name, crate::ContainerKind::Panel).with_margins([16.0; 4])
+    }
+
+    pub fn container(name: impl Into<String>, kind: crate::ContainerKind) -> Self {
+        Self::new(
+            name,
+            NodeKind::Container(Box::new(crate::Container::new(kind))),
+        )
+    }
+
+    /// A horizontal slider from `min` to `max` (step 1, like Godot's).
+    pub fn hslider(name: impl Into<String>, min: f64, max: f64, value: f64, width: f32) -> Self {
+        Self::new(
+            name,
+            NodeKind::Slider(Box::new(crate::Slider::new(min, max, value, width))),
+        )
+    }
+
+    /// Snapping of a slider's value (0 = continuous).
+    pub fn with_step(mut self, step: f64) -> Self {
+        if let NodeKind::Slider(s) = &mut self.kind {
+            s.step = step;
+            s.value = s.snap(s.value);
+        }
+        self
+    }
+
+    /// Space between a box container's children.
+    pub fn with_separation(mut self, separation: f32) -> Self {
+        if let NodeKind::Container(c) = &mut self.kind {
+            c.separation = separation;
+        }
+        self
+    }
+
+    pub fn with_alignment(mut self, alignment: crate::BoxAlignment) -> Self {
+        if let NodeKind::Container(c) = &mut self.kind {
+            c.alignment = alignment;
+        }
+        self
+    }
+
+    /// Insets (left, top, right, bottom) of a margin container or panel.
+    pub fn with_margins(mut self, margins: [f32; 4]) -> Self {
+        if let NodeKind::Container(c) = &mut self.kind {
+            c.margins = margins;
+        }
+        self
+    }
+
+    /// Minimum size of a container (it still grows to fit its children).
+    pub fn with_min_size(mut self, size: Vec2) -> Self {
+        if let NodeKind::Container(c) = &mut self.kind {
+            c.min_size = size;
+        }
+        self
+    }
+
+    /// Which point of a container sits at its position: `(0.5, 0.5)` centers it.
+    pub fn with_pivot(mut self, pivot: Vec2) -> Self {
+        if let NodeKind::Container(c) = &mut self.kind {
+            c.pivot = pivot;
+        }
+        self
+    }
+
+    /// Background color of a container (`None` for none).
+    pub fn with_panel_color(mut self, color: Option<Color>) -> Self {
+        if let NodeKind::Container(c) = &mut self.kind {
+            c.color = color;
         }
         self
     }

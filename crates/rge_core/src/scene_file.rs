@@ -370,6 +370,28 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
 
+    // UI containers and sliders
+    /// Box containers: space between children (default 4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub separation: Option<f32>,
+    /// Box containers: `"begin"` (default), `"center"` or `"end"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alignment: Option<String>,
+    /// Margin/Panel containers: (left, top, right, bottom).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margins: Option<(f32, f32, f32, f32)>,
+    /// Containers: which point sits at `position`, `(0.5, 0.5)` = centered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_value: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_value: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+
     // Touch controls
     /// TouchScreenButton: the input action held while pressed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -872,6 +894,57 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             b.disabled = d.disabled.unwrap_or(false);
             NodeKind::Button(b)
         }
+        "VBoxContainer" | "HBoxContainer" | "MarginContainer" | "CenterContainer"
+        | "PanelContainer" => {
+            use crate::ContainerKind as K;
+            let k = match type_name {
+                "VBoxContainer" => K::VBox,
+                "HBoxContainer" => K::HBox,
+                "MarginContainer" => K::Margin,
+                "CenterContainer" => K::Center,
+                _ => K::Panel,
+            };
+            let mut c = crate::Container::new(k);
+            if k == K::Panel {
+                c.margins = [16.0; 4];
+            }
+            if let Some((l, t, r, b)) = d.margins {
+                c.margins = [l, t, r, b];
+            }
+            c.separation = d.separation.unwrap_or(c.separation);
+            c.alignment = match d.alignment.as_deref() {
+                None | Some("begin") => crate::BoxAlignment::Begin,
+                Some("center") => crate::BoxAlignment::Center,
+                Some("end") => crate::BoxAlignment::End,
+                Some(other) => {
+                    return Err(SceneError::Parse {
+                        path: PathBuf::from(node),
+                        message: format!(
+                            "alignment must be \"begin\", \"center\" or \"end\", not \"{other}\""
+                        ),
+                    });
+                }
+            };
+            c.min_size = d.size.map(v2).unwrap_or(Vec2::ZERO);
+            c.pivot = d.pivot.map(v2).unwrap_or(Vec2::ZERO);
+            if let Some(col) = &d.color {
+                c.color = Some(col.to_color(node)?);
+            }
+            NodeKind::Container(Box::new(c))
+        }
+        "HSlider" => {
+            let min = d.min_value.unwrap_or(0.0);
+            let max = d.max_value.unwrap_or(100.0);
+            let width = d.size.map_or(200.0, |s| s.0);
+            let mut s = crate::Slider::new(min, max, min, width);
+            if let Some((w, h)) = d.size {
+                s.size = Vec2::new(w, h);
+            }
+            s.step = d.step.unwrap_or(1.0);
+            s.value = s.snap(d.value.unwrap_or(min));
+            s.fill_color = color(&d.color, s.fill_color)?;
+            NodeKind::Slider(Box::new(s))
+        }
         "TouchScreenButton" => {
             let mut b = crate::touch::touch_button(need_shape()?, d.action.clone());
             b.passby_press = d.passby_press.unwrap_or(false);
@@ -1285,6 +1358,34 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.hover_color = col(*hover_color);
             d.pressed_color = col(*pressed_color);
             d.disabled = disabled.then_some(true);
+        }
+        NodeKind::Container(c) => {
+            let def = crate::Container::new(c.kind);
+            let def_margins = if c.kind == crate::ContainerKind::Panel {
+                [16.0; 4]
+            } else {
+                def.margins
+            };
+            d.separation = (c.separation != def.separation).then_some(c.separation);
+            d.alignment = match c.alignment {
+                crate::BoxAlignment::Begin => None,
+                crate::BoxAlignment::Center => Some("center".into()),
+                crate::BoxAlignment::End => Some("end".into()),
+            };
+            d.margins = (c.margins != def_margins)
+                .then(|| (c.margins[0], c.margins[1], c.margins[2], c.margins[3]));
+            d.size = (c.min_size != Vec2::ZERO).then(|| t2(c.min_size));
+            d.pivot = (c.pivot != Vec2::ZERO).then(|| t2(c.pivot));
+            d.color = (c.color != def.color)
+                .then(|| c.color.map(ColorValue::from_color))
+                .flatten();
+        }
+        NodeKind::Slider(s) => {
+            d.min_value = Some(s.min_value);
+            d.max_value = Some(s.max_value);
+            d.step = (s.step != 1.0).then_some(s.step);
+            d.value = Some(s.value);
+            d.size = Some(t2(s.size));
         }
         NodeKind::TouchScreenButton(b) => {
             let def = crate::touch::touch_button(b.shape, None);
