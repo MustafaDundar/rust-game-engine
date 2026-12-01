@@ -271,6 +271,54 @@ fn ray_rounded_convex(origin: Vec2, dir: Vec2, pts: &[Vec2], r: f32) -> Option<(
     best
 }
 
+/// What a ray segment `from .. from + dir` does against one shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum RayTest {
+    Miss,
+    /// The ray starts inside the shape.
+    Inside,
+    /// Entry at fraction `t` of the segment, with the surface normal there.
+    Hit(f32, Vec2),
+}
+
+impl WorldShape {
+    /// True if `p` is inside or on the edge of the shape.
+    pub(crate) fn contains(&self, p: Vec2) -> bool {
+        match *self {
+            WorldShape::Circle { center, radius } => p.distance_squared(center) <= radius * radius,
+            WorldShape::Rect { min, max } => p.cmpge(min).all() && p.cmple(max).all(),
+            WorldShape::Poly { .. } => {
+                let pts = self.corners();
+                edge_normals(&pts)
+                    .iter()
+                    .enumerate()
+                    .all(|(i, n)| n.dot(p - pts[i]) <= 0.0)
+            }
+        }
+    }
+
+    /// Casts the segment `from .. from + dir` against the shape.
+    pub(crate) fn ray(&self, from: Vec2, dir: Vec2) -> RayTest {
+        if self.contains(from) {
+            return RayTest::Inside;
+        }
+        if dir.length_squared() < 1e-12 {
+            return RayTest::Miss;
+        }
+        let hit = match *self {
+            WorldShape::Circle { center, radius } => ray_circle(from, dir, center, radius),
+            WorldShape::Rect { min, max } => ray_aabb(from, dir, min, max)
+                .filter(|&(t_in, _, _)| t_in >= 0.0)
+                .map(|(t, _, n)| (t, n)),
+            WorldShape::Poly { .. } => ray_convex(from, dir, &self.corners()),
+        };
+        match hit {
+            Some((t, n)) if t <= 1.0 => RayTest::Hit(t, n),
+            _ => RayTest::Miss,
+        }
+    }
+}
+
 /// First contact of a moving shape: fraction of the motion travelled (`0..=1`)
 /// and the contact normal, pointing from the obstacle toward the mover.
 #[derive(Clone, Copy, Debug, PartialEq)]

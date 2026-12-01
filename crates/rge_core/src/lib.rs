@@ -29,6 +29,7 @@ mod math;
 mod node;
 mod particles;
 mod physics;
+mod raycast;
 mod render_list;
 pub mod rigid;
 mod scene;
@@ -58,6 +59,7 @@ pub use input::{AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Ke
 pub use math::{Color, Transform2D};
 pub use node::{AnimatedSprite, Button, Node, NodeData, NodeKind, Shape2D, SpriteAnimation};
 pub use particles::{EmissionShape, Particles};
+pub use raycast::{RayCast, RayHit, RayQuery};
 pub use render_list::{DrawItem, DrawList, DrawShape};
 pub use rigid::{PhysicsSettings, RigidBody};
 pub use scene::{NodeId, SceneTree};
@@ -80,8 +82,8 @@ pub use watch::FileWatcher;
 pub mod prelude {
     pub use crate::{
         Camera, Color, ConfigFile, ContentScale, Ctx, Ease, FontId, GamepadAxis, GamepadButton,
-        HAlign, Input, Key, MouseButton, Node, NodeId, NodeKind, ScaleMode, SceneTree, Script,
-        Shape2D, SoundId, StretchAspect, StretchMode, TextureId, TouchPhase, TouchVisibility,
-        Trans, Transform2D, Variant, Vec2, synth, vec2,
+        HAlign, Input, Key, MouseButton, Node, NodeId, NodeKind, RayHit, RayQuery, ScaleMode,
+        SceneTree, Script, Shape2D, SoundId, StretchAspect, StretchMode, TextureId, TouchPhase,
+        TouchVisibility, Trans, Transform2D, Variant, Vec2, synth, vec2,
     };
 }

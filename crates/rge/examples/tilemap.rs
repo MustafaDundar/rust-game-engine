@@ -3,7 +3,7 @@
 //! Shows terrain auto-tiling, a smoothed Camera2D with limits and shake, gamepad
 //! support, the F3/F4 debug overlay, merged tile collision, jump-through planks, a
 //! decoration layer, spike tiles checked from script, painting tiles with the
-//! mouse at runtime, and hot reloading: save the .ron file while the game runs
+//! mouse at runtime, slimes that patrol with RayCast2D, and hot reloading: save the .ron file while the game runs
 //! and the level reloads automatically.
 //!
 //! Run with: `cargo run --example tilemap`
@@ -25,6 +25,8 @@ fn scenes_dir() -> PathBuf {
 struct Player {
     drop_timer: f32,
     air_time: f32,
+    /// Set by a slime that touched us; handled on our next physics frame.
+    hurt: bool,
 }
 
 impl Player {
@@ -45,6 +47,10 @@ impl Player {
 
 impl Script for Player {
     fn physics_process(&mut self, ctx: &mut Ctx, delta: f32) {
+        if std::mem::take(&mut self.hurt) {
+            self.respawn(ctx, "A slime got you! Jump on them instead.");
+            return;
+        }
         let speed = ctx.meta_f32("speed", 280.0);
         let jump = ctx.meta_f32("jump", 620.0);
         let input = ctx.input();
@@ -98,6 +104,87 @@ impl Script for Player {
         }
         if ctx.position().y > 1000.0 {
             self.respawn(ctx, "You fell!");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Slime: walks until its rays see a wall or the end of the floor, then turns
+// ---------------------------------------------------------------------------
+
+struct Slime {
+    dir: f32,
+}
+
+impl Default for Slime {
+    fn default() -> Self {
+        Self { dir: 1.0 }
+    }
+}
+
+impl Slime {
+    fn face(&self, ctx: &mut Ctx) {
+        let d = self.dir;
+        for (name, x) in [("Ledge", 14.0), ("Eye", 6.0), ("Shine", -5.0)] {
+            if let Some(id) = ctx.get_node(name) {
+                ctx.tree.node_mut(id).unwrap().transform.position.x = x * d;
+            }
+        }
+        if let Some(r) = ctx.get_node("Wall").and_then(|id| ctx.tree.raycast_mut(id)) {
+            r.target_position.x = 22.0 * d;
+        }
+    }
+}
+
+impl Script for Slime {
+    fn ready(&mut self, ctx: &mut Ctx) {
+        if let Some(hitbox) = ctx.get_node("Hitbox") {
+            ctx.connect(hitbox, "body_entered", "on_touch");
+        }
+        self.face(ctx);
+    }
+
+    fn physics_process(&mut self, ctx: &mut Ctx, delta: f32) {
+        // Rays were updated at the start of this physics frame.
+        let wall_ahead = ctx
+            .raycast("Wall")
+            .and_then(|r| r.collider())
+            .is_some_and(|c| !ctx.tree.node(c).is_some_and(|n| n.is_in_group("player")));
+        let floor_ahead = ctx.raycast("Ledge").is_some_and(|r| r.is_colliding());
+        let speed = ctx.meta_f32("speed", 70.0);
+        let body = ctx.body();
+        if body.is_on_floor() && (wall_ahead || !floor_ahead || body.is_on_wall()) {
+            self.dir = -self.dir;
+            self.face(ctx);
+        }
+        let body = ctx.body();
+        body.velocity.x = self.dir * speed;
+        body.velocity.y = (body.velocity.y + 1600.0 * delta).min(950.0);
+        ctx.move_and_slide(delta);
+    }
+
+    fn on_signal(&mut self, ctx: &mut Ctx, _method: &str, args: &[Variant]) {
+        let Some(player) = args.first().and_then(Variant::as_node) else {
+            return;
+        };
+        if !ctx
+            .tree
+            .node(player)
+            .is_some_and(|n| n.is_in_group("player"))
+        {
+            return;
+        }
+        let above = ctx.tree.global_transform(player).translation.y < ctx.global_position().y - 8.0;
+        let falling = ctx
+            .tree
+            .body_mut(player)
+            .is_some_and(|b| b.velocity.y > 0.0);
+        if above && falling {
+            // Stomp: bounce the player and squash the slime.
+            ctx.tree.body_mut(player).unwrap().velocity.y = -460.0;
+            ctx.queue_free();
+        } else if let Some(p) = ctx.script_of::<Player>(player) {
+            p.hurt = true;
         }
     }
 }
@@ -311,6 +398,7 @@ fn main() {
     rge::embed_files!(
         "examples/scenes/tile_level.ron",
         "examples/scenes/coin.ron",
+        "examples/scenes/slime.ron",
         "examples/scenes/burst.ron",
         "examples/assets/tileset.png",
     );
@@ -322,6 +410,7 @@ fn main() {
         let burst = PackedScene::load(scenes_dir().join("burst.ron")).expect("burst.ron");
         tree.scripts.register::<Player>("Player");
         tree.scripts.register::<AutoFree>("AutoFree");
+        tree.scripts.register::<Slime>("Slime");
         tree.scripts.register_with("Coin", move || Coin {
             burst: burst.clone(),
         });

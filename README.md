@@ -29,7 +29,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   groups, reparenting, deferred `queue_free`, and Godot-style unique names (`Coin`, `Coin2`, …)
 - **Built-in nodes**: `Node`, `Node2D`, `Sprite2D`, `AnimatedSprite2D`, `ColorRect`, `Circle2D`,
   `Label`, `Button`, `Camera2D`, `CanvasLayer`, `Area2D`, `StaticBody2D`, `CharacterBody2D`,
-  `CPUParticles2D`, `Timer`, `AudioStreamPlayer`
+  `RigidBody2D`, `RayCast2D`, `CPUParticles2D`, `Timer`, `AudioStreamPlayer`
 - **Scene files**: the engine's version of Godot's `.tscn` and `PackedScene`. You describe a tree
   in a readable RON file and load it with `tree.load_scene(parent, "level.ron")`. Scenes can be
   instanced inside other scenes, and a live tree can be saved back with `PackedScene::pack`.
@@ -84,6 +84,9 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **Collision layers and masks** for bodies and areas
 - **Area2D** emits `area_entered`, `area_exited`, `body_entered` and `body_exited`. Shapes can be
   circles or rectangles
+- **Ray casts**: a `RayCast2D` node updates every physics frame like Godot's. `intersect_ray`
+  and `intersect_point` query the world directly, with masks, exclusions, areas and
+  `hit_from_inside`
 - **Tweens**: Godot's `Tween` API with `tween_property` (position, rotation, scale, modulate),
   `tween_interval`, `tween_callback`, `parallel`, `chain`, `set_loops`, relative values and
   delays. All 12 transition types and 4 ease types follow Godot's easing equations
@@ -128,7 +131,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 ```bash
 git clone https://github.com/MustafaDundar/rust-game-engine
 cd rust-game-engine
-cargo run --example tilemap          # tile level, auto-tiling, paint with the mouse, hot reload
+cargo run --example tilemap          # tile level, slimes with RayCast2D, paint tiles, hot reload
 cargo run --example scene_file       # level loaded from .ron, particles, save/reload
 cargo run --example platformer       # menu, physics, tweens, moving platform
 cargo run --example stretch          # one 320x180 design in any window size; resize it
@@ -308,6 +311,29 @@ Node::static_body("Ramp", Shape2D::Rect { size: vec2(600.0, 40.0) })
     .with_position(vec2(400.0, 300.0))
     .with_rotation(-25f32.to_radians())
 ```
+
+### Ray casts
+
+A `RayCast2D` casts from its node to `target_position` at the start of every physics frame, so
+`physics_process` reads fresh results. By default it ignores its parent body, hits layer 1 and
+points 50 px down, as in Godot. The slimes in the tilemap example patrol with two of them
+(see `examples/scenes/slime.ron`):
+
+```rust
+// In the scene file: (name: "Ledge", type: "RayCast2D", position: (14, 0), target_position: (0, 24))
+let floor_ahead = ctx.raycast("Ledge").is_some_and(|r| r.is_colliding());
+if !floor_ahead {
+    self.dir = -self.dir; // turn around at the edge
+}
+
+// One-off queries, like PhysicsDirectSpaceState2D.intersect_ray:
+let query = RayQuery::new(from, to).with_mask(1).with_exclude([player]);
+if let Some(hit) = ctx.tree.intersect_ray(&query) {
+    println!("hit {:?} at {} facing {}", hit.collider, hit.position, hit.normal);
+}
+```
+
+Press F4 to see rays: red up to the hit point with a tick along the surface normal.
 
 ### Menus: containers, sliders and focus
 
@@ -502,10 +528,10 @@ handler never runs while another script is mutably borrowed.
 - [x] Gamepad support
 - [x] Debug overlay (stats, collision shapes)
 - [ ] Animated tiles and per-tile custom data
-- [ ] Rotated and polygon collision shapes, `RigidBody2D`
 - [x] UI containers, `HSlider`, keyboard/gamepad focus
 - [x] `RigidBody2D` (boxes and circles)
 - [x] Rotated obstacles and slopes for `CharacterBody2D`
+- [x] `RayCast2D`, `intersect_ray` and `intersect_point`
 - [ ] Polygon collision shapes, joints
 - [ ] More UI widgets (`CheckBox`, `LineEdit`, `ScrollContainer`), themes
 - [ ] Crisp zoomed text (SDF fonts)
@@ -544,6 +570,7 @@ Desteklenenler:
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
+- Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
 - Gerçek fizik (RigidBody2D): kutular ve toplar düşer, üst üste durur, devrilir, yuvarlanır, seker
 - Arayüz: VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), klavye/gamepad ile menüde gezinme
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma

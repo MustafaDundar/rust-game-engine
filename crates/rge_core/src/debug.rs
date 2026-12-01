@@ -64,6 +64,9 @@ fn is_turned(m: &Affine2) -> bool {
 }
 
 const RIGID: Color = Color::rgba(0.75, 0.4, 1.0, 0.45);
+/// Rays: light when clear, red when they hit something.
+const RAY: Color = Color::rgba(0.7, 0.9, 1.0, 0.9);
+const RAY_HIT: Color = Color::rgba(1.0, 0.3, 0.25, 0.95);
 const RIGID_SLEEPING: Color = Color::rgba(0.55, 0.5, 0.65, 0.35);
 
 impl SceneTree {
@@ -175,6 +178,44 @@ impl SceneTree {
                     DrawShape::Rect,
                     false,
                 ));
+            }
+            for id in self.tree_order() {
+                let Some(n) = self.node(id) else { continue };
+                let NodeKind::RayCast2D(r) = &n.kind else {
+                    continue;
+                };
+                if !r.enabled || !self.is_visible_in_tree(id) {
+                    continue;
+                }
+                let from = n.global.translation;
+                let to = n.global.transform_point2(r.target_position);
+                let mut segment = |a: Vec2, b: Vec2, color: Color, thick: f32| {
+                    let e = b - a;
+                    items.push(world(
+                        Affine2::from_scale_angle_translation(
+                            Vec2::new(e.length(), thick),
+                            e.y.atan2(e.x),
+                            a - e.perp().normalize_or_zero() * thick * 0.5,
+                        ),
+                        color,
+                        DrawShape::Rect,
+                        false,
+                    ));
+                };
+                match r.hit() {
+                    Some(hit) => {
+                        segment(from, hit.position, RAY_HIT, px * 2.0);
+                        segment(hit.position, to, RAY.with_alpha(0.35), px);
+                        // A short tick shows the surface normal.
+                        segment(
+                            hit.position,
+                            hit.position + hit.normal * px * 8.0,
+                            RAY_HIT,
+                            px * 2.0,
+                        );
+                    }
+                    None => segment(from, to, RAY, px * 2.0),
+                }
             }
             for (shape, color, one_way) in self.debug_shapes() {
                 match shape {

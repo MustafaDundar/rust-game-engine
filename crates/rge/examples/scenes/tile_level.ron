@@ -111,6 +111,11 @@
         (name: "Gem9", instance: "coin.ron", position: (1104, 240)),
         (name: "Gem10", instance: "coin.ron", position: (1936, 432)),
 
+        // Slimes patrol a floor or platform and turn at walls and ledges (see slime.ron).
+        (name: "Slime1", instance: "slime.ron", position: (900, 470)),
+        (name: "Slime2", instance: "slime.ron", position: (1600, 470)),
+        (name: "Slime3", instance: "slime.ron", position: (1800, 214)),
+
         (name: "Player", type: "CharacterBody2D", script: "Player", position: (150, 440), z_index: 5,
          shape: Rect(size: (24, 26)), groups: ["player"], meta: {"speed": 300.0, "jump": 640.0},
          children: [

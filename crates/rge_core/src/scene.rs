@@ -686,6 +686,8 @@ impl SceneTree {
             self.update_touch_controls();
             self.touch_controls_done = true;
         }
+        // Like Godot, rays update before `physics_process` reads them.
+        self.update_raycasts();
         for id in self.active_nodes() {
             if self.node(id).is_some_and(|n| !n.queued_for_free) {
                 self.call_script(id, |s, ctx| s.physics_process(ctx, delta));

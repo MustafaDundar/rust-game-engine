@@ -22,7 +22,7 @@
 //! Like Godot, paths starting with `user://` point to a writable folder that
 //! belongs to the game: on desktops a folder in the user's data directory, on
 //! Android the app's private storage, in browsers the page's `localStorage`.
-//! [`read`], [`write`], [`remove`] and [`exists`] accept them, and so does every
+//! [`read`], [`write`](fn@write), [`remove`] and [`exists`] accept them, and so does every
 //! loader (`PackedScene::save("user://level.ron")` works too). The app sets the
 //! storage up at startup; headless code (tests, tools) gets an in-memory one.
 //!

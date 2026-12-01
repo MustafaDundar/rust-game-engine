@@ -398,6 +398,20 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_monitor: Option<bool>,
 
+    // RayCast2D
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_position: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude_parent: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hit_from_inside: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collide_with_areas: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collide_with_bodies: Option<bool>,
+
     // UI containers and sliders
     /// Box containers: space between children (default 4).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1060,6 +1074,17 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             b.contact_monitor = d.contact_monitor.unwrap_or(false);
             NodeKind::RigidBody2D(Box::new(b))
         }
+        "RayCast2D" => {
+            let mut r = crate::RayCast::default();
+            r.target_position = d.target_position.map(v2).unwrap_or(r.target_position);
+            r.collision_mask = d.collision_mask.unwrap_or(1);
+            r.enabled = d.enabled.unwrap_or(true);
+            r.exclude_parent = d.exclude_parent.unwrap_or(true);
+            r.hit_from_inside = d.hit_from_inside.unwrap_or(false);
+            r.collide_with_areas = d.collide_with_areas.unwrap_or(false);
+            r.collide_with_bodies = d.collide_with_bodies.unwrap_or(true);
+            NodeKind::RayCast2D(Box::new(r))
+        }
         "Timer" => NodeKind::Timer {
             wait_time: d.wait_time.unwrap_or(1.0),
             one_shot: d.one_shot.unwrap_or(false),
@@ -1536,6 +1561,17 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.freeze = b.freeze.then_some(true);
             d.can_sleep = (!b.can_sleep).then_some(false);
             d.contact_monitor = b.contact_monitor.then_some(true);
+        }
+        NodeKind::RayCast2D(r) => {
+            let def = crate::RayCast::default();
+            d.target_position =
+                (r.target_position != def.target_position).then(|| t2(r.target_position));
+            d.collision_mask = (r.collision_mask != 1).then_some(r.collision_mask);
+            d.enabled = (!r.enabled).then_some(false);
+            d.exclude_parent = (!r.exclude_parent).then_some(false);
+            d.hit_from_inside = r.hit_from_inside.then_some(true);
+            d.collide_with_areas = r.collide_with_areas.then_some(true);
+            d.collide_with_bodies = (!r.collide_with_bodies).then_some(false);
         }
         NodeKind::Timer {
             wait_time,

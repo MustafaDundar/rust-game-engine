@@ -184,6 +184,9 @@ pub enum NodeKind {
     /// A body moved by the physics simulation: it falls, tumbles, bounces and
     /// is pushed by others (see [`crate::RigidBody`]).
     RigidBody2D(Box<crate::RigidBody>),
+    /// Casts a ray from the node to `target_position` every physics frame and
+    /// reports the first body it hits (see [`crate::RayCast`]).
+    RayCast2D(Box<crate::RayCast>),
     /// Emits `timeout` every `wait_time` seconds (once if `one_shot`).
     Timer {
         wait_time: f32,
@@ -259,6 +262,7 @@ impl NodeKind {
             NodeKind::StaticBody2D { .. } => "StaticBody2D",
             NodeKind::CharacterBody2D(_) => "CharacterBody2D",
             NodeKind::RigidBody2D(_) => "RigidBody2D",
+            NodeKind::RayCast2D(_) => "RayCast2D",
             NodeKind::Timer { .. } => "Timer",
             NodeKind::Label { .. } => "Label",
             NodeKind::CanvasLayer { .. } => "CanvasLayer",
@@ -650,6 +654,23 @@ impl Node {
         )
     }
 
+    /// A ray from the node's origin to `target_position` (Godot's `RayCast2D`).
+    /// Read it with `SceneTree::raycast`.
+    pub fn raycast(name: impl Into<String>, target_position: Vec2) -> Self {
+        Self::new(
+            name,
+            NodeKind::RayCast2D(Box::new(crate::RayCast::new(target_position))),
+        )
+    }
+
+    /// Runs `f` on the `RayCast` of a ray cast node (mask, exceptions…).
+    pub fn with_raycast(mut self, f: impl FnOnce(&mut crate::RayCast)) -> Self {
+        if let NodeKind::RayCast2D(r) = &mut self.kind {
+            f(r);
+        }
+        self
+    }
+
     /// Runs `f` on the `RigidBody` of a rigid body node (mass, bounce, velocity…).
     pub fn with_rigid(mut self, f: impl FnOnce(&mut crate::RigidBody)) -> Self {
         if let NodeKind::RigidBody2D(b) = &mut self.kind {
@@ -802,6 +823,7 @@ impl Node {
             NodeKind::Area2D { collision_mask, .. } => *collision_mask = mask,
             NodeKind::RigidBody2D(b) => b.collision_mask = mask,
             NodeKind::CharacterBody2D(b) => b.collision_mask = mask,
+            NodeKind::RayCast2D(r) => r.collision_mask = mask,
             _ => {}
         }
         self

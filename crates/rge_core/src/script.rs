@@ -104,6 +104,12 @@ impl<'a> Ctx<'a> {
         self.tree.script_mut::<T>(id)
     }
 
+    /// The `RayCast2D` at `path` (relative to this node), like Godot's
+    /// `$Wall.is_colliding()`: `ctx.raycast("Wall").is_some_and(|r| r.is_colliding())`.
+    pub fn raycast(&self, path: &str) -> Option<&crate::RayCast> {
+        self.tree.raycast(self.get_node(path)?)
+    }
+
     /// This node's `CharacterBody2D` state (velocity, `is_on_floor`, ...).
     ///
     /// # Panics

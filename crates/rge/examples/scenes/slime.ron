@@ -1,0 +1,21 @@
+// A patrolling slime. Two RayCast2D nodes steer it, as in Godot's platformer tutorials:
+// "Wall" looks ahead for walls and "Ledge" looks down in front of it for floor.
+// Jump on it to squash it; touching it from the side sends you back to the start.
+(
+    name: "Slime",
+    type: "CharacterBody2D",
+    script: "Slime",
+    shape: Rect(size: (28, 20)),
+    // Layer 3 (value 4): the player's mask (1) ignores slimes, so they never block it.
+    collision_layer: 4,
+    groups: ["enemies"],
+    meta: {"speed": 70.0},
+    children: [
+        (name: "Wall", type: "RayCast2D", target_position: (22, 0)),
+        (name: "Ledge", type: "RayCast2D", position: (14, 0), target_position: (0, 24)),
+        (name: "Hitbox", type: "Area2D", shape: Rect(size: (30, 22))),
+        (name: "Body", type: "Circle2D", radius: 15, color: "#57cc99", scale: (1.0, 0.72)),
+        (name: "Shine", type: "Circle2D", radius: 3, color: "#c7f9cc", position: (-5, -5)),
+        (name: "Eye", type: "Circle2D", radius: 3, color: "#1d3557", position: (6, -2)),
+    ],
+)
