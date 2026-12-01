@@ -12,7 +12,9 @@
         // Background decoration.
         (name: "Moon", type: "Circle2D", radius: 50, color: "#f1faee", position: (850, 110), z_index: -20,
          children: [(name: "Moonlight", type: "PointLight2D", radius: 420, color: "#9fb4ff", energy: 0.9,
-                     groups: ["lighting"])]),
+                     shadow_enabled: true, groups: ["lighting"])]),
+        // A castle wall behind the level: shadows fall on it.
+        (name: "Wall", type: "ColorRect", position: (170, 290), size: (690, 270), color: "#6d6875", z_index: -12),
         (name: "Hill", type: "Circle2D", radius: 380, color: "#1d3557", position: (250, 900), z_index: -15),
 
         // Solid ground: the StaticBody2D holds the collision shape, the ColorRect child draws it.
@@ -22,13 +24,30 @@
         // Jump-through platforms on collision layer 2 (hold Down and press Jump to drop).
         (name: "Ledge1", type: "StaticBody2D", one_way: true, collision_layer: 2, position: (300, 460),
          shape: Rect(size: (200, 12)),
-         children: [(name: "Fill", type: "ColorRect", size: (200, 12), position: (-100, -6), color: "#e9c46a")]),
+         children: [(name: "Fill", type: "ColorRect", size: (200, 12), position: (-100, -6), color: "#e9c46a"),
+                    (name: "Shadow", type: "LightOccluder2D", points: [(-100, -6), (100, -6), (100, 6), (-100, 6)],
+                     cull_mode: CounterClockwise)]),
         (name: "Ledge2", type: "StaticBody2D", one_way: true, collision_layer: 2, position: (560, 360),
          shape: Rect(size: (200, 12)),
-         children: [(name: "Fill", type: "ColorRect", size: (200, 12), position: (-100, -6), color: "#e9c46a")]),
+         children: [(name: "Fill", type: "ColorRect", size: (200, 12), position: (-100, -6), color: "#e9c46a"),
+                    (name: "Shadow", type: "LightOccluder2D", points: [(-100, -6), (100, -6), (100, 6), (-100, 6)],
+                     cull_mode: CounterClockwise)]),
         (name: "Ledge3", type: "StaticBody2D", one_way: true, collision_layer: 2, position: (820, 260),
          shape: Rect(size: (200, 12)),
-         children: [(name: "Fill", type: "ColorRect", size: (200, 12), position: (-100, -6), color: "#e9c46a")]),
+         children: [(name: "Fill", type: "ColorRect", size: (200, 12), position: (-100, -6), color: "#e9c46a"),
+                    (name: "Shadow", type: "LightOccluder2D", points: [(-100, -6), (100, -6), (100, 6), (-100, 6)],
+                     cull_mode: CounterClockwise)]),
+
+        // Crates cast shadows on the wall. CounterClockwise culling (the outline runs
+        // clockwise) keeps the crate itself lit: its shadow starts behind it.
+        (name: "Crate1", type: "StaticBody2D", position: (270, 540), shape: Rect(size: (40, 40)),
+         children: [(name: "Fill", type: "ColorRect", size: (40, 40), position: (-20, -20), color: "#a0522d"),
+                    (name: "Shadow", type: "LightOccluder2D", points: [(-20, -20), (20, -20), (20, 20), (-20, 20)],
+                     cull_mode: CounterClockwise)]),
+        (name: "Crate2", type: "StaticBody2D", position: (830, 540), shape: Rect(size: (40, 40)),
+         children: [(name: "Fill", type: "ColorRect", size: (40, 40), position: (-20, -20), color: "#a0522d"),
+                    (name: "Shadow", type: "LightOccluder2D", points: [(-20, -20), (20, -20), (20, 20), (-20, 20)],
+                     cull_mode: CounterClockwise)]),
 
         // Torches are their own scene, instanced twice.
         (name: "TorchLeft", instance: "torch.ron", position: (120, 520)),

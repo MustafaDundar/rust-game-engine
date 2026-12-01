@@ -1,5 +1,6 @@
 // Instanced 2D quads: solid rectangles, textured sprites, anti-aliased circles,
-// and triangles (polygons and lines are built from them).
+// triangles (polygons and lines are built from them), soft lights, and
+// shadowed lights being added to the light map.
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -51,7 +52,8 @@ fn vs_main(
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Sample and take derivatives in uniform control flow, before branching.
-    var color = textureSample(tex, samp, in.uv) * in.color;
+    let texel = textureSample(tex, samp, in.uv);
+    var color = texel * in.color;
     let dist = length(in.local);
     let aa = max(fwidth(dist), 1e-4);
 
@@ -62,6 +64,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // A soft light: full in the middle, smoothly down to 0 at the edge.
         let f = clamp(1.0 - dist, 0.0, 1.0);
         color.a *= f * f * (3.0 - 2.0 * f);
+    }
+    if in.shape == 4u {
+        // A shadowed light (color) with its shadows in alpha: shadowed
+        // parts keep the fraction of the light given by the instance color.
+        color = vec4(texel.rgb * mix(vec3(1.0), in.color.rgb, texel.a), 1.0);
     }
     if color.a <= 0.0 {
         discard;

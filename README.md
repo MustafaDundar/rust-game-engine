@@ -507,7 +507,22 @@ world by it. Lights are soft circles of `radius`, or a `texture` scaled by `text
 Only the world is lit: `CanvasLayer` content (the HUD) is untouched, and a scene with no
 lighting nodes renders exactly as before. The `scene_file` example is now a night scene with
 flickering torches, moonlight and a lantern on the player; press L to switch the lighting off.
-Shadows (`LightOccluder2D`) and normal maps are not supported yet.
+
+Shadows work as in Godot: give a light `shadow_enabled` and put `LightOccluder2D` outlines on
+things that should block it.
+
+```rust
+Node::point_light("Torch", 230.0, Color::hex(0xffad5c)).with_light(|l| l.shadow_enabled = true),
+Node::light_occluder("Shadow", [vec2(-20.0, -20.0), vec2(20.0, -20.0), vec2(20.0, 20.0), vec2(-20.0, 20.0)])
+    .with_occluder(|o| o.cull_mode = CullMode::CounterClockwise),   // the crate itself stays lit
+```
+
+Each edge facing a light throws a shadow wedge away from it; the renderer draws the light on
+its own, marks the wedges, and adds the rest to the light map, so shadows are pixel-sharp at any
+distance. `shadow_color` (transparent by default) sets what shadowed areas get instead,
+`shadow_item_cull_mask` / `occluder_light_mask` pick which lights an occluder blocks, `closed: false`
+makes an open line, and `cull_mode` decides whether the occluder's own area is shaded. Soft
+shadow filters (PCF) and normal maps are not supported yet.
 
 ### Check boxes, text fields and progress bars
 
@@ -715,8 +730,8 @@ handler never runs while another script is mutably borrowed.
 - [x] `PinJoint2D` (limits, motor), `DampedSpringJoint2D`, `GrooveJoint2D`
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
 - [x] `AnimationPlayer` with value and method tracks
-- [x] 2D lighting: `CanvasModulate` and `PointLight2D` (no shadows yet)
-- [ ] `LightOccluder2D` shadows and normal maps
+- [x] 2D lighting: `CanvasModulate`, `PointLight2D` and `LightOccluder2D` shadows
+- [ ] Soft shadows (PCF), normal maps, `DirectionalLight2D`, tile occlusion
 - [ ] More UI widgets (`TabContainer`, `ItemList`, text selection), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
@@ -761,7 +776,7 @@ Desteklenenler:
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
 - Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
-- 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir (gölgeler henüz yok)
+- 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile keskin gölgeler (kasalar, platformlar duvara gölge düşürür)
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır
 - Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)

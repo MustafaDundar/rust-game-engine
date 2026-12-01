@@ -72,7 +72,7 @@ pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
 };
 pub use joints::{Joint, JointKind};
-pub use lights::PointLight;
+pub use lights::{CullMode, LightOccluder, PointLight};
 pub use math::{Color, Transform2D};
 pub use node::{
     AnimatedSprite, Button, ButtonStyle, Node, NodeData, NodeKind, Shape2D, SpriteAnimation,
@@ -80,7 +80,7 @@ pub use node::{
 pub use particles::{EmissionShape, Particles};
 pub use physics::CollisionPolygon;
 pub use raycast::{RayCast, RayHit, RayQuery};
-pub use render_list::{DrawItem, DrawList, DrawShape, Lighting};
+pub use render_list::{DrawItem, DrawList, DrawShape, LightShadow, Lighting};
 pub use rigid::{PhysicsSettings, RigidBody};
 pub use scene::{NodeId, SceneTree};
 #[cfg(feature = "scene")]
@@ -104,10 +104,10 @@ pub use watch::FileWatcher;
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Animation, AnimationPlayer, Camera, Color, ConfigFile, ContentScale, Ctx, Curve2D, Ease,
-        FontId, GamepadAxis, GamepadButton, HAlign, Input, Key, LineCap, LineJoint, LoopMode,
-        MouseButton, Node, NodeId, NodeKind, RayHit, RayQuery, ScaleMode, SceneTree, Script,
-        Shape2D, SoundId, StretchAspect, StretchMode, TextureId, TouchPhase, TouchVisibility,
-        Trans, Transform2D, Variant, Vec2, synth, vec2,
+        Animation, AnimationPlayer, Camera, Color, ConfigFile, ContentScale, Ctx, CullMode,
+        Curve2D, Ease, FontId, GamepadAxis, GamepadButton, HAlign, Input, Key, LineCap, LineJoint,
+        LoopMode, MouseButton, Node, NodeId, NodeKind, RayHit, RayQuery, ScaleMode, SceneTree,
+        Script, Shape2D, SoundId, StretchAspect, StretchMode, TextureId, TouchPhase,
+        TouchVisibility, Trans, Transform2D, Variant, Vec2, synth, vec2,
     };
 }

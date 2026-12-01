@@ -336,6 +336,9 @@ pub enum NodeKind {
     CanvasModulate { color: Color },
     /// A light that brightens the world around it (see [`crate::PointLight`]).
     PointLight2D(Box<crate::PointLight>),
+    /// An outline that casts shadows from lights with `shadow_enabled`
+    /// (see [`crate::LightOccluder`]).
+    LightOccluder2D(Box<crate::LightOccluder>),
     /// Connects two bodies (see [`crate::Joint`]): Godot's `PinJoint2D`,
     /// `DampedSpringJoint2D` or `GrooveJoint2D`.
     Joint2D(Box<crate::Joint>),
@@ -415,6 +418,7 @@ impl NodeKind {
             NodeKind::Polygon2D(_) => "Polygon2D",
             NodeKind::CanvasModulate { .. } => "CanvasModulate",
             NodeKind::PointLight2D(_) => "PointLight2D",
+            NodeKind::LightOccluder2D(_) => "LightOccluder2D",
             NodeKind::Joint2D(j) => j.kind.class_name(),
             NodeKind::Path2D(_) => "Path2D",
             NodeKind::PathFollow2D(_) => "PathFollow2D",
@@ -1134,6 +1138,24 @@ impl Node {
     pub fn with_light(mut self, f: impl FnOnce(&mut crate::PointLight)) -> Self {
         if let NodeKind::PointLight2D(l) = &mut self.kind {
             f(l);
+        }
+        self
+    }
+
+    /// Casts shadows from lights with `shadow_enabled` (Godot's
+    /// `LightOccluder2D` with an `OccluderPolygon2D`); `polygon` is a closed
+    /// outline in local space.
+    pub fn light_occluder(name: impl Into<String>, polygon: impl Into<Vec<Vec2>>) -> Self {
+        Self::new(
+            name,
+            NodeKind::LightOccluder2D(Box::new(crate::LightOccluder::new(polygon))),
+        )
+    }
+
+    /// Runs `f` on a `LightOccluder2D`.
+    pub fn with_occluder(mut self, f: impl FnOnce(&mut crate::LightOccluder)) -> Self {
+        if let NodeKind::LightOccluder2D(o) = &mut self.kind {
+            f(o);
         }
         self
     }

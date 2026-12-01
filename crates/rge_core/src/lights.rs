@@ -1,10 +1,75 @@
 //! 2D lighting nodes: Godot's `CanvasModulate` (the color everything in the
-//! world is tinted by) and `PointLight2D` (light added on top of that).
+//! world is tinted by), `PointLight2D` (light added on top of that) and
+//! `LightOccluder2D` (an outline that casts shadows from lights).
 
 use glam::{Affine2, Vec2};
 
-use crate::render_list::{DrawItem, DrawShape, Lighting};
+use crate::render_list::{DrawItem, DrawShape, LightShadow, Lighting};
 use crate::{Color, NodeKind, SceneTree, TextureId};
+
+/// Which edges of an occluder cast shadows, by their winding as seen from
+/// the light (Godot's `OccluderPolygon2D.CullMode`).
+///
+/// For an outline listed clockwise on screen (y down), `Clockwise` keeps the
+/// edges facing the light, so the occluder's own area is in shadow, and
+/// `CounterClockwise` keeps the far edges: the occluder stays lit and its
+/// shadow starts behind it. Listed the other way round, the two swap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "scene", derive(serde::Serialize, serde::Deserialize))]
+pub enum CullMode {
+    /// Every edge casts a shadow (the occluder's own area is shaded too).
+    #[default]
+    Disabled,
+    /// Edges that run clockwise around the light don't cast.
+    Clockwise,
+    /// Edges that run counter-clockwise around the light don't cast.
+    CounterClockwise,
+}
+
+/// State of a `LightOccluder2D` (with its `OccluderPolygon2D` folded in).
+/// Lights with `shadow_enabled` don't shine past its outline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightOccluder {
+    /// Outline in the node's local space.
+    pub polygon: Vec<Vec2>,
+    /// A loop (the last point joins the first) or an open line.
+    pub closed: bool,
+    pub cull_mode: CullMode,
+    /// Lights whose `shadow_item_cull_mask` shares a bit with this cast shadows from it.
+    pub occluder_light_mask: u32,
+}
+
+impl Default for LightOccluder {
+    fn default() -> Self {
+        Self {
+            polygon: Vec::new(),
+            closed: true,
+            cull_mode: CullMode::Disabled,
+            occluder_light_mask: 1,
+        }
+    }
+}
+
+impl LightOccluder {
+    pub fn new(polygon: impl Into<Vec<Vec2>>) -> Self {
+        Self {
+            polygon: polygon.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The edges of the outline, as point index pairs.
+    fn edges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let n = self.polygon.len();
+        let count = match n {
+            0 | 1 => 0,
+            2 => 1,
+            _ if self.closed => n,
+            _ => n - 1,
+        };
+        (0..count).map(move |i| (i, (i + 1) % n))
+    }
+}
 
 /// State of a `PointLight2D`. Defaults follow Godot's (white, energy 1).
 /// Without a texture it is a soft round light of `radius` pixels; with one,
@@ -22,6 +87,13 @@ pub struct PointLight {
     pub radius: f32,
     /// Moves the light from the node's position.
     pub offset: Vec2,
+    /// Cast shadows from `LightOccluder2D`s (off by default, as in Godot).
+    pub shadow_enabled: bool,
+    /// What shadowed areas get instead of the light: transparent black
+    /// (Godot's default) means none of it; its alpha is the strength.
+    pub shadow_color: Color,
+    /// Occluders whose `occluder_light_mask` shares a bit with this cast shadows.
+    pub shadow_item_cull_mask: u32,
 }
 
 impl Default for PointLight {
@@ -34,6 +106,9 @@ impl Default for PointLight {
             texture_scale: 1.0,
             radius: 128.0,
             offset: Vec2::ZERO,
+            shadow_enabled: false,
+            shadow_color: Color::TRANSPARENT,
+            shadow_item_cull_mask: 1,
         }
     }
 }
@@ -45,7 +120,10 @@ impl SceneTree {
     pub(crate) fn lighting(&self) -> Option<Lighting> {
         let mut ambient = None;
         let mut lights = Vec::new();
-        for id in self.tree_order() {
+        let mut shadows = Vec::new();
+        let mut shadow_casters = Vec::new();
+        let order = self.tree_order();
+        for &id in &order {
             let Some(n) = self.node(id) else { continue };
             match &n.kind {
                 NodeKind::CanvasModulate { color } => {
@@ -78,13 +156,25 @@ impl SceneTree {
                     // Energy rides in alpha, halved: the light map is stored at half strength.
                     let mut color = l.color;
                     color.a = (l.energy * 0.5).clamp(0.0, 1.0);
+                    let transform = n.global
+                        * Affine2::from_scale_angle_translation(size, 0.0, l.offset - size * 0.5);
+                    if l.shadow_enabled {
+                        // Shadows reach as far as the light's farthest corner.
+                        let at = n.global.translation;
+                        let reach = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE]
+                            .map(|c| transform.transform_point2(c).distance(at))
+                            .into_iter()
+                            .fold(0.0, f32::max);
+                        shadow_casters.push((
+                            lights.len(),
+                            at,
+                            reach,
+                            l.shadow_item_cull_mask,
+                            l.shadow_color,
+                        ));
+                    }
                     lights.push(DrawItem {
-                        transform: n.global
-                            * Affine2::from_scale_angle_translation(
-                                size,
-                                0.0,
-                                l.offset - size * 0.5,
-                            ),
+                        transform,
                         color,
                         texture,
                         shape,
@@ -101,10 +191,63 @@ impl SceneTree {
         if ambient.is_none() && lights.is_empty() {
             return None;
         }
+        if !shadow_casters.is_empty() {
+            let occluders: Vec<(Vec<Vec2>, &LightOccluder)> = order
+                .iter()
+                .filter_map(|&id| match &self.node(id)?.kind {
+                    NodeKind::LightOccluder2D(o)
+                        if self.is_visible_in_tree(id) && !self.is_in_canvas_layer(id) =>
+                    {
+                        let g = self.node(id)?.global;
+                        let points = o.polygon.iter().map(|&p| g.transform_point2(p)).collect();
+                        Some((points, &**o))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for (light, at, reach, mask, color) in shadow_casters {
+                let mut triangles = Vec::new();
+                for (points, o) in &occluders {
+                    if o.occluder_light_mask & mask == 0 {
+                        continue;
+                    }
+                    for (i, j) in o.edges() {
+                        shadow_triangles(
+                            at,
+                            reach,
+                            points[i],
+                            points[j],
+                            o.cull_mode,
+                            &mut triangles,
+                        );
+                    }
+                }
+                shadows.push(LightShadow {
+                    light,
+                    color,
+                    triangles,
+                });
+            }
+        }
         Some(Lighting {
             ambient: ambient.unwrap_or(Color::WHITE),
             lights,
+            shadows,
         })
+    }
+
+    pub fn light_occluder(&self, id: crate::NodeId) -> Option<&LightOccluder> {
+        match &self.node(id)?.kind {
+            NodeKind::LightOccluder2D(o) => Some(o),
+            _ => None,
+        }
+    }
+
+    pub fn light_occluder_mut(&mut self, id: crate::NodeId) -> Option<&mut LightOccluder> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::LightOccluder2D(o) => Some(o),
+            _ => None,
+        }
     }
 
     pub fn point_light(&self, id: crate::NodeId) -> Option<&PointLight> {
@@ -119,5 +262,53 @@ impl SceneTree {
             NodeKind::PointLight2D(l) => Some(l),
             _ => None,
         }
+    }
+}
+
+/// The shadow of edge `a`-`b` for a light at `at` reaching `reach` pixels: the
+/// region behind the edge, as triangles. It is closed off well beyond the
+/// light's reach, with a middle point so wide edges stay covered too.
+fn shadow_triangles(
+    at: Vec2,
+    reach: f32,
+    a: Vec2,
+    b: Vec2,
+    cull: CullMode,
+    out: &mut Vec<DrawItem>,
+) {
+    let (da, db) = (a - at, b - at);
+    let cross = da.perp_dot(db);
+    // The light is on the edge's line: no area to shade.
+    if cross.abs() <= 1e-4 * da.length() * db.length() {
+        return;
+    }
+    match cull {
+        CullMode::Clockwise if cross > 0.0 => return,
+        CullMode::CounterClockwise if cross < 0.0 => return,
+        _ => {}
+    }
+    // Skip edges beyond the light's reach.
+    let ab = b - a;
+    let t = ((at - a).dot(ab) / ab.length_squared().max(f32::EPSILON)).clamp(0.0, 1.0);
+    if (a + ab * t).distance(at) > reach {
+        return;
+    }
+    let (ua, ub) = (da.normalize(), db.normalize());
+    let far = reach * 3.0 + 1.0;
+    let a2 = a + ua * far;
+    let b2 = b + ub * far;
+    let m2 = at + (ua + ub).normalize() * (da.length().max(db.length()) + far);
+    for (p, q, r) in [(a, b, b2), (a, b2, m2), (a, m2, a2)] {
+        out.push(DrawItem {
+            transform: DrawItem::triangle_transform(p, q, r),
+            color: Color::WHITE,
+            texture: TextureId::WHITE,
+            shape: DrawShape::Triangle,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            z: 0,
+            layer: 0,
+            screen_space: false,
+            clip: None,
+        });
     }
 }

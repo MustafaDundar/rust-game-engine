@@ -65,8 +65,20 @@ pub struct DrawList {
 pub struct Lighting {
     /// The `CanvasModulate` color (white without one).
     pub ambient: Color,
-    /// Lights as world-space items, colors already multiplied by energy.
+    /// Lights as world-space items; alpha holds half the energy.
     pub lights: Vec<DrawItem>,
+    /// Shadows of the lights that cast them.
+    pub shadows: Vec<LightShadow>,
+}
+
+/// Where a shadow-casting light (`lights[light]`) doesn't reach: the
+/// triangles behind every `LightOccluder2D` edge facing it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightShadow {
+    pub light: usize,
+    /// The light's `shadow_color`: what shadowed areas get instead.
+    pub color: Color,
+    pub triangles: Vec<DrawItem>,
 }
 
 impl DrawList {

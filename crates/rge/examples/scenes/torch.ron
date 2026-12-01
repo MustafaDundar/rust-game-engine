@@ -1,4 +1,5 @@
-// A burning torch: a pole, fire particles rising up and a flickering light.
+// A burning torch: a pole, fire particles rising up and a flickering light
+// that casts shadows.
 (
     name: "Torch",
     children: [
@@ -9,7 +10,7 @@
          color: "#ffd166", color_end: "#e6394600"),
         // Warm light over the flame; the AnimationPlayer makes it flicker.
         (name: "Light", type: "PointLight2D", position: (0, -10), radius: 230, color: "#ffad5c",
-         energy: 1.6, groups: ["lighting"]),
+         energy: 1.6, shadow_enabled: true, groups: ["lighting"]),
         (name: "Flicker", type: "AnimationPlayer", autoplay: "flicker", library: {
             "flicker": (length: 0.9, loop_mode: Linear, tracks: [
                 (path: "Light:energy", keys: [(0, 1.6), (0.15, 1.3), (0.3, 1.75), (0.5, 1.4),

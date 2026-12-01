@@ -99,6 +99,11 @@ struct Globals {
 }
 
 /// An offscreen image to render into and then draw.
+/// Shader shape (beyond [`rge_core::DrawShape`]) that adds a shadowed light
+/// to the light map: color where alpha is 0, color times the instance color
+/// where alpha is 1 (shadow).
+const SHADOW_COMPOSE: u32 = 4;
+
 struct Target {
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
@@ -111,6 +116,8 @@ struct LightTargets {
     size: (u32, u32),
     world: Target,
     light: Target,
+    /// One shadow-casting light at a time: light in color, shadow in alpha.
+    scratch: Target,
 }
 
 /// Render target for [`rge_core::StretchMode::Viewport`].
@@ -170,6 +177,7 @@ pub struct Renderer {
     multiply_pipeline: wgpu::RenderPipeline,
     /// Draws an image whose colors are already multiplied by alpha.
     premultiplied_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
     /// Lighting targets: the lit world and the light map.
     light_targets: Option<LightTargets>,
     /// Camera projection for world items.
@@ -313,7 +321,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&globals_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let make_pipeline = |label: &str, blend: wgpu::BlendState| {
+        let make_pipeline_masked = |label: &str, blend: wgpu::BlendState, write_mask| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -333,12 +341,15 @@ impl Renderer {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: target_format,
                         blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask,
                     })],
                 }),
                 multiview_mask: None,
                 cache: None,
             })
+        };
+        let make_pipeline = |label: &str, blend: wgpu::BlendState| {
+            make_pipeline_masked(label, blend, wgpu::ColorWrites::ALL)
         };
         use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as Op};
         let keep_alpha = C {
@@ -374,6 +385,12 @@ impl Renderer {
             "rge premultiplied pipeline",
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
         );
+        // Marks shadowed pixels in alpha, leaving the light's color alone.
+        let shadow_pipeline = make_pipeline_masked(
+            "rge shadow mask pipeline",
+            wgpu::BlendState::REPLACE,
+            wgpu::ColorWrites::ALPHA,
+        );
 
         let make_sampler = |filter: wgpu::FilterMode, label: &str| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -403,6 +420,7 @@ impl Renderer {
             add_pipeline,
             multiply_pipeline,
             premultiplied_pipeline,
+            shadow_pipeline,
             light_targets: None,
             world_globals,
             screen_globals,
@@ -431,6 +449,14 @@ impl Renderer {
         view: &'a wgpu::TextureView,
         clear: wgpu::Color,
     ) -> wgpu::RenderPass<'a> {
+        Self::begin_pass_with(encoder, view, wgpu::LoadOp::Clear(clear))
+    }
+
+    fn begin_pass_with<'a>(
+        encoder: &'a mut wgpu::CommandEncoder,
+        view: &'a wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> wgpu::RenderPass<'a> {
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("rge pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -438,7 +464,7 @@ impl Renderer {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
+                    load,
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -564,6 +590,7 @@ impl Renderer {
             size,
             world: self.create_target(size, "rge lit world"),
             light: self.create_target(size, "rge light map"),
+            scratch: self.create_target(size, "rge shadowed light"),
         });
     }
 
@@ -809,11 +836,50 @@ impl Renderer {
         };
         // Lights, and a quad covering the game area (for the light passes).
         let mut light_batches: Vec<Batch> = Vec::new();
+        // Shadow-casting lights: (light texture, light instance, shadow
+        // triangles, the instance that adds the result to the light map).
+        let mut shadowed: Vec<(TextureId, u32, std::ops::Range<u32>, u32)> = Vec::new();
         if let Some(l) = lighting {
-            for item in &l.lights {
+            for (i, item) in l.lights.iter().enumerate() {
+                if l.shadows.iter().any(|s| s.light == i) {
+                    continue;
+                }
                 let texture = push(&mut self.instances, item, &self.textures);
                 let index = (self.instances.len() - 1) as u32;
                 light_batches.push(((texture, false, None), index, index + 1));
+            }
+            for shadow in &l.shadows {
+                let Some(item) = l.lights.get(shadow.light) else {
+                    continue;
+                };
+                let texture = push(&mut self.instances, item, &self.textures);
+                let light = (self.instances.len() - 1) as u32;
+                for t in &shadow.triangles {
+                    push(&mut self.instances, t, &self.textures);
+                }
+                let triangles = light + 1..self.instances.len() as u32;
+                // Shadowed pixels keep this fraction of the light (per channel):
+                // shadow_color (its alpha the strength) over the light's color.
+                let lc = item.color.to_linear();
+                let sc = shadow.color.to_linear();
+                let k = |c: usize| {
+                    let light = lc[c] * lc[3];
+                    if light > 0.0 {
+                        (sc[c] * sc[3] * 0.5 / light).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                };
+                let compose = self.instances.len() as u32;
+                self.instances.push(Instance {
+                    basis: [list.viewport.x, 0.0, 0.0, list.viewport.y],
+                    translation: [0.0, 0.0],
+                    shape: SHADOW_COMPOSE,
+                    _pad: 0,
+                    color: [k(0), k(1), k(2), 1.0],
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                });
+                shadowed.push((texture, light, triangles, compose));
             }
         }
         let cover = self.instances.len() as u32;
@@ -881,6 +947,32 @@ impl Renderer {
                 pass.draw(0..6, start..end);
             }
             drop(pass);
+
+            // Each shadow-casting light: drawn alone, its shadows marked in
+            // alpha, then added to the light map minus the shadowed part.
+            for (texture, light, triangles, compose) in &shadowed {
+                let transparent = wgpu::Color::TRANSPARENT;
+                let mut pass = Self::begin_pass(&mut encoder, &targets.scratch.view, transparent);
+                pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                pass.set_bind_group(0, &self.world_globals.1, &[]);
+                pass.set_pipeline(&self.add_pipeline);
+                pass.set_bind_group(1, &self.textures[texture].bind_group, &[]);
+                pass.draw(0..6, *light..light + 1);
+                if !triangles.is_empty() {
+                    pass.set_pipeline(&self.shadow_pipeline);
+                    pass.set_bind_group(1, &self.textures[&TextureId::WHITE].bind_group, &[]);
+                    pass.draw(0..6, triangles.clone());
+                }
+                drop(pass);
+
+                let mut pass =
+                    Self::begin_pass_with(&mut encoder, &targets.light.view, wgpu::LoadOp::Load);
+                pass.set_pipeline(&self.add_pipeline);
+                pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                pass.set_bind_group(0, &self.screen_globals.1, &[]);
+                pass.set_bind_group(1, &targets.scratch.bind_group, &[]);
+                pass.draw(0..6, *compose..compose + 1);
+            }
 
             let transparent = wgpu::Color::TRANSPARENT;
             let mut pass = Self::begin_pass(&mut encoder, &targets.world.view, transparent);

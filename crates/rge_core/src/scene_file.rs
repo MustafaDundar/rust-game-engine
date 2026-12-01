@@ -616,6 +616,18 @@ pub struct NodeDesc {
     pub energy: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture_scale: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_item_cull_mask: Option<u32>,
+
+    // LightOccluder2D (its polygon is `points`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cull_mode: Option<crate::CullMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occluder_light_mask: Option<u32>,
 
     // OptionButton
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1433,7 +1445,17 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             };
             l.radius = d.radius.unwrap_or(l.radius);
             l.offset = d.offset.map(v2).unwrap_or(Vec2::ZERO);
+            l.shadow_enabled = d.shadow_enabled.unwrap_or(false);
+            l.shadow_color = color(&d.shadow_color, Color::TRANSPARENT)?;
+            l.shadow_item_cull_mask = d.shadow_item_cull_mask.unwrap_or(1);
             NodeKind::PointLight2D(Box::new(l))
+        }
+        "LightOccluder2D" => {
+            let mut o = crate::LightOccluder::new(points());
+            o.closed = d.closed.unwrap_or(true);
+            o.cull_mode = d.cull_mode.unwrap_or_default();
+            o.occluder_light_mask = d.occluder_light_mask.unwrap_or(1);
+            NodeKind::LightOccluder2D(Box::new(o))
         }
         "OptionButton" => {
             let mut o = crate::OptionButton::new(
@@ -2044,6 +2066,17 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.texture_scale = (l.texture_scale != def.texture_scale).then_some(l.texture_scale);
             d.radius = (l.radius != def.radius).then_some(l.radius);
             d.offset = (l.offset != Vec2::ZERO).then(|| t2(l.offset));
+            d.shadow_enabled = l.shadow_enabled.then_some(true);
+            d.shadow_color = (l.shadow_color != def.shadow_color)
+                .then(|| ColorValue::from_color(l.shadow_color));
+            d.shadow_item_cull_mask =
+                (l.shadow_item_cull_mask != 1).then_some(l.shadow_item_cull_mask);
+        }
+        NodeKind::LightOccluder2D(o) => {
+            d.points = o.polygon.iter().map(|q| t2(*q)).collect();
+            d.closed = (!o.closed).then_some(false);
+            d.cull_mode = (o.cull_mode != crate::CullMode::Disabled).then_some(o.cull_mode);
+            d.occluder_light_mask = (o.occluder_light_mask != 1).then_some(o.occluder_light_mask);
         }
         NodeKind::OptionButton(o) => {
             let def = crate::OptionButton::new(o.items.clone(), o.size);
