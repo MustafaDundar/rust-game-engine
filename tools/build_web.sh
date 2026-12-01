@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 
 OUT=${OUT:-dist/web}
 PROFILE=web
-ALL=(platformer physics ui dialogue tilemap scene_file stretch coin_collector showcase)
+ALL=(platformer physics pathfinding ui dialogue tilemap scene_file stretch coin_collector showcase)
 if [ "$#" -gt 0 ]; then EXAMPLES=("$@"); else EXAMPLES=("${ALL[@]}"); fi
 
 title_of() {
@@ -29,6 +29,7 @@ title_of() {
     physics) echo "Physics" ;;
     ui) echo "UI" ;;
     dialogue) echo "Dialogue" ;;
+    pathfinding) echo "Path Finding" ;;
     *) echo "$1" ;;
   esac
 }
@@ -43,6 +44,7 @@ hint_of() {
     physics) echo "click/tap: box · right click: ball · E: rock · Space: blast · R: reset · F4: shapes" ;;
     ui) echo "wheel, drag or arrows to scroll · switch tabs · pick a save slot · Save" ;;
     dialogue) echo "Space or click to go on · click a choice or press 1 / 2" ;;
+    pathfinding) echo "click to walk · right click: wall on/off · D: diagonals · J: jump points" ;;
     *) echo "" ;;
   esac
 }
@@ -57,6 +59,7 @@ blurb_of() {
     physics) echo "RigidBody2D boxes, balls and rocks; polygons, joints, a wrecking ball." ;;
     ui) echo "A settings screen: TabContainer, ItemList, ScrollContainer, LineEdit, OptionButton, sliders." ;;
     dialogue) echo "RichTextLabel: BBCode, wave / shake / rainbow effects, a typewriter, [url] choices." ;;
+    pathfinding) echo "AStarGrid2D over a TileMapLayer maze: slimes chase you; build walls to block them." ;;
     *) echo "" ;;
   esac
 }
@@ -81,7 +84,7 @@ for ex in "${EXAMPLES[@]}"; do
   fi
   # Demos with a stretch mode fill the whole browser window.
   body_class=""
-  case "$ex" in stretch | platformer | physics | ui | dialogue) body_class="fill" ;; esac
+  case "$ex" in stretch | platformer | physics | ui | dialogue | pathfinding) body_class="fill" ;; esac
   sed -e "s|{{TITLE}}|$(title_of "$ex")|g" -e "s|{{HINT}}|$(hint_of "$ex")|g" \
     -e "s|{{BODY_CLASS}}|$body_class|g" \
     web/index.html > "$OUT/$ex/index.html"

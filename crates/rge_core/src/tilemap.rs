@@ -524,6 +524,28 @@ impl TileMapLayer {
         v
     }
 
+    /// A path-finding grid over `region` (`(min, max_exclusive)` cells, or
+    /// the used cells' rectangle): cells holding a solid tile are solid, and
+    /// point positions are cell centers in the layer's local space. Like
+    /// Godot's usual `AStarGrid2D` setup for a `TileMapLayer`.
+    pub fn astar_grid(&self, region: Option<(Cell, Cell)>) -> crate::AStarGrid2D {
+        use glam::IVec2;
+        let mut grid = crate::AStarGrid2D::new();
+        let ((x0, y0), (x1, y1)) = region
+            .or_else(|| self.used_rect())
+            .unwrap_or(((0, 0), (0, 0)));
+        grid.region = (IVec2::new(x0, y0), IVec2::new(x1 - x0, y1 - y0));
+        grid.cell_size = self.tile_size();
+        grid.offset = self.tile_size() * 0.5;
+        grid.update();
+        for (&(x, y), cell) in &self.cells {
+            if self.tile_set.collision_of(cell.atlas) == TileCollision::Solid {
+                grid.set_point_solid(IVec2::new(x, y), true);
+            }
+        }
+        grid
+    }
+
     /// Smallest cell rectangle containing every used cell: `(min, max_exclusive)`.
     pub fn used_rect(&self) -> Option<(Cell, Cell)> {
         let mut it = self.cells.keys();

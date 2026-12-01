@@ -142,6 +142,7 @@ cargo run --example platformer       # menu, physics, tweens, moving platform
 cargo run --example stretch          # one 320x180 design in any window size; resize it
 cargo run --example ui               # settings screen: tabs, scrolling list, save slots, text field, check boxes
 cargo run --example dialogue         # NPC conversation: rich text, effects, typewriter, choices
+cargo run --example pathfinding      # AStarGrid2D maze: click to walk, slimes chase you
 cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -540,6 +541,23 @@ Whole-tile occluders merge: sides shared by two of them are dropped, so a wall o
 one shadow. In the `tilemap` example, N turns on night mode: torches (found through their
 `"light"` custom data) and the player's lantern cast soft shadows from the terrain.
 
+### Path finding
+
+```rust
+let mut grid = tree.tilemap(maze).unwrap().astar_grid(None);   // solid tiles are walls
+grid.diagonal_mode = DiagonalMode::OnlyIfNoObstacles;           // no corner cutting
+let path = grid.get_point_path(from_cell, to_cell, true);       // true: get close if blocked
+grid.set_point_solid(ivec2(5, 3), true);                         // a new wall
+```
+
+`AStarGrid2D` and `AStar2D` follow Godot's: regions, cell sizes, square and isometric cells,
+the four diagonal modes, Euclidean / Manhattan / Octile / Chebyshev heuristics, per-cell weights,
+partial paths to the closest reachable cell, and jump point search (`jumping_enabled`) ported
+from Godot's code. Godot's documented example path comes out the same. `AStar2D` is a graph of
+points you add and connect (one-way or both ways), with weights, disabled points and closest
+point queries. The new `pathfinding` example is a maze where slimes chase you; right-click to
+build walls and watch them find another way.
+
 ### Rich text and dialogue
 
 ```rust
@@ -821,6 +839,7 @@ handler never runs while another script is mutably borrowed.
 - [ ] Normal maps, `DirectionalLight2D`
 - [x] Text selection and the clipboard in `LineEdit`
 - [x] `RichTextLabel` with BBCode, text effects and a typewriter
+- [x] Path finding: `AStarGrid2D` (with jump point search) and `AStar2D`
 - [ ] More UI widgets (`Tree`, `TextEdit`), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
@@ -864,6 +883,7 @@ Desteklenenler:
 - Fizik eklemleri: pim (PinJoint2D, motor ve dönüş sınırı), yay (DampedSpringJoint2D), ray (GrooveJoint2D) — zincirler, sarkaçlar, yıkım topu
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
+- Yol bulma: Godot'daki gibi `AStarGrid2D` (köşegen modları, ağırlıklar, jump point search) ve `AStar2D`; tilemap'ten hazır ızgara (`pathfinding` örneği: labirentte kovalayan slime'lar)
 - Godot'daki gibi `RichTextLabel`: BBCode ile renkli, kalın, eğik, altı çizili yazı; dalga, sallanma, gökkuşağı, nabız, solma efektleri; daktilo gibi harf harf gösterme; tıklanabilir seçenekler (`dialogue` örneği: NPC konuşması)
 - Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi, metin seçme, kopyala/kes/yapıştır), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
 - 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile gölgeler (kasalar, platformlar duvara gölge düşürür), Godot'daki gibi yumuşak gölge kenarları (PCF) ve ışığı engelleyen tile'lar (tilemap örneğinde N ile gece modu)
@@ -882,6 +902,7 @@ cargo run --example platformer
 cargo run --example stretch
 cargo run --example ui
 cargo run --example dialogue
+cargo run --example pathfinding
 cargo run --example coin_collector
 cargo run --example showcase
 ```

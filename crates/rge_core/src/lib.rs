@@ -19,6 +19,7 @@
 //! can be unit-tested headlessly.
 
 mod animation;
+mod astar;
 mod audio;
 mod body;
 mod camera;
@@ -58,6 +59,7 @@ pub use animation::{
     Animation, AnimationPlayer, AnimationProcess, Interpolation, Keyframe, LoopMode, Track,
     TrackKind, UpdateMode,
 };
+pub use astar::{AStar2D, AStarGrid2D, CellShape, DiagonalMode, Heuristic};
 pub use audio::{
     Audio, AudioBus, AudioCommand, MASTER_BUS, SILENT_DB, SoundId, SoundSource, db_to_linear,
     linear_to_db, synth,
@@ -69,7 +71,7 @@ pub use curve::{Curve2D, CurvePoint, PathFollow};
 pub use debug::DebugOverlay;
 pub use draw2d::{Line2D, LineCap, LineJoint, Polygon2D};
 pub use geometry::{area_centroid_inertia, convex_decompose, is_convex, signed_area2, triangulate};
-pub use glam::{Affine2, Vec2, vec2};
+pub use glam::{Affine2, IVec2, Vec2, ivec2, vec2};
 pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
 };
@@ -110,9 +112,9 @@ pub use watch::FileWatcher;
 pub mod prelude {
     pub use crate::{
         Animation, AnimationPlayer, Camera, Color, ConfigFile, ContentScale, Ctx, CullMode,
-        Curve2D, Ease, FontId, GamepadAxis, GamepadButton, HAlign, Input, Key, LineCap, LineJoint,
-        LoopMode, MouseButton, Node, NodeId, NodeKind, RayHit, RayQuery, ScaleMode, SceneTree,
-        Script, Shape2D, SoundId, StretchAspect, StretchMode, TextureId, TouchPhase,
-        TouchVisibility, Trans, Transform2D, Variant, Vec2, synth, vec2,
+        Curve2D, Ease, FontId, GamepadAxis, GamepadButton, HAlign, IVec2, Input, Key, LineCap,
+        LineJoint, LoopMode, MouseButton, Node, NodeId, NodeKind, RayHit, RayQuery, ScaleMode,
+        SceneTree, Script, Shape2D, SoundId, StretchAspect, StretchMode, TextureId, TouchPhase,
+        TouchVisibility, Trans, Transform2D, Variant, Vec2, ivec2, synth, vec2,
     };
 }
