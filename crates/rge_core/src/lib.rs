@@ -19,6 +19,7 @@
 //! can be unit-tested headlessly.
 
 mod audio;
+mod body;
 mod input;
 mod math;
 mod node;
@@ -28,24 +29,28 @@ mod scene;
 mod script;
 mod text;
 mod texture;
+mod tween;
 mod variant;
 
 pub use audio::{Audio, AudioCommand, SoundId, SoundSource, synth};
+pub use body::{CharacterBody, MotionMode, SlideCollision};
 pub use glam::{Affine2, Vec2, vec2};
 pub use input::{Input, InputEvent, Key, MouseButton};
 pub use math::{Color, Transform2D};
-pub use node::{AnimatedSprite, Node, NodeData, NodeKind, Shape2D, SpriteAnimation};
+pub use node::{AnimatedSprite, Button, Node, NodeData, NodeKind, Shape2D, SpriteAnimation};
 pub use render_list::{DrawItem, DrawList, DrawShape};
 pub use scene::{NodeId, SceneTree};
 pub use script::{Ctx, Script};
 pub use text::{FontId, Fonts, HAlign, PlacedGlyph};
 pub use texture::{TextureId, TextureUpload, Textures};
+pub use tween::{Ease, Trans, TweenBuilder, TweenId, TweenProperty, TweenValue, ease};
 pub use variant::Variant;
 
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Color, Ctx, FontId, HAlign, Input, Key, MouseButton, Node, NodeId, NodeKind, SceneTree,
-        Script, Shape2D, SoundId, TextureId, Transform2D, Variant, Vec2, synth, vec2,
+        Color, Ctx, Ease, FontId, HAlign, Input, Key, MouseButton, Node, NodeId, NodeKind,
+        SceneTree, Script, Shape2D, SoundId, TextureId, Trans, Transform2D, Variant, Vec2, synth,
+        vec2,
     };
 }

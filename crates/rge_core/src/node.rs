@@ -1,6 +1,8 @@
 use glam::Vec2;
 
-use crate::{Color, FontId, HAlign, NodeId, Script, SoundId, TextureId, Transform2D};
+use crate::{
+    CharacterBody, Color, FontId, HAlign, NodeId, Script, SoundId, TextureId, Transform2D,
+};
 
 /// Collision shape of an [`NodeKind::Area2D`], centered on the node.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,6 +96,49 @@ impl AnimatedSprite {
     }
 }
 
+/// State of a [`NodeKind::Button`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Button {
+    pub text: String,
+    pub size: Vec2,
+    pub font: FontId,
+    pub font_size: f32,
+    pub text_color: Color,
+    pub color: Color,
+    pub hover_color: Color,
+    pub pressed_color: Color,
+    pub disabled_color: Color,
+    pub disabled: bool,
+    /// Tint applied to the whole button (animated by `"modulate"` tweens).
+    pub modulate: Color,
+    pub(crate) hovered: bool,
+    pub(crate) held: bool,
+}
+
+impl Button {
+    pub fn is_hovered(&self) -> bool {
+        self.hovered
+    }
+
+    /// True while the mouse button is held down on it.
+    pub fn is_pressed(&self) -> bool {
+        self.held
+    }
+
+    pub(crate) fn current_color(&self) -> Color {
+        let base = if self.disabled {
+            self.disabled_color
+        } else if self.held {
+            self.pressed_color
+        } else if self.hovered {
+            self.hover_color
+        } else {
+            self.color
+        };
+        base * self.modulate
+    }
+}
+
 /// The built-in type of a node. Mirrors Godot's core node classes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeKind {
@@ -117,8 +162,21 @@ pub enum NodeKind {
     Circle2D { radius: f32, color: Color },
     /// Makes the view follow this node when `current` is true. `zoom > 1` zooms in.
     Camera2D { zoom: Vec2, current: bool },
-    /// Detects overlaps with other areas and emits `area_entered` / `area_exited`.
-    Area2D { shape: Shape2D, monitoring: bool },
+    /// Detects overlaps. Emits `area_entered` / `area_exited` for other areas and
+    /// `body_entered` / `body_exited` for physics bodies on layers in `collision_mask`.
+    Area2D {
+        shape: Shape2D,
+        monitoring: bool,
+        collision_layer: u32,
+        collision_mask: u32,
+    },
+    /// A solid that never moves by itself (floors, walls, platforms).
+    StaticBody2D {
+        shape: Shape2D,
+        collision_layer: u32,
+    },
+    /// A body moved by script with `move_and_slide`, like a player or enemy.
+    CharacterBody2D(Box<CharacterBody>),
     /// Emits `timeout` every `wait_time` seconds (once if `one_shot`).
     Timer {
         wait_time: f32,
@@ -141,6 +199,9 @@ pub enum NodeKind {
     CanvasLayer { layer: i32 },
     /// Plays frame animations from a sprite sheet. Emits `animation_finished`.
     AnimatedSprite2D(Box<AnimatedSprite>),
+    /// A clickable button with a centered caption, drawn from its origin (top-left).
+    /// Emits `pressed`, `button_down`, `button_up`, `mouse_entered` and `mouse_exited`.
+    Button(Box<Button>),
     /// Plays a sound. Emits `finished` when playback ends.
     AudioStreamPlayer {
         stream: Option<SoundId>,
@@ -171,11 +232,14 @@ impl NodeKind {
             NodeKind::Circle2D { .. } => "Circle2D",
             NodeKind::Camera2D { .. } => "Camera2D",
             NodeKind::Area2D { .. } => "Area2D",
+            NodeKind::StaticBody2D { .. } => "StaticBody2D",
+            NodeKind::CharacterBody2D(_) => "CharacterBody2D",
             NodeKind::Timer { .. } => "Timer",
             NodeKind::Label { .. } => "Label",
             NodeKind::CanvasLayer { .. } => "CanvasLayer",
             NodeKind::AnimatedSprite2D(_) => "AnimatedSprite2D",
             NodeKind::AudioStreamPlayer { .. } => "AudioStreamPlayer",
+            NodeKind::Button(_) => "Button",
         }
     }
 }
@@ -193,6 +257,9 @@ pub struct NodeData {
     pub groups: Vec<String>,
     /// When false, `process`/`physics_process` are not called (Godot's process_mode).
     pub processing: bool,
+    /// Offsets the position by `anchor * window size`, e.g. `(0.5, 1.0)` is the
+    /// bottom-center of the window. Mostly useful inside a `CanvasLayer`.
+    pub anchor: Option<Vec2>,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
     pub(crate) global: glam::Affine2,
@@ -207,6 +274,15 @@ impl NodeData {
 
     pub fn children(&self) -> &[NodeId] {
         &self.children
+    }
+
+    /// Local transform including the anchor offset.
+    pub(crate) fn local_affine(&self, viewport: Vec2) -> glam::Affine2 {
+        let mut t = self.transform;
+        if let Some(anchor) = self.anchor {
+            t.position += anchor * viewport;
+        }
+        t.to_affine()
     }
 
     pub fn is_in_group(&self, group: &str) -> bool {
@@ -228,6 +304,7 @@ impl NodeData {
 ///     .with_child(Node::circle("Body", 16.0, Color::hex(0x4fc3f7)));
 /// ```
 pub struct Node {
+    pub(crate) anchor: Option<Vec2>,
     pub(crate) name: String,
     pub(crate) kind: NodeKind,
     pub(crate) transform: Transform2D,
@@ -242,6 +319,7 @@ pub struct Node {
 impl Node {
     pub fn new(name: impl Into<String>, kind: NodeKind) -> Self {
         Self {
+            anchor: None,
             name: name.into(),
             kind,
             transform: Transform2D::IDENTITY,
@@ -303,7 +381,28 @@ impl Node {
             NodeKind::Area2D {
                 shape,
                 monitoring: true,
+                collision_layer: 1,
+                collision_mask: 1,
             },
+        )
+    }
+
+    /// A solid, immovable body.
+    pub fn static_body(name: impl Into<String>, shape: Shape2D) -> Self {
+        Self::new(
+            name,
+            NodeKind::StaticBody2D {
+                shape,
+                collision_layer: 1,
+            },
+        )
+    }
+
+    /// A body moved by script with `SceneTree::move_and_slide` / `Ctx::move_and_slide`.
+    pub fn character_body(name: impl Into<String>, shape: Shape2D) -> Self {
+        Self::new(
+            name,
+            NodeKind::CharacterBody2D(Box::new(CharacterBody::new(shape))),
         )
     }
 
@@ -388,6 +487,72 @@ impl Node {
     }
 
     // ----- builder methods -----
+
+    /// A button with default dark-theme colors.
+    pub fn button(name: impl Into<String>, text: impl Into<String>, size: Vec2) -> Self {
+        Self::new(
+            name,
+            NodeKind::Button(Box::new(Button {
+                text: text.into(),
+                size,
+                font: FontId::DEFAULT,
+                font_size: (size.y * 0.45).clamp(12.0, 48.0),
+                text_color: Color::WHITE,
+                color: Color::hex(0x3a3f5c),
+                hover_color: Color::hex(0x4b5178),
+                pressed_color: Color::hex(0x2a2e44),
+                disabled_color: Color::hex(0x2b2d38),
+                disabled: false,
+                modulate: Color::WHITE,
+                hovered: false,
+                held: false,
+            })),
+        )
+    }
+
+    /// Positions the node relative to the window: `(0,0)` top-left, `(1,1)` bottom-right.
+    /// The node's position becomes an offset from that point.
+    pub fn with_anchor(mut self, anchor: Vec2) -> Self {
+        self.anchor = Some(anchor);
+        self
+    }
+
+    /// Sets a `Button`'s colors (normal, hover, pressed).
+    pub fn with_button_colors(mut self, normal: Color, hover: Color, pressed: Color) -> Self {
+        if let NodeKind::Button(b) = &mut self.kind {
+            b.color = normal;
+            b.hover_color = hover;
+            b.pressed_color = pressed;
+        }
+        self
+    }
+
+    /// Sets the collision layer bits of a body or area (which layers it is on).
+    pub fn with_collision_layer(mut self, layer: u32) -> Self {
+        match &mut self.kind {
+            NodeKind::Area2D {
+                collision_layer, ..
+            }
+            | NodeKind::StaticBody2D {
+                collision_layer, ..
+            } => {
+                *collision_layer = layer;
+            }
+            NodeKind::CharacterBody2D(b) => b.collision_layer = layer,
+            _ => {}
+        }
+        self
+    }
+
+    /// Sets the collision mask bits of a body or area (which layers it detects).
+    pub fn with_collision_mask(mut self, mask: u32) -> Self {
+        match &mut self.kind {
+            NodeKind::Area2D { collision_mask, .. } => *collision_mask = mask,
+            NodeKind::CharacterBody2D(b) => b.collision_mask = mask,
+            _ => {}
+        }
+        self
+    }
 
     /// Sets a `Label`'s horizontal alignment.
     pub fn with_align(mut self, align: HAlign) -> Self {

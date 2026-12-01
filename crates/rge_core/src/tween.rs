@@ -1,0 +1,772 @@
+//! Property animation via script, modelled on Godot 4's `Tween`.
+//!
+//! ```
+//! use rge_core::prelude::*;
+//! # let mut tree = SceneTree::new();
+//! # let coin = tree.add_child(tree.root(), Node::circle("Coin", 8.0, Color::YELLOW));
+//! tree.create_tween(coin)
+//!     .tween_property(coin, "scale", Vec2::splat(1.5), 0.2)
+//!     .with_trans(Trans::Back)
+//!     .with_ease(Ease::Out)
+//!     .parallel()
+//!     .tween_property(coin, "modulate:a", 0.0, 0.2)
+//!     .tween_callback(coin, "on_collected");
+//! ```
+
+use glam::Vec2;
+
+use crate::{Color, NodeData, NodeId, NodeKind, SceneTree, Variant};
+
+/// Transition curve shape (Godot's `TransitionType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Trans {
+    #[default]
+    Linear,
+    Sine,
+    Quint,
+    Quart,
+    Quad,
+    Expo,
+    Elastic,
+    Cubic,
+    Circ,
+    Bounce,
+    Back,
+    Spring,
+}
+
+/// Which end of the curve the transition applies to (Godot's `EaseType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Ease {
+    In,
+    Out,
+    #[default]
+    InOut,
+    OutIn,
+}
+
+// Easing curves: Robert Penner's equations, normalized to t, b = 0, c = 1, d = 1,
+// following Godot's `scene/animation/easing_equations.h` (MIT).
+fn ease_in(trans: Trans, t: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    match trans {
+        Trans::Linear => t,
+        Trans::Sine => 1.0 - (t * PI / 2.0).cos(),
+        Trans::Quint => t.powi(5),
+        Trans::Quart => t.powi(4),
+        Trans::Quad => t * t,
+        Trans::Expo => {
+            if t == 0.0 {
+                0.0
+            } else {
+                2f32.powf(10.0 * (t - 1.0)) - 0.001
+            }
+        }
+        Trans::Elastic => {
+            if t == 0.0 || t == 1.0 {
+                return t;
+            }
+            let t = t - 1.0;
+            let p = 0.3;
+            let s = p / 4.0;
+            -(2f32.powf(10.0 * t) * ((t - s) * TAU / p).sin())
+        }
+        Trans::Cubic => t * t * t,
+        Trans::Circ => -((1.0 - t * t).max(0.0).sqrt() - 1.0),
+        Trans::Bounce => 1.0 - ease_out(Trans::Bounce, 1.0 - t),
+        Trans::Back => {
+            let s = 1.70158;
+            t * t * ((s + 1.0) * t - s)
+        }
+        Trans::Spring => 1.0 - ease_out(Trans::Spring, 1.0 - t),
+    }
+}
+
+fn ease_out(trans: Trans, t: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    match trans {
+        Trans::Linear => t,
+        Trans::Sine => (t * PI / 2.0).sin(),
+        Trans::Quint => (t - 1.0).powi(5) + 1.0,
+        Trans::Quart => 1.0 - (t - 1.0).powi(4),
+        Trans::Quad => -t * (t - 2.0),
+        Trans::Expo => {
+            if t == 1.0 {
+                1.0
+            } else {
+                1.001 * (1.0 - 2f32.powf(-10.0 * t))
+            }
+        }
+        Trans::Elastic => {
+            if t == 0.0 || t == 1.0 {
+                return t;
+            }
+            let p = 0.3;
+            let s = p / 4.0;
+            2f32.powf(-10.0 * t) * ((t - s) * TAU / p).sin() + 1.0
+        }
+        Trans::Cubic => (t - 1.0).powi(3) + 1.0,
+        Trans::Circ => (1.0 - (t - 1.0) * (t - 1.0)).max(0.0).sqrt(),
+        Trans::Bounce => {
+            if t < 1.0 / 2.75 {
+                7.5625 * t * t
+            } else if t < 2.0 / 2.75 {
+                let t = t - 1.5 / 2.75;
+                7.5625 * t * t + 0.75
+            } else if t < 2.5 / 2.75 {
+                let t = t - 2.25 / 2.75;
+                7.5625 * t * t + 0.9375
+            } else {
+                let t = t - 2.625 / 2.75;
+                7.5625 * t * t + 0.984375
+            }
+        }
+        Trans::Back => {
+            let s = 1.70158;
+            let t = t - 1.0;
+            t * t * ((s + 1.0) * t + s) + 1.0
+        }
+        Trans::Spring => {
+            let s = 1.0 - t;
+            ((t * PI * (0.2 + 2.5 * t * t * t)).sin() * s.powf(2.2) + t) * (1.0 + 1.2 * s)
+        }
+    }
+}
+
+/// Maps linear progress `t` in `0..=1` through a Godot-compatible easing curve.
+pub fn ease(trans: Trans, ease: Ease, t: f32) -> f32 {
+    use std::f32::consts::TAU;
+    let t = t.clamp(0.0, 1.0);
+    match ease {
+        Ease::In => ease_in(trans, t),
+        Ease::Out => ease_out(trans, t),
+        Ease::InOut => match trans {
+            // Back and Elastic use their own in-out constants in Godot.
+            Trans::Back => {
+                let s = 1.70158 * 1.525;
+                let t = t * 2.0;
+                if t < 1.0 {
+                    0.5 * (t * t * ((s + 1.0) * t - s))
+                } else {
+                    let t = t - 2.0;
+                    0.5 * (t * t * ((s + 1.0) * t + s) + 2.0)
+                }
+            }
+            Trans::Elastic => {
+                if t == 0.0 || t == 1.0 {
+                    return t;
+                }
+                let t = t * 2.0;
+                let p = 0.3 * 1.5;
+                let s = p / 4.0;
+                if t < 1.0 {
+                    let t = t - 1.0;
+                    -0.5 * (2f32.powf(10.0 * t) * ((t - s) * TAU / p).sin())
+                } else {
+                    let t = t - 1.0;
+                    2f32.powf(-10.0 * t) * ((t - s) * TAU / p).sin() * 0.5 + 1.0
+                }
+            }
+            _ if t < 0.5 => ease_in(trans, t * 2.0) * 0.5,
+            _ => 0.5 + ease_out(trans, t * 2.0 - 1.0) * 0.5,
+        },
+        Ease::OutIn => {
+            if t < 0.5 {
+                ease_out(trans, t * 2.0) * 0.5
+            } else {
+                0.5 + ease_in(trans, t * 2.0 - 1.0) * 0.5
+            }
+        }
+    }
+}
+
+/// A value a tween can animate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TweenValue {
+    Float(f32),
+    Vec2(Vec2),
+    Color(Color),
+}
+
+impl From<f32> for TweenValue {
+    fn from(v: f32) -> Self {
+        TweenValue::Float(v)
+    }
+}
+
+impl From<Vec2> for TweenValue {
+    fn from(v: Vec2) -> Self {
+        TweenValue::Vec2(v)
+    }
+}
+
+impl From<Color> for TweenValue {
+    fn from(v: Color) -> Self {
+        TweenValue::Color(v)
+    }
+}
+
+impl TweenValue {
+    fn lerp(self, to: TweenValue, w: f32) -> TweenValue {
+        match (self, to) {
+            (TweenValue::Float(a), TweenValue::Float(b)) => TweenValue::Float(a + (b - a) * w),
+            (TweenValue::Vec2(a), TweenValue::Vec2(b)) => TweenValue::Vec2(a + (b - a) * w),
+            (TweenValue::Color(a), TweenValue::Color(b)) => TweenValue::Color(Color::rgba(
+                a.r + (b.r - a.r) * w,
+                a.g + (b.g - a.g) * w,
+                a.b + (b.b - a.b) * w,
+                a.a + (b.a - a.a) * w,
+            )),
+            _ => to,
+        }
+    }
+
+    fn add(self, other: TweenValue) -> TweenValue {
+        match (self, other) {
+            (TweenValue::Float(a), TweenValue::Float(b)) => TweenValue::Float(a + b),
+            (TweenValue::Vec2(a), TweenValue::Vec2(b)) => TweenValue::Vec2(a + b),
+            (TweenValue::Color(a), TweenValue::Color(b)) => {
+                TweenValue::Color(Color::rgba(a.r + b.r, a.g + b.g, a.b + b.b, a.a + b.a))
+            }
+            _ => other,
+        }
+    }
+}
+
+/// Animatable node properties, named like Godot's property paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TweenProperty {
+    /// `"position"` (Vec2)
+    Position,
+    /// `"position:x"` (float)
+    PositionX,
+    /// `"position:y"` (float)
+    PositionY,
+    /// `"rotation"` (float, radians)
+    Rotation,
+    /// `"scale"` (Vec2)
+    Scale,
+    /// `"modulate"` (Color): the color of sprites, rects, circles, labels and buttons
+    Modulate,
+    /// `"modulate:a"` (float): opacity only
+    ModulateAlpha,
+}
+
+impl TweenProperty {
+    pub fn parse(path: &str) -> Option<Self> {
+        Some(match path {
+            "position" => Self::Position,
+            "position:x" => Self::PositionX,
+            "position:y" => Self::PositionY,
+            "rotation" => Self::Rotation,
+            "scale" => Self::Scale,
+            "modulate" | "color" => Self::Modulate,
+            "modulate:a" | "color:a" => Self::ModulateAlpha,
+            _ => return None,
+        })
+    }
+
+    fn color_mut(node: &mut NodeData) -> Option<&mut Color> {
+        match &mut node.kind {
+            NodeKind::Sprite2D { modulate, .. } => Some(modulate),
+            NodeKind::AnimatedSprite2D(s) => Some(&mut s.modulate),
+            NodeKind::ColorRect { color, .. }
+            | NodeKind::Circle2D { color, .. }
+            | NodeKind::Label { color, .. } => Some(color),
+            NodeKind::Button(b) => Some(&mut b.modulate),
+            _ => None,
+        }
+    }
+
+    fn get(self, node: &mut NodeData) -> Option<TweenValue> {
+        let t = &node.transform;
+        Some(match self {
+            Self::Position => t.position.into(),
+            Self::PositionX => t.position.x.into(),
+            Self::PositionY => t.position.y.into(),
+            Self::Rotation => t.rotation.into(),
+            Self::Scale => t.scale.into(),
+            Self::Modulate => (*Self::color_mut(node)?).into(),
+            Self::ModulateAlpha => Self::color_mut(node)?.a.into(),
+        })
+    }
+
+    fn set(self, node: &mut NodeData, value: TweenValue) {
+        let t = &mut node.transform;
+        match (self, value) {
+            (Self::Position, TweenValue::Vec2(v)) => t.position = v,
+            (Self::PositionX, TweenValue::Float(v)) => t.position.x = v,
+            (Self::PositionY, TweenValue::Float(v)) => t.position.y = v,
+            (Self::Rotation, TweenValue::Float(v)) => t.rotation = v,
+            (Self::Scale, TweenValue::Vec2(v)) => t.scale = v,
+            (Self::Modulate, TweenValue::Color(c)) => {
+                if let Some(color) = Self::color_mut(node) {
+                    *color = c;
+                }
+            }
+            (Self::ModulateAlpha, TweenValue::Float(a)) => {
+                if let Some(color) = Self::color_mut(node) {
+                    color.a = a;
+                }
+            }
+            (prop, value) => log::warn!("tween: {value:?} does not fit property {prop:?}"),
+        }
+    }
+}
+
+/// Handle to a running tween.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TweenId(u64);
+
+#[derive(Clone, Debug)]
+enum Action {
+    Property {
+        node: NodeId,
+        property: TweenProperty,
+        to: TweenValue,
+        from: Option<TweenValue>,
+        relative: bool,
+        start: Option<TweenValue>,
+    },
+    Interval,
+    Callback {
+        node: NodeId,
+        method: String,
+        args: Vec<Variant>,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct Tweener {
+    action: Action,
+    duration: f32,
+    delay: f32,
+    trans: Trans,
+    ease: Ease,
+    elapsed: f32,
+    started: bool,
+}
+
+impl Tweener {
+    fn end(&self) -> f32 {
+        self.delay + self.duration
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Tween {
+    id: TweenId,
+    bound: NodeId,
+    /// Each step is a group of tweeners running in parallel.
+    steps: Vec<Vec<Tweener>>,
+    step: usize,
+    /// Total runs; 0 = forever.
+    loops: u32,
+    loops_done: u32,
+    default_trans: Trans,
+    default_ease: Ease,
+    parallel_default: bool,
+    next_parallel: bool,
+    speed_scale: f32,
+    on_finished: Vec<(NodeId, String)>,
+}
+
+impl Tween {
+    fn push(&mut self, tweener: Tweener) {
+        let parallel = (self.next_parallel || self.parallel_default) && !self.steps.is_empty();
+        self.next_parallel = false;
+        if parallel {
+            self.steps.last_mut().expect("checked").push(tweener);
+        } else {
+            self.steps.push(vec![tweener]);
+        }
+    }
+
+    fn last(&mut self) -> Option<&mut Tweener> {
+        self.steps.last_mut().and_then(|s| s.last_mut())
+    }
+}
+
+/// Chainable builder returned by [`SceneTree::create_tween`] and [`SceneTree::tween`].
+///
+/// `set_*` methods change the tween (like Godot's `Tween.set_trans`), `with_*`
+/// methods change the tweener added last (like `PropertyTweener.set_trans`).
+pub struct TweenBuilder<'a> {
+    tree: &'a mut SceneTree,
+    id: TweenId,
+}
+
+impl TweenBuilder<'_> {
+    fn tween(&mut self) -> &mut Tween {
+        self.tree
+            .tweens
+            .iter_mut()
+            .find(|t| t.id == self.id)
+            .expect("builder always refers to a live tween")
+    }
+
+    fn add(mut self, action: Action, duration: f32) -> Self {
+        let tween = self.tween();
+        let (trans, ease) = (tween.default_trans, tween.default_ease);
+        tween.push(Tweener {
+            action,
+            duration: duration.max(0.0),
+            delay: 0.0,
+            trans,
+            ease,
+            elapsed: 0.0,
+            started: false,
+        });
+        self
+    }
+
+    pub fn id(&self) -> TweenId {
+        self.id
+    }
+
+    /// Animates `property` (`"position"`, `"position:x"`, `"rotation"`, `"scale"`,
+    /// `"modulate"`, `"modulate:a"`) of `node` to `to` over `duration` seconds.
+    pub fn tween_property(
+        self,
+        node: NodeId,
+        property: &str,
+        to: impl Into<TweenValue>,
+        duration: f32,
+    ) -> Self {
+        let Some(property) = TweenProperty::parse(property) else {
+            log::warn!("tween_property: unknown property '{property}'");
+            return self;
+        };
+        self.add(
+            Action::Property {
+                node,
+                property,
+                to: to.into(),
+                from: None,
+                relative: false,
+                start: None,
+            },
+            duration,
+        )
+    }
+
+    /// Waits `seconds` before the next step.
+    pub fn tween_interval(self, seconds: f32) -> Self {
+        self.add(Action::Interval, seconds)
+    }
+
+    /// Calls `method` on `node`'s script (via `on_signal`) when this step is reached.
+    pub fn tween_callback(self, node: NodeId, method: &str) -> Self {
+        self.tween_callback_with(node, method, Vec::new())
+    }
+
+    pub fn tween_callback_with(self, node: NodeId, method: &str, args: Vec<Variant>) -> Self {
+        self.add(
+            Action::Callback {
+                node,
+                method: method.to_owned(),
+                args,
+            },
+            0.0,
+        )
+    }
+
+    /// The next tweener runs together with the previous one.
+    pub fn parallel(mut self) -> Self {
+        self.tween().next_parallel = true;
+        self
+    }
+
+    /// Makes every following tweener run in parallel (until `chain`).
+    pub fn set_parallel(mut self, parallel: bool) -> Self {
+        self.tween().parallel_default = parallel;
+        self
+    }
+
+    /// After `set_parallel(true)`, starts a new sequential step.
+    pub fn chain(mut self) -> Self {
+        let tween = self.tween();
+        tween.next_parallel = false;
+        // An empty group forces the next tweener into a new step.
+        if tween.parallel_default {
+            tween.steps.push(Vec::new());
+        }
+        self
+    }
+
+    /// Runs the whole sequence `loops` times; 0 repeats forever.
+    pub fn set_loops(mut self, loops: u32) -> Self {
+        self.tween().loops = loops;
+        self
+    }
+
+    /// Default transition for tweeners added after this call.
+    pub fn set_trans(mut self, trans: Trans) -> Self {
+        self.tween().default_trans = trans;
+        self
+    }
+
+    /// Default ease for tweeners added after this call.
+    pub fn set_ease(mut self, ease: Ease) -> Self {
+        self.tween().default_ease = ease;
+        self
+    }
+
+    pub fn set_speed_scale(mut self, speed: f32) -> Self {
+        self.tween().speed_scale = speed;
+        self
+    }
+
+    /// Transition of the last added tweener.
+    pub fn with_trans(mut self, trans: Trans) -> Self {
+        if let Some(t) = self.tween().last() {
+            t.trans = trans;
+        }
+        self
+    }
+
+    /// Ease of the last added tweener.
+    pub fn with_ease(mut self, ease: Ease) -> Self {
+        if let Some(t) = self.tween().last() {
+            t.ease = ease;
+        }
+        self
+    }
+
+    /// Delay before the last added tweener starts.
+    pub fn with_delay(mut self, seconds: f32) -> Self {
+        if let Some(t) = self.tween().last() {
+            t.delay = seconds.max(0.0);
+        }
+        self
+    }
+
+    /// Start value of the last property tweener (default: the value when it starts).
+    pub fn from(mut self, value: impl Into<TweenValue>) -> Self {
+        let value = value.into();
+        if let Some(Tweener {
+            action: Action::Property { from, .. },
+            ..
+        }) = self.tween().last()
+        {
+            *from = Some(value);
+        }
+        self
+    }
+
+    /// Treats the last property tweener's target as an offset from its start value.
+    pub fn as_relative(mut self) -> Self {
+        if let Some(Tweener {
+            action: Action::Property { relative, .. },
+            ..
+        }) = self.tween().last()
+        {
+            *relative = true;
+        }
+        self
+    }
+
+    /// Calls `method` on `node`'s script when the tween finishes (not for infinite loops).
+    pub fn on_finished(mut self, node: NodeId, method: &str) -> Self {
+        self.tween().on_finished.push((node, method.to_owned()));
+        self
+    }
+}
+
+impl SceneTree {
+    /// Creates a tween bound to `node`: it stops when that node is freed.
+    pub fn create_tween(&mut self, node: NodeId) -> TweenBuilder<'_> {
+        self.next_tween_id += 1;
+        let id = TweenId(self.next_tween_id);
+        self.tweens.push(Tween {
+            id,
+            bound: node,
+            steps: Vec::new(),
+            step: 0,
+            loops: 1,
+            loops_done: 0,
+            default_trans: Trans::default(),
+            default_ease: Ease::default(),
+            parallel_default: false,
+            next_parallel: false,
+            speed_scale: 1.0,
+            on_finished: Vec::new(),
+        });
+        TweenBuilder { tree: self, id }
+    }
+
+    /// Continues configuring an existing tween.
+    pub fn tween(&mut self, id: TweenId) -> Option<TweenBuilder<'_>> {
+        self.tweens
+            .iter()
+            .any(|t| t.id == id)
+            .then_some(TweenBuilder { tree: self, id })
+    }
+
+    pub fn is_tween_running(&self, id: TweenId) -> bool {
+        self.tweens.iter().any(|t| t.id == id)
+    }
+
+    /// Stops a tween immediately, leaving properties where they are.
+    pub fn kill_tween(&mut self, id: TweenId) {
+        self.tweens.retain(|t| t.id != id);
+    }
+
+    /// Stops every tween bound to `node`.
+    pub fn kill_tweens_of(&mut self, node: NodeId) {
+        self.tweens.retain(|t| t.bound != node);
+    }
+
+    pub(crate) fn update_tweens(&mut self, delta: f32) {
+        let mut tweens = std::mem::take(&mut self.tweens);
+        tweens.retain_mut(|tween| {
+            if !self.is_alive(tween.bound) {
+                return false;
+            }
+            !self.advance_tween(tween, delta * tween.speed_scale)
+        });
+        // Keep tweens created by callbacks during this update.
+        tweens.append(&mut self.tweens);
+        self.tweens = tweens;
+    }
+
+    /// Returns true when the tween has finished.
+    fn advance_tween(&mut self, tween: &mut Tween, delta: f32) -> bool {
+        let mut remaining = delta;
+        // Guards against infinite loops made only of zero-length steps.
+        for _ in 0..10_000 {
+            if tween.step >= tween.steps.len() {
+                tween.loops_done += 1;
+                let has_time = tween.steps.iter().flatten().any(|t| t.end() > 0.0);
+                if (tween.loops == 0 && has_time) || tween.loops_done < tween.loops {
+                    tween.step = 0;
+                    for t in tween.steps.iter_mut().flatten() {
+                        t.elapsed = 0.0;
+                        t.started = false;
+                    }
+                    if tween.loops == 0 && remaining <= 0.0 {
+                        return false;
+                    }
+                    continue;
+                }
+                for (node, method) in &tween.on_finished {
+                    self.queue_call(*node, method, Vec::new());
+                }
+                return true;
+            }
+
+            let mut step_done = true;
+            let mut leftover = f32::INFINITY;
+            let step = tween.step;
+            for tweener in &mut tween.steps[step] {
+                tweener.elapsed += remaining;
+                let local = tweener.elapsed - tweener.delay;
+                if local < 0.0 {
+                    step_done = false;
+                    continue;
+                }
+                self.apply_tweener(tweener, local);
+                if local < tweener.duration {
+                    step_done = false;
+                } else {
+                    leftover = leftover.min(local - tweener.duration);
+                }
+            }
+            if !step_done {
+                return false;
+            }
+            remaining = if leftover.is_finite() { leftover } else { 0.0 };
+            tween.step += 1;
+        }
+        false
+    }
+
+    fn apply_tweener(&mut self, tweener: &mut Tweener, local: f32) {
+        let first = !tweener.started;
+        tweener.started = true;
+        match &mut tweener.action {
+            Action::Interval => {}
+            Action::Callback { node, method, args } => {
+                if first {
+                    let (node, method, args) = (*node, method.clone(), args.clone());
+                    self.queue_call(node, &method, args);
+                }
+            }
+            Action::Property {
+                node,
+                property,
+                to,
+                from,
+                relative,
+                start,
+            } => {
+                let Some(data) = self.node_mut(*node) else {
+                    return;
+                };
+                if first {
+                    *start = from.or_else(|| property.get(data));
+                }
+                let Some(begin) = *start else { return };
+                let target = if *relative { begin.add(*to) } else { *to };
+                let w = if tweener.duration > 0.0 {
+                    ease(tweener.trans, tweener.ease, local / tweener.duration)
+                } else {
+                    1.0
+                };
+                let value = if local >= tweener.duration {
+                    target
+                } else {
+                    begin.lerp(target, w)
+                };
+                property.set(data, value);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_TRANS: [Trans; 12] = [
+        Trans::Linear,
+        Trans::Sine,
+        Trans::Quint,
+        Trans::Quart,
+        Trans::Quad,
+        Trans::Expo,
+        Trans::Elastic,
+        Trans::Cubic,
+        Trans::Circ,
+        Trans::Bounce,
+        Trans::Back,
+        Trans::Spring,
+    ];
+
+    #[test]
+    fn every_curve_starts_at_0_and_ends_at_1() {
+        for trans in ALL_TRANS {
+            for e in [Ease::In, Ease::Out, Ease::InOut, Ease::OutIn] {
+                let (a, b) = (ease(trans, e, 0.0), ease(trans, e, 1.0));
+                assert!(a.abs() < 2e-3, "{trans:?}/{e:?} starts at {a}");
+                assert!((b - 1.0).abs() < 2e-3, "{trans:?}/{e:?} ends at {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn known_values() {
+        assert_eq!(ease(Trans::Quad, Ease::In, 0.5), 0.25);
+        assert_eq!(ease(Trans::Quad, Ease::Out, 0.5), 0.75);
+        assert!((ease(Trans::Sine, Ease::InOut, 0.5) - 0.5).abs() < 1e-6);
+        // Back overshoots past 1 when easing out.
+        assert!(
+            (0..100)
+                .map(|i| ease(Trans::Back, Ease::Out, i as f32 / 100.0))
+                .any(|v| v > 1.05)
+        );
+        // Bounce out touches 1 at the end of its first fall (t = 1/2.75), then bounces.
+        assert!((ease(Trans::Bounce, Ease::Out, 1.0 / 2.75) - 1.0).abs() < 1e-4);
+        assert!(ease(Trans::Bounce, Ease::Out, 1.5 / 2.75) < 0.8);
+    }
+}

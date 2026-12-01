@@ -216,9 +216,12 @@ fn main() {
                     Node::node2d("Balls"),
                     // Screen-space HUD.
                     Node::canvas_layer("Hud", 1).with_children([
-                        Node::rect("Bar", vec2(1024.0, 36.0), Color::rgba(0.0, 0.0, 0.0, 0.5))
-                            .with_position(vec2(0.0, 604.0)),
-                        Node::label("Mouse", "", 18.0, white).with_position(vec2(12.0, 610.0)),
+                        Node::rect("Bar", vec2(4000.0, 36.0), Color::rgba(0.0, 0.0, 0.0, 0.5))
+                            .with_anchor(vec2(0.0, 1.0))
+                            .with_position(vec2(0.0, -36.0)),
+                        Node::label("Mouse", "", 18.0, white)
+                            .with_anchor(vec2(0.0, 1.0))
+                            .with_position(vec2(12.0, -30.0)),
                         Node::label(
                             "Help",
                             "A/D walk · Space jump · click: ball · Q/E zoom · Esc quit",
@@ -226,7 +229,8 @@ fn main() {
                             dim,
                         )
                         .with_align(HAlign::Right)
-                        .with_position(vec2(1012.0, 610.0)),
+                        .with_anchor(vec2(1.0, 1.0))
+                        .with_position(vec2(-12.0, -30.0)),
                     ]),
                 ]),
         );

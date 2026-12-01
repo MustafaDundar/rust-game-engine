@@ -364,7 +364,8 @@ fn main() {
                             .with_position(vec2(24.0, 48.0)),
                         Node::label("Message", "", 30.0, Color::WHITE)
                             .with_align(HAlign::Center)
-                            .with_position(vec2(512.0, 560.0)),
+                            .with_anchor(vec2(0.5, 1.0))
+                            .with_position(vec2(0.0, -80.0)),
                     ]),
                 ]),
         );

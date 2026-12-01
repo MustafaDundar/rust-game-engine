@@ -52,6 +52,15 @@ impl Color {
     }
 }
 
+impl std::ops::Mul for Color {
+    type Output = Color;
+
+    /// Component-wise multiply, used for tinting (`modulate`).
+    fn mul(self, o: Color) -> Color {
+        Color::rgba(self.r * o.r, self.g * o.g, self.b * o.b, self.a * o.a)
+    }
+}
+
 impl Default for Color {
     fn default() -> Self {
         Color::WHITE

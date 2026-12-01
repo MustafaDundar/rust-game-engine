@@ -2,7 +2,7 @@ use std::any::Any;
 
 use glam::Vec2;
 
-use crate::{Input, Node, NodeData, NodeId, NodeKind, SceneTree, SoundId, Variant};
+use crate::{CharacterBody, Input, Node, NodeData, NodeId, NodeKind, SceneTree, SoundId, Variant};
 
 /// Game logic attached to a node, like a GDScript.
 ///
@@ -102,6 +102,26 @@ impl<'a> Ctx<'a> {
     /// Borrows another node's script as its concrete type.
     pub fn script_of<T: Script>(&mut self, id: NodeId) -> Option<&mut T> {
         self.tree.script_mut::<T>(id)
+    }
+
+    /// This node's `CharacterBody2D` state (velocity, `is_on_floor`, ...).
+    ///
+    /// # Panics
+    /// Panics if this node is not a `CharacterBody2D`.
+    pub fn body(&mut self) -> &mut CharacterBody {
+        self.tree
+            .body_mut(self.id)
+            .expect("Ctx::body() called on a node that is not a CharacterBody2D")
+    }
+
+    /// Moves this `CharacterBody2D` with its velocity, sliding along collisions.
+    pub fn move_and_slide(&mut self, delta: f32) -> bool {
+        self.tree.move_and_slide(self.id, delta)
+    }
+
+    /// Creates a tween bound to this node (it stops if this node is freed).
+    pub fn create_tween(&mut self) -> crate::TweenBuilder<'_> {
+        self.tree.create_tween(self.id)
     }
 
     /// Plays a one-shot sound effect.

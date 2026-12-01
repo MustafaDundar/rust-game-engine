@@ -1,0 +1,301 @@
+//! Kinematic character movement, modelled on Godot's `CharacterBody2D`.
+
+use glam::{Affine2, Vec2};
+
+use crate::physics::{WorldShape, penetration, sweep};
+use crate::{NodeId, NodeKind, SceneTree, Shape2D};
+
+/// How `move_and_slide` interprets collisions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MotionMode {
+    /// Side-scroller style: surfaces are floors, walls or ceilings relative to `up_direction`.
+    #[default]
+    Grounded,
+    /// Top-down style: every surface is a wall.
+    Floating,
+}
+
+/// One collision from the last `move_and_slide` call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlideCollision {
+    pub collider: NodeId,
+    /// Surface normal, pointing away from the collider.
+    pub normal: Vec2,
+}
+
+/// State of a [`NodeKind::CharacterBody2D`]. Defaults match Godot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CharacterBody {
+    pub shape: Shape2D,
+    /// Pixels per second. Read and modified by `move_and_slide`.
+    pub velocity: Vec2,
+    pub up_direction: Vec2,
+    pub motion_mode: MotionMode,
+    /// Steepest slope (radians) still counted as floor. Default 45°.
+    pub floor_max_angle: f32,
+    /// Keeps the body glued to the floor when walking down steps or slopes.
+    pub floor_snap_length: f32,
+    /// If false, hitting a ceiling stops upward motion instead of sliding along it.
+    pub slide_on_ceiling: bool,
+    pub max_slides: u32,
+    /// Gap kept between the body and what it touches.
+    pub safe_margin: f32,
+    /// Layers this body is on (bit mask).
+    pub collision_layer: u32,
+    /// Layers this body collides with (bit mask).
+    pub collision_mask: u32,
+    pub(crate) on_floor: bool,
+    pub(crate) on_wall: bool,
+    pub(crate) on_ceiling: bool,
+    pub(crate) floor_normal: Vec2,
+    pub(crate) wall_normal: Vec2,
+    pub(crate) real_velocity: Vec2,
+    pub(crate) collisions: Vec<SlideCollision>,
+}
+
+impl CharacterBody {
+    pub fn new(shape: Shape2D) -> Self {
+        Self {
+            shape,
+            velocity: Vec2::ZERO,
+            up_direction: Vec2::NEG_Y,
+            motion_mode: MotionMode::Grounded,
+            floor_max_angle: std::f32::consts::FRAC_PI_4,
+            floor_snap_length: 1.0,
+            slide_on_ceiling: true,
+            max_slides: 4,
+            safe_margin: 0.08,
+            collision_layer: 1,
+            collision_mask: 1,
+            on_floor: false,
+            on_wall: false,
+            on_ceiling: false,
+            floor_normal: Vec2::ZERO,
+            wall_normal: Vec2::ZERO,
+            real_velocity: Vec2::ZERO,
+            collisions: Vec::new(),
+        }
+    }
+
+    /// Touched a floor during the last `move_and_slide`.
+    pub fn is_on_floor(&self) -> bool {
+        self.on_floor
+    }
+
+    pub fn is_on_wall(&self) -> bool {
+        self.on_wall
+    }
+
+    pub fn is_on_ceiling(&self) -> bool {
+        self.on_ceiling
+    }
+
+    /// Normal of the floor touched last (zero when not on the floor).
+    pub fn floor_normal(&self) -> Vec2 {
+        self.floor_normal
+    }
+
+    pub fn wall_normal(&self) -> Vec2 {
+        self.wall_normal
+    }
+
+    /// The velocity the body actually moved with, after collisions.
+    pub fn real_velocity(&self) -> Vec2 {
+        self.real_velocity
+    }
+
+    pub fn slide_collisions(&self) -> &[SlideCollision] {
+        &self.collisions
+    }
+
+    fn up(&self) -> Vec2 {
+        self.up_direction.try_normalize().unwrap_or(Vec2::NEG_Y)
+    }
+
+    fn classify(&self, normal: Vec2) -> Surface {
+        if self.motion_mode == MotionMode::Floating {
+            return Surface::Wall;
+        }
+        let angle = normal.dot(self.up()).clamp(-1.0, 1.0).acos();
+        if angle <= self.floor_max_angle + 0.01 {
+            Surface::Floor
+        } else if angle >= std::f32::consts::PI - self.floor_max_angle - 0.01 {
+            Surface::Ceiling
+        } else {
+            Surface::Wall
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Floor,
+    Wall,
+    Ceiling,
+}
+
+impl SceneTree {
+    /// Solid shapes a body with `mask` can hit, excluding `except`.
+    fn solids(&self, mask: u32, except: NodeId) -> Vec<(NodeId, WorldShape)> {
+        self.tree_order()
+            .into_iter()
+            .filter(|&id| id != except)
+            .filter_map(|id| {
+                let n = self.node(id)?;
+                if !n.is_ready || n.queued_for_free {
+                    return None;
+                }
+                let (shape, layer) = match &n.kind {
+                    NodeKind::StaticBody2D {
+                        shape,
+                        collision_layer,
+                    } => (*shape, *collision_layer),
+                    NodeKind::CharacterBody2D(b) => (b.shape, b.collision_layer),
+                    _ => return None,
+                };
+                (layer & mask != 0)
+                    .then(|| (id, WorldShape::new(shape, &self.global_transform(id))))
+            })
+            .collect()
+    }
+
+    /// Moves a `CharacterBody2D` by its `velocity * delta`, sliding along what it
+    /// hits, like Godot's `move_and_slide`. Call it from `physics_process`.
+    /// Returns true if the body collided.
+    pub fn move_and_slide(&mut self, id: NodeId, delta: f32) -> bool {
+        let Some(NodeKind::CharacterBody2D(body)) = self.node(id).map(|n| &n.kind) else {
+            log::warn!("move_and_slide called on a node that is not a CharacterBody2D");
+            return false;
+        };
+        let mut body = (**body).clone();
+        let global = self.global_transform(id);
+        let solids = self.solids(body.collision_mask, id);
+        let shape = body.shape;
+        let shape_at = |pos: Vec2| {
+            WorldShape::new(
+                shape,
+                &Affine2 {
+                    matrix2: global.matrix2,
+                    translation: pos,
+                },
+            )
+        };
+
+        let up = body.up();
+        let was_on_floor = body.on_floor;
+        body.on_floor = false;
+        body.on_wall = false;
+        body.on_ceiling = false;
+        body.floor_normal = Vec2::ZERO;
+        body.wall_normal = Vec2::ZERO;
+        body.collisions.clear();
+
+        let start = global.translation;
+        let mut pos = start;
+
+        // 1. Get out of anything we already overlap (e.g. a platform moved into us).
+        for _ in 0..4 {
+            let mut pushed = false;
+            for (_, solid) in &solids {
+                if let Some((n, depth)) = penetration(&shape_at(pos), solid) {
+                    pos += n * (depth + 0.001);
+                    pushed = true;
+                }
+            }
+            if !pushed {
+                break;
+            }
+        }
+
+        // 2. Move, sliding along each surface we hit.
+        let mut motion = body.velocity * delta;
+        for _ in 0..body.max_slides.max(1) {
+            if motion.length_squared() < 1e-10 {
+                break;
+            }
+            let me = shape_at(pos);
+            let first = solids
+                .iter()
+                .filter_map(|(sid, solid)| sweep(&me, motion, solid).map(|h| (*sid, h)))
+                .min_by(|a, b| a.1.toi.total_cmp(&b.1.toi));
+            let Some((collider, hit)) = first else {
+                pos += motion;
+                break;
+            };
+            // Stop at the contact point, keeping `safe_margin` of clearance.
+            pos += motion * hit.toi + hit.normal * body.safe_margin;
+            let n = hit.normal;
+            match body.classify(n) {
+                Surface::Floor => {
+                    body.on_floor = true;
+                    body.floor_normal = n;
+                }
+                Surface::Wall => {
+                    body.on_wall = true;
+                    body.wall_normal = n;
+                }
+                Surface::Ceiling => body.on_ceiling = true,
+            }
+            body.collisions.push(SlideCollision {
+                collider,
+                normal: n,
+            });
+
+            let mut remaining = motion * (1.0 - hit.toi);
+            if body.classify(n) == Surface::Ceiling && !body.slide_on_ceiling {
+                // Bonk: drop all motion along `up`, keep falling straight.
+                remaining -= up * remaining.dot(up).max(0.0);
+                body.velocity -= up * body.velocity.dot(up).max(0.0);
+            }
+            // Remove the part of the motion and velocity that pushes into the surface.
+            remaining -= n * remaining.dot(n).min(0.0);
+            body.velocity -= n * body.velocity.dot(n).min(0.0);
+            motion = remaining;
+        }
+
+        // 3. Floor snap: stay on the ground when walking off a small step or down a slope.
+        if body.motion_mode == MotionMode::Grounded
+            && was_on_floor
+            && !body.on_floor
+            && body.velocity.dot(up) <= 0.0
+            && body.floor_snap_length > 0.0
+        {
+            let snap = -up * (body.floor_snap_length + body.safe_margin);
+            let me = shape_at(pos);
+            let first = solids
+                .iter()
+                .filter_map(|(sid, solid)| sweep(&me, snap, solid).map(|h| (*sid, h)))
+                .min_by(|a, b| a.1.toi.total_cmp(&b.1.toi));
+            if let Some((_, hit)) = first
+                && body.classify(hit.normal) == Surface::Floor
+            {
+                pos += snap * hit.toi + hit.normal * body.safe_margin;
+                body.on_floor = true;
+                body.floor_normal = hit.normal;
+            }
+        }
+
+        if delta > 0.0 {
+            body.real_velocity = (pos - start) / delta;
+        }
+        let collided = !body.collisions.is_empty();
+
+        // Write the new global position back as a local one.
+        let viewport = self.viewport_size();
+        let node = self.node_mut(id).expect("checked above");
+        let parent_global = global * node.local_affine(viewport).inverse();
+        let anchor_offset = node.anchor.map_or(Vec2::ZERO, |a| a * viewport);
+        node.transform.position = parent_global.inverse().transform_point2(pos) - anchor_offset;
+        node.kind = NodeKind::CharacterBody2D(Box::new(body));
+        self.refresh_globals(id);
+        collided
+    }
+
+    /// Borrows a `CharacterBody2D`'s state.
+    pub fn body_mut(&mut self, id: NodeId) -> Option<&mut CharacterBody> {
+        match self.node_mut(id).map(|n| &mut n.kind) {
+            Some(NodeKind::CharacterBody2D(b)) => Some(b),
+            _ => None,
+        }
+    }
+}

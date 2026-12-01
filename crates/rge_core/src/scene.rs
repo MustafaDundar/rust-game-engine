@@ -51,10 +51,14 @@ pub struct SceneTree {
     ready_queue: Vec<NodeId>,
     free_queue: Vec<NodeId>,
     overlaps: HashSet<(NodeId, NodeId)>,
+    /// (area, body) pairs currently overlapping.
+    body_overlaps: HashSet<(NodeId, NodeId)>,
     pub input: Input,
     pub textures: Textures,
     pub fonts: Fonts,
     pub audio: Audio,
+    pub(crate) tweens: Vec<crate::tween::Tween>,
+    pub(crate) next_tween_id: u64,
     /// Background color of the window.
     pub clear_color: Color,
     viewport_size: Vec2,
@@ -79,6 +83,7 @@ impl SceneTree {
             z_index: 0,
             groups: Vec::new(),
             processing: true,
+            anchor: None,
             parent: None,
             children: Vec::new(),
             global: Affine2::IDENTITY,
@@ -101,10 +106,13 @@ impl SceneTree {
             ready_queue: Vec::new(),
             free_queue: Vec::new(),
             overlaps: HashSet::new(),
+            body_overlaps: HashSet::new(),
             input: Input::default(),
             textures: Textures::default(),
             fonts: Fonts::default(),
             audio: Audio::default(),
+            tweens: Vec::new(),
+            next_tween_id: 0,
             clear_color: Color::hex(0x1e1e24),
             viewport_size: Vec2::new(1280.0, 720.0),
             time: 0.0,
@@ -183,6 +191,7 @@ impl SceneTree {
 
     fn instantiate(&mut self, parent: NodeId, spec: Node) -> NodeId {
         let Node {
+            anchor,
             name,
             kind,
             transform,
@@ -202,6 +211,7 @@ impl SceneTree {
             z_index,
             groups,
             processing: true,
+            anchor,
             parent: Some(parent),
             children: Vec::new(),
             global: Affine2::IDENTITY,
@@ -411,30 +421,32 @@ impl SceneTree {
         if !node.kind.is_2d() {
             return Affine2::IDENTITY;
         }
+        let local = node.local_affine(self.viewport_size);
         if matches!(node.kind, NodeKind::CanvasLayer { .. }) {
-            return node.transform.to_affine();
+            return local;
         }
         let parent = node
             .parent
             .map(|p| self.global_transform(p))
             .unwrap_or(Affine2::IDENTITY);
-        parent * node.transform.to_affine()
+        parent * local
     }
 
     /// Recomputes cached global transforms for `id` and its subtree.
-    fn refresh_globals(&mut self, id: NodeId) {
+    pub(crate) fn refresh_globals(&mut self, id: NodeId) {
         let parent_global = self
             .node(id)
             .and_then(|n| n.parent)
             .and_then(|p| self.node(p))
             .map(|p| p.global)
             .unwrap_or(Affine2::IDENTITY);
+        let viewport = self.viewport_size;
         let mut stack = vec![(id, parent_global)];
         while let Some((n, parent_global)) = stack.pop() {
             let Some(d) = self.node_mut(n) else { continue };
             d.global = match d.kind {
-                NodeKind::CanvasLayer { .. } => d.transform.to_affine(),
-                _ if d.kind.is_2d() => parent_global * d.transform.to_affine(),
+                NodeKind::CanvasLayer { .. } => d.local_affine(viewport),
+                _ if d.kind.is_2d() => parent_global * d.local_affine(viewport),
                 _ => Affine2::IDENTITY,
             };
             let g = d.global;
@@ -492,6 +504,19 @@ impl SceneTree {
                 args: args.clone(),
             });
         }
+    }
+
+    /// Queues a call to `method` on `target`'s script, delivered like a signal.
+    pub fn call_deferred(&mut self, target: NodeId, method: &str, args: Vec<Variant>) {
+        self.queue_call(target, method, args);
+    }
+
+    pub(crate) fn queue_call(&mut self, target: NodeId, method: &str, args: Vec<Variant>) {
+        self.signal_queue.push_back(PendingCall {
+            target,
+            method: method.to_owned(),
+            args,
+        });
     }
 
     /// Delivers all queued signals (including ones emitted by handlers).
@@ -583,6 +608,7 @@ impl SceneTree {
     /// One fixed-rate physics step: scripts, transforms, area overlaps.
     pub fn physics_step(&mut self, delta: f32) {
         self.flush_ready();
+        self.update_transforms();
         for id in self.active_nodes() {
             if self.node(id).is_some_and(|n| !n.queued_for_free) {
                 self.call_script(id, |s, ctx| s.physics_process(ctx, delta));
@@ -601,12 +627,15 @@ impl SceneTree {
         self.flush_ready();
         self.update_timers(delta);
         self.update_animations(delta);
+        self.update_buttons();
         self.flush_signals();
         for id in self.active_nodes() {
             if self.node(id).is_some_and(|n| !n.queued_for_free) {
                 self.call_script(id, |s, ctx| s.process(ctx, delta));
             }
         }
+        // Like Godot, tweens advance after the nodes' `process`.
+        self.update_tweens(delta);
         self.flush_signals();
         self.flush_ready();
         self.flush_free();
@@ -657,6 +686,8 @@ impl SceneTree {
             !dead.contains(src) && !list.is_empty()
         });
         self.overlaps
+            .retain(|(a, b)| !dead.contains(a) && !dead.contains(b));
+        self.body_overlaps
             .retain(|(a, b)| !dead.contains(a) && !dead.contains(b));
     }
 
@@ -720,45 +751,132 @@ impl SceneTree {
     // ------------------------------------------------------------------
 
     fn detect_overlaps(&mut self) {
-        let areas: Vec<(NodeId, WorldShape)> = self
+        enum Kind {
+            Area { layer: u32, mask: u32 },
+            Body { layer: u32 },
+        }
+        let shapes: Vec<(NodeId, WorldShape, Kind)> = self
             .tree_order()
             .into_iter()
             .filter_map(|id| {
                 let n = self.node(id)?;
-                match n.kind {
+                if !n.is_ready || n.queued_for_free {
+                    return None;
+                }
+                let (shape, kind) = match &n.kind {
                     NodeKind::Area2D {
                         shape,
                         monitoring: true,
-                    } if n.is_ready && !n.queued_for_free => {
-                        Some((id, WorldShape::new(shape, &n.global)))
-                    }
-                    _ => None,
-                }
+                        collision_layer,
+                        collision_mask,
+                    } => (
+                        *shape,
+                        Kind::Area {
+                            layer: *collision_layer,
+                            mask: *collision_mask,
+                        },
+                    ),
+                    NodeKind::StaticBody2D {
+                        shape,
+                        collision_layer,
+                    } => (
+                        *shape,
+                        Kind::Body {
+                            layer: *collision_layer,
+                        },
+                    ),
+                    NodeKind::CharacterBody2D(b) => (
+                        b.shape,
+                        Kind::Body {
+                            layer: b.collision_layer,
+                        },
+                    ),
+                    _ => return None,
+                };
+                Some((id, WorldShape::new(shape, &n.global), kind))
             })
             .collect();
 
-        let mut current = HashSet::new();
-        for (i, (a, sa)) in areas.iter().enumerate() {
-            for (b, sb) in &areas[i + 1..] {
-                if sa.overlaps(sb) {
-                    current.insert(ordered(*a, *b));
+        let mut areas_now = HashSet::new();
+        let mut bodies_now = HashSet::new();
+        for (i, (a, sa, ka)) in shapes.iter().enumerate() {
+            for (b, sb, kb) in &shapes[i + 1..] {
+                let wanted = match (ka, kb) {
+                    (
+                        Kind::Area {
+                            layer: la,
+                            mask: ma,
+                        },
+                        Kind::Area {
+                            layer: lb,
+                            mask: mb,
+                        },
+                    ) => ma & lb != 0 || mb & la != 0,
+                    (Kind::Area { mask, .. }, Kind::Body { layer })
+                    | (Kind::Body { layer }, Kind::Area { mask, .. }) => mask & layer != 0,
+                    (Kind::Body { .. }, Kind::Body { .. }) => false,
+                };
+                if !wanted || !sa.overlaps(sb) {
+                    continue;
+                }
+                match (ka, kb) {
+                    (Kind::Area { .. }, Kind::Area { .. }) => {
+                        areas_now.insert(ordered(*a, *b));
+                    }
+                    (Kind::Area { .. }, _) => {
+                        bodies_now.insert((*a, *b));
+                    }
+                    _ => {
+                        bodies_now.insert((*b, *a));
+                    }
                 }
             }
         }
-        let mut entered: Vec<_> = current.difference(&self.overlaps).copied().collect();
-        let mut exited: Vec<_> = self.overlaps.difference(&current).copied().collect();
+
+        let sorted = |set: Vec<(NodeId, NodeId)>| {
+            let mut v = set;
+            v.sort();
+            v
+        };
         // Deterministic signal order regardless of hash iteration order.
-        entered.sort();
-        exited.sort();
-        for (a, b) in entered {
+        for (a, b) in sorted(areas_now.difference(&self.overlaps).copied().collect()) {
             self.emit_signal(a, "area_entered", [Variant::Node(b)]);
             self.emit_signal(b, "area_entered", [Variant::Node(a)]);
         }
-        for (a, b) in exited {
+        for (a, b) in sorted(self.overlaps.difference(&areas_now).copied().collect()) {
             self.emit_signal(a, "area_exited", [Variant::Node(b)]);
             self.emit_signal(b, "area_exited", [Variant::Node(a)]);
         }
-        self.overlaps = current;
+        for (area, body) in sorted(
+            bodies_now
+                .difference(&self.body_overlaps)
+                .copied()
+                .collect(),
+        ) {
+            self.emit_signal(area, "body_entered", [Variant::Node(body)]);
+        }
+        for (area, body) in sorted(
+            self.body_overlaps
+                .difference(&bodies_now)
+                .copied()
+                .collect(),
+        ) {
+            self.emit_signal(area, "body_exited", [Variant::Node(body)]);
+        }
+        self.overlaps = areas_now;
+        self.body_overlaps = bodies_now;
+    }
+
+    /// Bodies currently inside `area`.
+    pub fn get_overlapping_bodies(&self, area: NodeId) -> Vec<NodeId> {
+        let mut out: Vec<NodeId> = self
+            .body_overlaps
+            .iter()
+            .filter(|(a, _)| *a == area)
+            .map(|(_, b)| *b)
+            .collect();
+        out.sort();
+        out
     }
 
     /// Areas currently overlapping `area`.
@@ -838,6 +956,8 @@ impl SceneTree {
             size: f32,
             color: Color,
             align: crate::HAlign,
+            /// Center the text inside a box of this size (buttons).
+            center_in: Option<Vec2>,
         }
 
         let (camera_center, camera_zoom) = self.camera_view();
@@ -942,8 +1062,29 @@ impl SceneTree {
                         size: *font_size,
                         color: *color,
                         align: *align,
+                        center_in: None,
                     });
                     None
+                }
+                NodeKind::Button(b) => {
+                    texts.push(TextJob {
+                        order,
+                        global: n.global,
+                        ctx: Ctx2 { ..ctx },
+                        text: b.text.clone(),
+                        font: b.font,
+                        size: b.font_size,
+                        color: b.text_color * b.modulate,
+                        align: crate::HAlign::Center,
+                        center_in: Some(b.size),
+                    });
+                    Some(item(
+                        quad(b.size, Vec2::ZERO),
+                        b.current_color(),
+                        crate::TextureId::WHITE,
+                        DrawShape::Rect,
+                        [0.0, 0.0, 1.0, 1.0],
+                    ))
                 }
                 _ => None,
             };
@@ -959,12 +1100,23 @@ impl SceneTree {
         if !texts.is_empty() {
             let atlas = self.fonts.atlas_texture(&mut self.textures);
             for job in texts {
+                let offset = match job.center_in {
+                    Some(size) => {
+                        let text = self.fonts.measure(job.font, &job.text, job.size);
+                        Vec2::new(size.x * 0.5, ((size.y - text.y) * 0.5).round())
+                    }
+                    None => Vec2::ZERO,
+                };
                 for g in self.fonts.layout(job.font, &job.text, job.size, job.align) {
                     items.push((
                         (job.ctx.layer, job.ctx.z, job.order),
                         DrawItem {
                             transform: job.global
-                                * Affine2::from_scale_angle_translation(g.size, 0.0, g.position),
+                                * Affine2::from_scale_angle_translation(
+                                    g.size,
+                                    0.0,
+                                    g.position + offset,
+                                ),
                             color: job.color,
                             texture: atlas,
                             shape: DrawShape::Rect,
@@ -993,6 +1145,88 @@ impl SceneTree {
     /// Size of `text` drawn with `font` at `size` pixels.
     pub fn measure_text(&mut self, font: crate::FontId, text: &str, size: f32) -> Vec2 {
         self.fonts.measure(font, text, size)
+    }
+
+    // ------------------------------------------------------------------
+    // UI
+    // ------------------------------------------------------------------
+
+    /// True if the node and all its ancestors are visible.
+    pub fn is_visible_in_tree(&self, id: NodeId) -> bool {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            match self.node(c) {
+                Some(n) if n.visible => cur = n.parent,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// True if the node is drawn in screen space (inside a `CanvasLayer`).
+    pub fn is_in_canvas_layer(&self, id: NodeId) -> bool {
+        let mut cur = self.node(id).and_then(|n| n.parent);
+        while let Some(c) = cur {
+            let Some(n) = self.node(c) else { return false };
+            if matches!(n.kind, NodeKind::CanvasLayer { .. }) {
+                return true;
+            }
+            cur = n.parent;
+        }
+        false
+    }
+
+    fn update_buttons(&mut self) {
+        use crate::MouseButton;
+        let screen = self.input.mouse_position();
+        let world = self.screen_to_world(screen);
+        let down = self.input.is_mouse_button_just_pressed(MouseButton::Left);
+        let up = self.input.is_mouse_button_just_released(MouseButton::Left);
+        for id in self.tree_order() {
+            let Some(NodeKind::Button(b)) = self.node(id).map(|n| &n.kind) else {
+                continue;
+            };
+            let size = b.size;
+            let disabled = b.disabled;
+            let active = !disabled && self.is_visible_in_tree(id);
+            let mouse = if self.is_in_canvas_layer(id) {
+                screen
+            } else {
+                world
+            };
+            let local = self.global_transform(id).inverse().transform_point2(mouse);
+            let inside = active
+                && local.x >= 0.0
+                && local.y >= 0.0
+                && local.x <= size.x
+                && local.y <= size.y;
+
+            let mut signals = Vec::new();
+            if let Some(NodeKind::Button(b)) = self.node_mut(id).map(|n| &mut n.kind) {
+                if inside != b.hovered {
+                    b.hovered = inside;
+                    signals.push(if inside {
+                        "mouse_entered"
+                    } else {
+                        "mouse_exited"
+                    });
+                }
+                if down && inside {
+                    b.held = true;
+                    signals.push("button_down");
+                }
+                if (up || !active) && b.held {
+                    b.held = false;
+                    signals.push("button_up");
+                    if inside && up {
+                        signals.push("pressed");
+                    }
+                }
+            }
+            for signal in signals {
+                self.emit_signal(id, signal, []);
+            }
+        }
     }
 
     // ------------------------------------------------------------------

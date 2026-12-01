@@ -7,8 +7,10 @@ RGE is a small, open-source 2D game engine written in Rust. If you have used God
 feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with `ready` /
 `process` / `physics_process` callbacks, and connect nodes with **signals**.
 
-| Coin Collector | Showcase |
+| Platformer | Start menu |
 |---|---|
+| ![Platformer demo](docs/platformer.png) | ![Platformer menu](docs/platformer_menu.png) |
+| **Coin Collector** | **Showcase** |
 | ![Coin Collector demo](docs/screenshot.png) | ![Showcase demo](docs/showcase.png) |
 
 > ⚠️ Early stage (v0.1). The API will change.
@@ -18,7 +20,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **Scene tree**: nodes with names, paths (`"Player/Sprite"`, `"../Hud"`, `"/root/Main"`),
   groups, reparenting, deferred `queue_free`, and Godot-style unique names (`Coin`, `Coin2`, …)
 - **Built-in nodes**: `Node`, `Node2D`, `Sprite2D`, `AnimatedSprite2D`, `ColorRect`, `Circle2D`,
-  `Label`, `Camera2D`, `CanvasLayer`, `Area2D`, `Timer`, `AudioStreamPlayer`
+  `Label`, `Button`, `Camera2D`, `CanvasLayer`, `Area2D`, `StaticBody2D`, `CharacterBody2D`,
+  `Timer`, `AudioStreamPlayer`
 - **Scripts**: implement the `Script` trait and get `ready`, `process`, `physics_process`,
   `on_signal` and `exit_tree` callbacks
 - **Signals**: `emit_signal` / `connect` with typed `Variant` arguments, plus built-in
@@ -36,7 +39,19 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **Input map**: named actions (`ui_left`, `jump`, …), `get_axis`, `get_vector`, just-pressed
   and just-released state
 - **Fixed-step physics loop** (60 Hz by default) with a variable-rate render loop
-- **Area2D overlap detection** with circle and rectangle shapes
+- **Character physics**: `CharacterBody2D.move_and_slide()` works like Godot's. It uses swept
+  collision, so fast bodies do not tunnel through walls. It slides along surfaces, reports
+  `is_on_floor`, `is_on_wall` and `is_on_ceiling`, and supports floor snapping and grounded or
+  floating motion modes. Defaults match Godot: 4 slides, a 45° floor angle and a 0.08 safe margin
+- **Collision layers and masks** for bodies and areas
+- **Area2D** emits `area_entered`, `area_exited`, `body_entered` and `body_exited`. Shapes can be
+  circles or rectangles
+- **Tweens**: Godot's `Tween` API with `tween_property` (position, rotation, scale, modulate),
+  `tween_interval`, `tween_callback`, `parallel`, `chain`, `set_loops`, relative values and
+  delays. All 12 transition types and 4 ease types follow Godot's easing equations
+- **Buttons** for mouse UI, with hover and pressed states and the `pressed`, `button_down`,
+  `button_up`, `mouse_entered` and `mouse_exited` signals. **Anchors** keep UI pinned to window
+  edges or the center when the window is resized
 - **Instanced wgpu renderer** that batches by texture and draws anti-aliased circles, z-index
   ordering, tiling sprites and pixel-art filtering
 - **Headless core**: `rge_core` has no GPU or window dependency, so game logic can be unit-tested
@@ -46,6 +61,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 ```bash
 git clone https://github.com/MustafaDundar/rust-game-engine
 cd rust-game-engine
+cargo run --example platformer       # menu, physics, tweens, moving platform
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
 ```
@@ -106,6 +122,44 @@ ctx.play_sound(coin);
 ctx.play_animation("Hero", "attack");
 ```
 
+### Platformer movement
+
+```rust
+struct Player;
+
+impl Script for Player {
+    fn physics_process(&mut self, ctx: &mut Ctx, delta: f32) {
+        let dir = ctx.input().get_axis("ui_left", "ui_right");
+        let jump = ctx.input().is_action_just_pressed("ui_accept");
+        let body = ctx.body();
+        body.velocity.x = dir * 250.0;
+        body.velocity.y += 1500.0 * delta;
+        if jump && body.is_on_floor() {
+            body.velocity.y = -600.0;
+        }
+        ctx.move_and_slide(delta);
+    }
+}
+
+// A player and a floor:
+Node::character_body("Player", Shape2D::Rect { size: vec2(30.0, 30.0) }).with_script(Player);
+Node::static_body("Floor", Shape2D::Rect { size: vec2(800.0, 40.0) }).with_position(vec2(400.0, 500.0));
+```
+
+### Tweens
+
+```rust
+// In a script: pop a coin, fade it out, then free it.
+let me = ctx.id;
+ctx.create_tween()
+    .tween_property(me, "scale", Vec2::splat(1.6), 0.3)
+    .with_trans(Trans::Back)
+    .with_ease(Ease::Out)
+    .parallel()
+    .tween_property(me, "modulate:a", 0.0, 0.3)
+    .tween_callback(me, "remove"); // arrives in on_signal
+```
+
 ### Signals
 
 ```rust
@@ -134,10 +188,10 @@ impl Script for Main {
 How a frame runs:
 
 1. Window events update `Input`.
-2. `physics_step` runs at a fixed rate: `physics_process`, then transforms, then area overlaps,
-   then signals, then frees.
-3. `process_step` runs once per frame: timers and animations, then `process`, then signals, then
-   frees.
+2. `physics_step` runs at a fixed rate: `physics_process` (where `move_and_slide` runs), then
+   transforms, then area and body overlaps, then signals, then frees.
+3. `process_step` runs once per frame: timers, animations and buttons, then `process`, then
+   tweens, then signals, then frees.
 4. The audio backend plays queued sounds and reports finished players.
 5. `draw_list()` collects the visible nodes sorted by canvas layer and z, and lays out text into
    the glyph atlas. The renderer then draws them.
@@ -152,9 +206,12 @@ handler never runs while another script is mutably borrowed.
 - [x] Screen-space UI layers (`CanvasLayer`)
 - [x] Audio (`AudioStreamPlayer`, one-shot sounds, generated effects)
 - [x] Sprite sheets and `AnimatedSprite2D`
-- [ ] UI controls (`Button`, `Panel`, anchors and containers)
-- [ ] Physics bodies (`CharacterBody2D` with `move_and_slide`, static colliders)
-- [ ] Tweens (`create_tween()`) and particles
+- [x] Physics bodies: `CharacterBody2D` with `move_and_slide`, and `StaticBody2D`
+- [x] Collision layers and masks, `body_entered` and `body_exited`
+- [x] Tweens (`create_tween()`) with Godot's easing curves
+- [x] `Button` and window anchors
+- [ ] Rotated and polygon collision shapes, one-way platforms, `RigidBody2D`
+- [ ] More UI (`Panel`, containers, keyboard focus) and particles
 - [ ] Scene files (load and save a tree from RON or JSON)
 - [ ] Crisp zoomed text (SDF fonts)
 - [ ] Tilemaps
@@ -168,9 +225,22 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 RGE, Rust ile yazılmış, Godot'dan esinlenen açık kaynaklı bir 2D oyun motorudur. Oyunlar
 düğümlerden (node) oluşan bir sahne ağacıyla kurulur. Düğümlere `ready`, `process` ve
 `physics_process` çağrıları alan script'ler eklenir, düğümler birbiriyle sinyallerle konuşur.
-Yazı (Türkçe karakter desteğiyle), arayüz katmanı, sprite animasyonu, PNG yükleme ve ses de
-destekleniyor. Örnekleri çalıştırmak için `cargo run --example coin_collector` ve
-`cargo run --example showcase` komutlarını kullanın.
+Desteklenenler:
+
+- Türkçe karakterli yazı
+- Arayüz katmanı ve butonlar
+- Sprite animasyonu
+- PNG yükleme ve ses
+- Godot'daki gibi `move_and_slide` ile karakter fiziği
+- Tween animasyonları
+
+Örnekleri şu komutlarla çalıştırabilirsiniz:
+
+```bash
+cargo run --example platformer
+cargo run --example coin_collector
+cargo run --example showcase
+```
 
 ## License
 

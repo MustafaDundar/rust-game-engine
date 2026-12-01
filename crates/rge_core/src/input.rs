@@ -132,6 +132,18 @@ impl Input {
         self.down.contains(&InputEvent::Key(key))
     }
 
+    pub fn is_mouse_button_just_pressed(&self, button: MouseButton) -> bool {
+        self.just_pressed.contains(&InputEvent::Mouse(button))
+    }
+
+    pub fn is_mouse_button_just_released(&self, button: MouseButton) -> bool {
+        self.just_released.contains(&InputEvent::Mouse(button))
+    }
+
+    pub fn is_key_just_pressed(&self, key: Key) -> bool {
+        self.just_pressed.contains(&InputEvent::Key(key))
+    }
+
     pub fn is_mouse_button_pressed(&self, button: MouseButton) -> bool {
         self.down.contains(&InputEvent::Mouse(button))
     }
