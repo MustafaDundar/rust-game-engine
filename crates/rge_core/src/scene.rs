@@ -767,6 +767,7 @@ impl SceneTree {
         self.update_option_buttons();
         self.update_tab_containers();
         self.update_item_lists();
+        self.update_rich_texts(delta);
         self.update_scroll_containers(delta);
         self.update_line_edits();
         self.update_buttons();
@@ -1225,6 +1226,8 @@ impl SceneTree {
         // (sort key, item). The key is (layer, z, tree order) so ties keep tree order.
         let mut items: Vec<((i32, i32, usize), DrawItem)> = Vec::new();
         let mut texts = Vec::new();
+        // Rich text labels: laid out after the walk, which only reads the tree.
+        let mut rich_jobs: Vec<(NodeId, usize, Affine2, Ctx2)> = Vec::new();
         let mut order = 0usize;
         // (node, context, after its children): the last is a marker that
         // comes back to a scroll container to draw its bars on top.
@@ -1593,6 +1596,26 @@ impl SceneTree {
                         [0.0, 0.0, 1.0, 1.0],
                     )
                 }),
+                NodeKind::RichTextLabel(l) => {
+                    // Clipped to its rectangle unless it grows to fit its text.
+                    let mut job_ctx = ctx;
+                    if !l.fit_content {
+                        let a = to_viewport(n.global.transform_point2(Vec2::ZERO), ctx.screen);
+                        let b = to_viewport(n.global.transform_point2(l.size), ctx.screen);
+                        let mut r = [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)];
+                        if let Some(p) = ctx.clip {
+                            r = [
+                                r[0].max(p[0]),
+                                r[1].max(p[1]),
+                                r[2].min(p[2]),
+                                r[3].min(p[3]),
+                            ];
+                        }
+                        job_ctx.clip = Some(r);
+                    }
+                    rich_jobs.push((id, order, n.global, job_ctx));
+                    None
+                }
                 NodeKind::ItemList(l) => {
                     let key = (ctx.layer, ctx.z, order);
                     // Items and their text are clipped to the list.
@@ -2174,6 +2197,32 @@ impl SceneTree {
             }
         }
 
+        if !rich_jobs.is_empty() {
+            let atlas = self.fonts.atlas_texture(&mut self.textures);
+            let oversample = self.text_oversampling();
+            for (id, order, global, ctx) in rich_jobs {
+                let Some(NodeKind::RichTextLabel(l)) = self.node(id).map(|n| &n.kind) else {
+                    continue;
+                };
+                let l = (**l).clone();
+                let key = (ctx.layer, ctx.z, order);
+                let (drawn, links, height) = self.draw_rich_text(&l, global, atlas, oversample);
+                for mut d in drawn {
+                    d.z = ctx.z;
+                    d.layer = ctx.layer;
+                    d.screen_space = ctx.screen;
+                    d.clip = ctx.clip;
+                    items.push((key, d));
+                }
+                if let Some(NodeKind::RichTextLabel(l)) = self.node_mut(id).map(|n| &mut n.kind) {
+                    l.links = links;
+                    l.content_height = height;
+                }
+            }
+            if texts.is_empty() {
+                self.fonts.flush(&mut self.textures);
+            }
+        }
         if !texts.is_empty() {
             let atlas = self.fonts.atlas_texture(&mut self.textures);
             let oversample = self.text_oversampling();

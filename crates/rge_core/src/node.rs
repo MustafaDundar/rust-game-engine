@@ -331,6 +331,8 @@ pub enum NodeKind {
     OptionButton(Box<crate::OptionButton>),
     /// A scrollable list of selectable items (see [`crate::ItemList`]).
     ItemList(Box<crate::ItemList>),
+    /// Text with BBCode markup and effects (see [`crate::RichTextLabel`]).
+    RichTextLabel(Box<crate::RichTextLabel>),
     /// A filled polygon (see [`crate::Polygon2D`]).
     Polygon2D(Box<crate::Polygon2D>),
     /// Tints everything in the world (not in canvas layers), Godot's
@@ -419,6 +421,7 @@ impl NodeKind {
             NodeKind::LineEdit(_) => "LineEdit",
             NodeKind::OptionButton(_) => "OptionButton",
             NodeKind::ItemList(_) => "ItemList",
+            NodeKind::RichTextLabel(_) => "RichTextLabel",
             NodeKind::Polygon2D(_) => "Polygon2D",
             NodeKind::CanvasModulate { .. } => "CanvasModulate",
             NodeKind::PointLight2D(_) => "PointLight2D",
@@ -1234,6 +1237,23 @@ impl Node {
     /// Runs `f` on an `ItemList` (select mode, columns, colors...).
     pub fn with_item_list(mut self, f: impl FnOnce(&mut crate::ItemList)) -> Self {
         if let NodeKind::ItemList(l) = &mut self.kind {
+            f(l);
+        }
+        self
+    }
+
+    /// Text with BBCode markup (Godot's `RichTextLabel` with `bbcode_enabled`),
+    /// wrapped at `size.x`: `"[b]Bold[/b] and [wave]wavy[/wave]"`.
+    pub fn rich_text(name: impl Into<String>, bbcode: &str, size: Vec2) -> Self {
+        Self::new(
+            name,
+            NodeKind::RichTextLabel(Box::new(crate::RichTextLabel::new(bbcode, size))),
+        )
+    }
+
+    /// Runs `f` on a `RichTextLabel` (font size, fit content, alignment...).
+    pub fn with_rich_text(mut self, f: impl FnOnce(&mut crate::RichTextLabel)) -> Self {
+        if let NodeKind::RichTextLabel(l) = &mut self.kind {
             f(l);
         }
         self

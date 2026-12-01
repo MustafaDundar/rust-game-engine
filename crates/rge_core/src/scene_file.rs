@@ -683,6 +683,18 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_height: Option<bool>,
 
+    // RichTextLabel (`text`, `size`, `font_size`, `color`, `align` too)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bbcode_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit_content: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub autowrap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible_characters: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_separation: Option<f32>,
+
     // TabContainer
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_tab: Option<i32>,
@@ -1319,6 +1331,22 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             color: color(&d.color, Color::WHITE)?,
             align: parse_align(d.align.as_deref()),
         },
+        "RichTextLabel" => {
+            let mut l =
+                crate::RichTextLabel::new("", d.size.map(v2).unwrap_or(Vec2::new(300.0, 100.0)));
+            // Godot's default: BBCode off.
+            l.bbcode_enabled = d.bbcode_enabled.unwrap_or(false);
+            l.set_text(d.text.as_deref().unwrap_or(""));
+            l.fit_content = d.fit_content.unwrap_or(false);
+            l.autowrap = d.autowrap.unwrap_or(true);
+            l.font = load_font(tree, base, &d.font)?;
+            l.font_size = d.font_size.unwrap_or(16.0);
+            l.default_color = color(&d.color, Color::WHITE)?;
+            l.horizontal_alignment = parse_align(d.align.as_deref());
+            l.line_separation = d.line_separation.unwrap_or(0.0);
+            l.set_visible_characters(d.visible_characters.unwrap_or(-1));
+            NodeKind::RichTextLabel(Box::new(l))
+        }
         "Button" | "CheckBox" | "CheckButton" => {
             let size = d.size.map(v2).unwrap_or(Vec2::new(120.0, 40.0));
             let style = match type_name {
@@ -2053,6 +2081,24 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                 HAlign::Center => Some("center".into()),
                 HAlign::Right => Some("right".into()),
             };
+        }
+        NodeKind::RichTextLabel(l) => {
+            d.text = Some(l.text().to_owned());
+            d.size = Some(t2(l.size));
+            d.bbcode_enabled = l.bbcode_enabled.then_some(true);
+            d.fit_content = l.fit_content.then_some(true);
+            d.autowrap = (!l.autowrap).then_some(false);
+            d.font = relative_asset(tree.fonts.path_of(l.font), base);
+            d.font_size = (l.font_size != 16.0).then_some(l.font_size);
+            d.color =
+                (l.default_color != Color::WHITE).then(|| ColorValue::from_color(l.default_color));
+            d.align = match l.horizontal_alignment {
+                HAlign::Left => None,
+                HAlign::Center => Some("center".into()),
+                HAlign::Right => Some("right".into()),
+            };
+            d.line_separation = (l.line_separation != 0.0).then_some(l.line_separation);
+            d.visible_characters = (l.visible_characters() >= 0).then_some(l.visible_characters());
         }
         NodeKind::Button(b) => {
             let Button {

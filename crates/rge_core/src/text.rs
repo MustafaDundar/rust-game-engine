@@ -196,7 +196,34 @@ impl Fonts {
             .unwrap_or(size * 1.2)
     }
 
-    fn ascent(&mut self, font: FontId, size: f32) -> f32 {
+    /// One character at `size` (rasterized `oversample` times larger): its
+    /// advance and its quad relative to the pen on the baseline, in game
+    /// units (no quad for spaces).
+    pub fn char_glyph(
+        &mut self,
+        font: FontId,
+        ch: char,
+        size: f32,
+        oversample: f32,
+    ) -> (f32, Option<PlacedGlyph>) {
+        let k = oversample.clamp(0.25, 8.0);
+        let px = (size.round() * k).round().max(1.0) as u32;
+        let g = self.glyph(font, ch, px);
+        let quad = (g.size != Vec2::ZERO).then(|| PlacedGlyph {
+            position: g.offset / k,
+            size: g.size / k,
+            uv: g.uv,
+        });
+        (g.advance / k, quad)
+    }
+
+    /// Kerning between two characters at `size`.
+    pub fn kerning(&mut self, font: FontId, a: char, b: char, size: f32) -> f32 {
+        self.kern(font, a, b, size.round().max(1.0))
+    }
+
+    /// Distance from the top of a line to its baseline.
+    pub fn ascent(&mut self, font: FontId, size: f32) -> f32 {
         self.font(font)
             .horizontal_line_metrics(size)
             .map(|m| m.ascent)

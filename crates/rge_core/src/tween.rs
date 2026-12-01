@@ -256,6 +256,10 @@ pub enum TweenProperty {
     Energy,
     /// `"progress_ratio"` (float): 0..1 along the path, for a `PathFollow2D`
     ProgressRatio,
+    /// `"visible_characters"` (float, rounded down): characters shown by a `RichTextLabel`
+    VisibleCharacters,
+    /// `"visible_ratio"` (float): 0..1 of a `RichTextLabel`'s text shown (a typewriter)
+    VisibleRatio,
 }
 
 impl TweenProperty {
@@ -271,6 +275,8 @@ impl TweenProperty {
             "progress" => Self::Progress,
             "energy" => Self::Energy,
             "progress_ratio" => Self::ProgressRatio,
+            "visible_characters" => Self::VisibleCharacters,
+            "visible_ratio" => Self::VisibleRatio,
             _ => return None,
         })
     }
@@ -306,6 +312,18 @@ impl TweenProperty {
                 NodeKind::PointLight2D(l) => l.energy.into(),
                 _ => return None,
             },
+            Self::VisibleCharacters | Self::VisibleRatio => {
+                let NodeKind::RichTextLabel(l) = &node.kind else {
+                    return None;
+                };
+                if self == Self::VisibleRatio {
+                    l.visible_ratio().into()
+                } else if l.visible_characters() < 0 {
+                    (l.total_character_count() as f32).into()
+                } else {
+                    (l.visible_characters() as f32).into()
+                }
+            }
             Self::Progress | Self::ProgressRatio => {
                 let NodeKind::PathFollow2D(f) = &node.kind else {
                     return None;
@@ -350,6 +368,16 @@ impl TweenProperty {
             (Self::ProgressRatio, TweenValue::Float(v)) => {
                 if let NodeKind::PathFollow2D(f) = &mut node.kind {
                     f.set_progress_ratio(v);
+                }
+            }
+            (Self::VisibleCharacters, TweenValue::Float(v)) => {
+                if let NodeKind::RichTextLabel(l) = &mut node.kind {
+                    l.set_visible_characters(v.floor() as i32);
+                }
+            }
+            (Self::VisibleRatio, TweenValue::Float(v)) => {
+                if let NodeKind::RichTextLabel(l) = &mut node.kind {
+                    l.set_visible_ratio(v);
                 }
             }
             (prop, value) => log::warn!("tween: {value:?} does not fit property {prop:?}"),

@@ -140,7 +140,8 @@ cargo run --example tilemap          # tile level, slimes with RayCast2D, paint 
 cargo run --example scene_file       # level loaded from .ron, particles, save/reload
 cargo run --example platformer       # menu, physics, tweens, moving platform
 cargo run --example stretch          # one 320x180 design in any window size; resize it
-cargo run --example ui               # settings screen: scrolling list, drop-downs, text field, check boxes
+cargo run --example ui               # settings screen: tabs, scrolling list, save slots, text field, check boxes
+cargo run --example dialogue         # NPC conversation: rich text, effects, typewriter, choices
 cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -539,6 +540,26 @@ Whole-tile occluders merge: sides shared by two of them are dropped, so a wall o
 one shadow. In the `tilemap` example, N turns on night mode: torches (found through their
 `"light"` custom data) and the player's lantern cast soft shadows from the terrain.
 
+### Rich text and dialogue
+
+```rust
+Node::rich_text("Text", "Welcome to [color=#ffd166]Emberfall[/color]! The [shake]dragon[/shake] \
+    roars and the hills [wave amp=30 freq=6]tremble[/wave]. [url=yes]Help them?[/url]", vec2(820.0, 120.0))
+// A typewriter: reveal the text over 2 seconds.
+tree.create_tween(text).tween_property(text, "visible_ratio", 1.0f32, 2.0);
+// [url] text emits meta_clicked("yes"), meta_hover_started / meta_hover_ended.
+```
+
+`RichTextLabel` reads Godot's BBCode: `[b]`, `[i]`, `[u]`, `[s]`, `[color]`, `[bgcolor]`,
+`[font_size]`, `[outline_size]` / `[outline_color]`, `[left]` / `[center]` / `[right]`, `[url]`,
+`[br]`, `[lb]` / `[rb]`, and the animated `[wave]`, `[shake]`, `[tornado]`, `[rainbow]`, `[pulse]`
+and `[fade]` with Godot's parameters, defaults and formulas. Text wraps at word boundaries,
+`fit_content` grows the label to its text, and `visible_characters` / `visible_ratio` (tweenable)
+reveal it a character at a time. As in Godot, `bbcode_enabled` is off by default in scene files;
+`Node::rich_text` turns it on. The new `dialogue` example is an NPC conversation with a
+typewriter, effects and clickable choices. Bold is drawn twice a pixel apart and italic is a
+slant, since only one font is bundled; `[rainbow]` uses plain HSV rather than Godot's OK HSV.
+
 ### Tabs and item lists
 
 ```rust
@@ -799,7 +820,8 @@ handler never runs while another script is mutably borrowed.
 - [x] Soft shadows (PCF5 / PCF13) and tiles that block light
 - [ ] Normal maps, `DirectionalLight2D`
 - [x] Text selection and the clipboard in `LineEdit`
-- [ ] More UI widgets (`Tree`, `RichTextLabel`, `TextEdit`), themes
+- [x] `RichTextLabel` with BBCode, text effects and a typewriter
+- [ ] More UI widgets (`Tree`, `TextEdit`), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
@@ -842,6 +864,7 @@ Desteklenenler:
 - Fizik eklemleri: pim (PinJoint2D, motor ve dönüş sınırı), yay (DampedSpringJoint2D), ray (GrooveJoint2D) — zincirler, sarkaçlar, yıkım topu
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
+- Godot'daki gibi `RichTextLabel`: BBCode ile renkli, kalın, eğik, altı çizili yazı; dalga, sallanma, gökkuşağı, nabız, solma efektleri; daktilo gibi harf harf gösterme; tıklanabilir seçenekler (`dialogue` örneği: NPC konuşması)
 - Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi, metin seçme, kopyala/kes/yapıştır), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
 - 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile gölgeler (kasalar, platformlar duvara gölge düşürür), Godot'daki gibi yumuşak gölge kenarları (PCF) ve ışığı engelleyen tile'lar (tilemap örneğinde N ile gece modu)
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
@@ -857,6 +880,8 @@ cargo run --example tilemap
 cargo run --example scene_file
 cargo run --example platformer
 cargo run --example stretch
+cargo run --example ui
+cargo run --example dialogue
 cargo run --example coin_collector
 cargo run --example showcase
 ```

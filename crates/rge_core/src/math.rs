@@ -52,6 +52,16 @@ impl Color {
         )
     }
 
+    /// Linear blend from `self` (t = 0) to `to` (t = 1), Godot's `Color.lerp`.
+    pub fn lerp(self, to: Color, t: f32) -> Color {
+        Color::rgba(
+            self.r + (to.r - self.r) * t,
+            self.g + (to.g - self.g) * t,
+            self.b + (to.b - self.b) * t,
+            self.a + (to.a - self.a) * t,
+        )
+    }
+
     pub const fn with_alpha(self, a: f32) -> Self {
         Self { a, ..self }
     }

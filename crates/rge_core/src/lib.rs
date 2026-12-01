@@ -38,6 +38,7 @@ mod particles;
 mod physics;
 mod raycast;
 mod render_list;
+mod rich_text;
 pub mod rigid;
 mod scene;
 #[cfg(feature = "scene")]
@@ -83,6 +84,7 @@ pub use particles::{EmissionShape, Particles};
 pub use physics::CollisionPolygon;
 pub use raycast::{RayCast, RayHit, RayQuery};
 pub use render_list::{DrawItem, DrawList, DrawShape, LightShadow, Lighting};
+pub use rich_text::{RichText, RichTextLabel, TextFx, TextStyle};
 pub use rigid::{PhysicsSettings, RigidBody};
 pub use scene::{NodeId, SceneTree};
 #[cfg(feature = "scene")]

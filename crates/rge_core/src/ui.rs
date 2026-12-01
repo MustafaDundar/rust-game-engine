@@ -376,6 +376,7 @@ fn control_size(tree: &mut SceneTree, id: NodeId) -> Option<Vec2> {
         NodeKind::ProgressBar(p) => p.size,
         NodeKind::OptionButton(o) => o.size,
         NodeKind::ItemList(l) => l.min_size(),
+        NodeKind::RichTextLabel(l) => l.min_size(),
         NodeKind::TouchScreenButton(b) => b.bounds().1,
         NodeKind::Container(c) => c.size,
         NodeKind::Label {
@@ -401,6 +402,7 @@ fn fills(kind: &NodeKind) -> bool {
             | NodeKind::ProgressBar(_)
             | NodeKind::OptionButton(_)
             | NodeKind::ItemList(_)
+            | NodeKind::RichTextLabel(_)
             | NodeKind::Container(_)
             | NodeKind::ColorRect { .. }
             // Labels get the whole row so that their alignment applies to it.
@@ -593,6 +595,7 @@ impl SceneTree {
                 l.size = size;
                 l.scroll = l.scroll.clamp(0.0, l.max_scroll());
             }
+            NodeKind::RichTextLabel(l) => l.size = size,
             NodeKind::ColorRect { size: s, .. } => *s = size,
             NodeKind::Container(c) => {
                 // Its own pivot shifts its rect; compensate so it lands on `top_left`.
@@ -2132,6 +2135,7 @@ fn is_control(kind: &NodeKind) -> bool {
             | NodeKind::ProgressBar(_)
             | NodeKind::OptionButton(_)
             | NodeKind::ItemList(_)
+            | NodeKind::RichTextLabel(_)
             | NodeKind::TouchScreenButton(_)
             | NodeKind::Container(_)
             | NodeKind::Label { .. }
