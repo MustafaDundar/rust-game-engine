@@ -74,6 +74,12 @@ pub struct SceneTree {
     dpi_scale: f32,
     /// Last mouse position reported by the OS, in physical window pixels.
     window_mouse: Option<Vec2>,
+    /// The finger that currently emulates the left mouse button.
+    pub(crate) mouse_finger: Option<u64>,
+    /// Actions held by touch controls, released if the node disappears.
+    pub(crate) touch_held: Vec<(NodeId, String)>,
+    /// Touch controls already ran this frame (before physics).
+    touch_controls_done: bool,
     last_camera: Option<NodeId>,
     time: f64,
     quit_requested: bool,
@@ -137,6 +143,9 @@ impl SceneTree {
             window_px: Vec2::new(1280.0, 720.0),
             dpi_scale: 1.0,
             window_mouse: None,
+            mouse_finger: None,
+            touch_held: Vec::new(),
+            touch_controls_done: false,
             last_camera: None,
             time: 0.0,
             quit_requested: false,
@@ -659,6 +668,12 @@ impl SceneTree {
         self.input.in_physics = true;
         self.flush_ready();
         self.update_transforms();
+        // Touch controls press their actions before the first physics tick of
+        // the frame, so `physics_process` sees them without a frame of delay.
+        if !self.touch_controls_done {
+            self.update_touch_controls();
+            self.touch_controls_done = true;
+        }
         for id in self.active_nodes() {
             if self.node(id).is_some_and(|n| !n.queued_for_free) {
                 self.call_script(id, |s, ctx| s.physics_process(ctx, delta));
@@ -683,6 +698,10 @@ impl SceneTree {
         self.update_animations(delta);
         self.update_particles(delta);
         self.update_buttons();
+        if !self.touch_controls_done {
+            self.update_touch_controls();
+        }
+        self.touch_controls_done = false;
         self.flush_signals();
         for id in self.active_nodes() {
             if self.node(id).is_some_and(|n| !n.queued_for_free) {
@@ -1240,6 +1259,71 @@ impl SceneTree {
                         ));
                     }
                     None
+                }
+                NodeKind::TouchScreenButton(b) => {
+                    if !self.touch_control_visible(b.visibility) {
+                        None
+                    } else {
+                        let (min, size) = b.bounds();
+                        if !b.text.is_empty() {
+                            texts.push(TextJob {
+                                order,
+                                global: n.global * Affine2::from_translation(min),
+                                ctx: Ctx2 { ..ctx },
+                                text: b.text.clone(),
+                                font: b.font,
+                                size: b.font_size,
+                                color: b.text_color,
+                                align: crate::HAlign::Center,
+                                center_in: Some(size),
+                            });
+                        }
+                        let texture = if b.is_pressed() {
+                            b.texture_pressed.or(b.texture)
+                        } else {
+                            b.texture
+                        };
+                        let shape = match (texture, b.shape) {
+                            (None, crate::Shape2D::Circle { .. }) => DrawShape::Circle,
+                            _ => DrawShape::Rect,
+                        };
+                        let color = match (texture, b.is_pressed()) {
+                            (Some(_), _) => Color::WHITE,
+                            (None, true) => b.pressed_color,
+                            (None, false) => b.color,
+                        };
+                        Some(item(
+                            quad(size, min),
+                            color,
+                            texture.unwrap_or(crate::TextureId::WHITE),
+                            shape,
+                            [0.0, 0.0, 1.0, 1.0],
+                        ))
+                    }
+                }
+                NodeKind::TouchJoystick(j) => {
+                    if !self.touch_control_visible(j.visibility) {
+                        None
+                    } else {
+                        items.push((
+                            (ctx.layer, ctx.z, order),
+                            item(
+                                quad(Vec2::splat(j.radius * 2.0), Vec2::splat(-j.radius)),
+                                j.base_color,
+                                crate::TextureId::WHITE,
+                                DrawShape::Circle,
+                                [0.0, 0.0, 1.0, 1.0],
+                            ),
+                        ));
+                        let k = j.knob_radius;
+                        Some(item(
+                            quad(Vec2::splat(k * 2.0), j.knob_offset() - Vec2::splat(k)),
+                            j.knob_color,
+                            crate::TextureId::WHITE,
+                            DrawShape::Circle,
+                            [0.0, 0.0, 1.0, 1.0],
+                        ))
+                    }
                 }
                 NodeKind::Button(b) => {
                     texts.push(TextJob {

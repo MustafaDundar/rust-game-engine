@@ -370,6 +370,25 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
 
+    // Touch controls
+    /// TouchScreenButton: the input action held while pressed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// TouchJoystick: actions for left, right, up, down.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actions: Option<(String, String, String, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passby_press: Option<bool>,
+    /// `"always"` (default) or `"touchscreen_only"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visibility_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub knob_radius: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub knob_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadzone: Option<f32>,
+
     // Camera and layers
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zoom: Option<(f32, f32)>,
@@ -703,6 +722,26 @@ fn build(
     Ok(node)
 }
 
+fn parse_visibility(node: &str, v: Option<&str>) -> Result<crate::TouchVisibility, SceneError> {
+    match v {
+        None | Some("always") => Ok(crate::TouchVisibility::Always),
+        Some("touchscreen_only") => Ok(crate::TouchVisibility::TouchscreenOnly),
+        Some(other) => Err(SceneError::Parse {
+            path: PathBuf::from(node),
+            message: format!(
+                "visibility_mode must be \"always\" or \"touchscreen_only\", not \"{other}\""
+            ),
+        }),
+    }
+}
+
+fn visibility_name(v: crate::TouchVisibility) -> Option<String> {
+    match v {
+        crate::TouchVisibility::Always => None,
+        crate::TouchVisibility::TouchscreenOnly => Some("touchscreen_only".into()),
+    }
+}
+
 fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, SceneError> {
     let node = d.name.as_str();
     let color = |c: &Option<ColorValue>, default: Color| {
@@ -826,6 +865,33 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             b.pressed_color = color(&d.pressed_color, b.pressed_color)?;
             b.disabled = d.disabled.unwrap_or(false);
             NodeKind::Button(b)
+        }
+        "TouchScreenButton" => {
+            let mut b = crate::touch::touch_button(need_shape()?, d.action.clone());
+            b.passby_press = d.passby_press.unwrap_or(false);
+            b.visibility = parse_visibility(node, d.visibility_mode.as_deref())?;
+            b.texture = texture(&d.texture)?;
+            b.color = color(&d.color, b.color)?;
+            b.pressed_color = color(&d.pressed_color, b.pressed_color)?;
+            b.text = d.text.clone().unwrap_or_default();
+            b.font = load_font(tree, base, &d.font)?;
+            b.font_size = d.font_size.unwrap_or(b.font_size);
+            b.text_color = color(&d.text_color, b.text_color)?;
+            NodeKind::TouchScreenButton(Box::new(b))
+        }
+        "TouchJoystick" => {
+            let mut j = crate::touch::joystick(d.radius.unwrap_or(64.0));
+            if let Some(k) = d.knob_radius {
+                j.knob_radius = k;
+            }
+            if let Some((l, r, u, dn)) = &d.actions {
+                j.actions = Some([l.clone(), r.clone(), u.clone(), dn.clone()]);
+            }
+            j.deadzone = d.deadzone.unwrap_or(j.deadzone);
+            j.visibility = parse_visibility(node, d.visibility_mode.as_deref())?;
+            j.base_color = color(&d.color, j.base_color)?;
+            j.knob_color = color(&d.knob_color, j.knob_color)?;
+            NodeKind::TouchJoystick(Box::new(j))
         }
         "Camera2D" => {
             let mut c = crate::Camera {
@@ -1203,6 +1269,39 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.hover_color = col(*hover_color);
             d.pressed_color = col(*pressed_color);
             d.disabled = disabled.then_some(true);
+        }
+        NodeKind::TouchScreenButton(b) => {
+            let def = crate::touch::touch_button(b.shape, None);
+            d.shape = Some(shape(b.shape));
+            d.action = b.action.clone();
+            d.passby_press = b.passby_press.then_some(true);
+            d.visibility_mode = visibility_name(b.visibility);
+            d.texture = b.texture.and_then(tex);
+            d.color = (b.color != def.color).then(|| ColorValue::from_color(b.color));
+            d.pressed_color = (b.pressed_color != def.pressed_color)
+                .then(|| ColorValue::from_color(b.pressed_color));
+            if !b.text.is_empty() {
+                d.text = Some(b.text.clone());
+                d.font = relative_asset(tree.fonts.path_of(b.font), base);
+                d.font_size = Some(b.font_size);
+                d.text_color =
+                    (b.text_color != def.text_color).then(|| ColorValue::from_color(b.text_color));
+            }
+        }
+        NodeKind::TouchJoystick(j) => {
+            let def = crate::touch::joystick(j.radius);
+            d.radius = Some(j.radius);
+            d.knob_radius = (j.knob_radius != def.knob_radius).then_some(j.knob_radius);
+            d.actions = (j.actions != def.actions)
+                .then(|| j.actions.clone())
+                .flatten()
+                .map(|[l, r, u, dn]| (l, r, u, dn));
+            d.deadzone = (j.deadzone != def.deadzone).then_some(j.deadzone);
+            d.visibility_mode = visibility_name(j.visibility);
+            d.color =
+                (j.base_color != def.base_color).then(|| ColorValue::from_color(j.base_color));
+            d.knob_color =
+                (j.knob_color != def.knob_color).then(|| ColorValue::from_color(j.knob_color));
         }
         NodeKind::Camera2D(c) => {
             let def = crate::Camera::default();

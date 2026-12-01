@@ -31,7 +31,7 @@ title_of() {
 }
 hint_of() {
   case "$1" in
-    platformer) echo "A/D or arrows to run · Space to jump · Esc for the menu" ;;
+    platformer) echo "A/D or arrows to run · Space to jump · Esc for the menu · touch controls on phones" ;;
     coin_collector) echo "Arrows / WASD to move" ;;
     showcase) echo "A/D to walk · Space to jump · click to drop a ball · Q/E to zoom" ;;
     tilemap) echo "A/D to run · Space to jump · click to paint tiles · F3/F4 debug" ;;
@@ -72,7 +72,7 @@ for ex in "${EXAMPLES[@]}"; do
   fi
   # Demos with a stretch mode fill the whole browser window.
   body_class=""
-  case "$ex" in stretch) body_class="fill" ;; esac
+  case "$ex" in stretch | platformer) body_class="fill" ;; esac
   sed -e "s|{{TITLE}}|$(title_of "$ex")|g" -e "s|{{HINT}}|$(hint_of "$ex")|g" \
     -e "s|{{BODY_CLASS}}|$body_class|g" \
     web/index.html > "$OUT/$ex/index.html"

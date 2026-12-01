@@ -210,6 +210,11 @@ pub enum NodeKind {
     TileMapLayer(Box<TileMapLayer>),
     /// CPU particle emitter. Emits `finished` when a one-shot burst is over.
     CpuParticles2D(Box<Particles>),
+    /// An on-screen button for touch screens that supports multitouch and holds
+    /// an input action while pressed. Emits `pressed` and `released`.
+    TouchScreenButton(Box<crate::TouchScreenButton>),
+    /// An on-screen analog stick that presses movement actions with analog strength.
+    TouchJoystick(Box<crate::TouchJoystick>),
     /// Plays a sound. Emits `finished` when playback ends.
     AudioStreamPlayer {
         stream: Option<SoundId>,
@@ -250,6 +255,8 @@ impl NodeKind {
             NodeKind::Button(_) => "Button",
             NodeKind::CpuParticles2D(_) => "CPUParticles2D",
             NodeKind::TileMapLayer(_) => "TileMapLayer",
+            NodeKind::TouchScreenButton(_) => "TouchScreenButton",
+            NodeKind::TouchJoystick(_) => "TouchJoystick",
         }
     }
 }
@@ -544,6 +551,73 @@ impl Node {
                 held: false,
             })),
         )
+    }
+
+    /// A rectangular on-screen touch button (from the origin) that holds `action`
+    /// while pressed. Put it under a `CanvasLayer` for a HUD.
+    pub fn touch_button(name: impl Into<String>, size: Vec2, action: &str) -> Self {
+        Self::new(
+            name,
+            NodeKind::TouchScreenButton(Box::new(crate::touch::touch_button(
+                Shape2D::Rect { size },
+                Some(action.to_owned()),
+            ))),
+        )
+    }
+
+    /// A round on-screen touch button centered on the node.
+    pub fn touch_button_circle(name: impl Into<String>, radius: f32, action: &str) -> Self {
+        Self::new(
+            name,
+            NodeKind::TouchScreenButton(Box::new(crate::touch::touch_button(
+                Shape2D::Circle { radius },
+                Some(action.to_owned()),
+            ))),
+        )
+    }
+
+    /// A virtual analog stick centered on the node, driving `ui_left`,
+    /// `ui_right`, `ui_up` and `ui_down` (change with [`Self::with_joystick_actions`]).
+    pub fn touch_joystick(name: impl Into<String>, radius: f32) -> Self {
+        Self::new(
+            name,
+            NodeKind::TouchJoystick(Box::new(crate::touch::joystick(radius))),
+        )
+    }
+
+    /// Sets the actions a `TouchJoystick` presses: left, right, up, down.
+    pub fn with_joystick_actions(mut self, left: &str, right: &str, up: &str, down: &str) -> Self {
+        if let NodeKind::TouchJoystick(j) = &mut self.kind {
+            j.actions = Some([left, right, up, down].map(String::from));
+        }
+        self
+    }
+
+    /// Sets the caption of a `TouchScreenButton`.
+    pub fn with_touch_text(mut self, text: impl Into<String>, font_size: f32) -> Self {
+        if let NodeKind::TouchScreenButton(b) = &mut self.kind {
+            b.text = text.into();
+            b.font_size = font_size;
+        }
+        self
+    }
+
+    /// Shows a touch control always or only on touch screens.
+    pub fn with_touch_visibility(mut self, visibility: crate::TouchVisibility) -> Self {
+        match &mut self.kind {
+            NodeKind::TouchScreenButton(b) => b.visibility = visibility,
+            NodeKind::TouchJoystick(j) => j.visibility = visibility,
+            _ => {}
+        }
+        self
+    }
+
+    /// Makes a `TouchScreenButton` react to fingers sliding onto it (d-pads).
+    pub fn with_passby_press(mut self, passby: bool) -> Self {
+        if let NodeKind::TouchScreenButton(b) = &mut self.kind {
+            b.passby_press = passby;
+        }
+        self
     }
 
     /// Attaches metadata that scripts can read with `Ctx::meta`.

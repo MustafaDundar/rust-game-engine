@@ -310,6 +310,12 @@ impl App {
         let audio = audio::AudioBackend::new();
         self.audio = Some(audio);
         self.gamepads = Some(gamepad::Gamepads::new());
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.tree.input.touchscreen_available = web_sys::window()
+                .map(|w| w.navigator().max_touch_points() > 0)
+                .unwrap_or(false);
+        }
         if let Some(setup) = self.setup.take() {
             setup(&mut self.tree);
         }
@@ -411,12 +417,24 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if let Some(button) = keymap::map_mouse(button) {
-                    match state {
-                        ElementState::Pressed => self.tree.input.press(button),
-                        ElementState::Released => self.tree.input.release(button),
-                    }
+                    self.tree
+                        .mouse_button_event(button, state == ElementState::Pressed);
                 }
                 if state == ElementState::Pressed {
+                    self.on_user_gesture();
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                use winit::event::TouchPhase as P;
+                let phase = match touch.phase {
+                    P::Started => TouchPhase::Started,
+                    P::Moved => TouchPhase::Moved,
+                    P::Ended => TouchPhase::Ended,
+                    P::Cancelled => TouchPhase::Cancelled,
+                };
+                let at = vec2(touch.location.x as f32, touch.location.y as f32);
+                self.tree.touch_event(touch.id, phase, at);
+                if phase == TouchPhase::Ended {
                     self.on_user_gesture();
                 }
             }

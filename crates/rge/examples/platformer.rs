@@ -4,6 +4,7 @@
 //!
 //! Run with: `cargo run --example platformer`
 //! Controls: A/D or arrows to run, Space/W/Up to jump (hold for higher), Esc for the menu.
+//! On touch screens on-screen buttons appear; press T to try them with the mouse.
 
 use rge::prelude::*;
 use rge::rge_core::CharacterBody;
@@ -291,6 +292,12 @@ impl Script for Game {
         if self.playing && ctx.input().is_action_just_pressed("ui_cancel") {
             self.set_menu(ctx, true);
         }
+        // T: try the touch controls on a desktop, with the mouse as a finger.
+        if ctx.input().is_key_just_pressed(Key::T) {
+            let input = &mut ctx.tree.input;
+            input.touchscreen_available = !input.touchscreen_available;
+            input.emulate_touch_from_mouse = input.touchscreen_available;
+        }
     }
 
     fn on_signal(&mut self, ctx: &mut Ctx, method: &str, args: &[Variant]) {
@@ -433,7 +440,11 @@ fn arpeggio() -> Vec<f32> {
 }
 
 fn main() {
-    let config = AppConfig::new("RGE Platformer").with_size(1024, 640);
+    // Designed for 1024x640; on other screens (phones, browser windows) it is
+    // scaled and shows more of the level instead of adding black bars.
+    let config = AppConfig::new("RGE Platformer")
+        .with_size(1024, 640)
+        .with_stretch(ContentScale::canvas_items(1024.0, 640.0));
     let result = rge::run(config, |tree| {
         tree.clear_color = Color::hex(0x8ecae6);
         tree.input.add_action("jump", [Key::Space, Key::W, Key::Up]);
@@ -582,6 +593,30 @@ fn main() {
                             .with_align(HAlign::Center)
                             .with_anchor(vec2(0.5, 1.0))
                             .with_position(vec2(0.0, -70.0)),
+                        // Touch controls, shown only on touch screens. They press
+                        // the same actions as the keyboard and gamepad.
+                        Node::touch_button("TouchLeft", vec2(110.0, 110.0), "ui_left")
+                            .with_touch_text("←", 48.0)
+                            .with_passby_press(true)
+                            .with_touch_visibility(TouchVisibility::TouchscreenOnly)
+                            .with_anchor(vec2(0.0, 1.0))
+                            .with_position(vec2(24.0, -134.0)),
+                        Node::touch_button("TouchRight", vec2(110.0, 110.0), "ui_right")
+                            .with_touch_text("→", 48.0)
+                            .with_passby_press(true)
+                            .with_touch_visibility(TouchVisibility::TouchscreenOnly)
+                            .with_anchor(vec2(0.0, 1.0))
+                            .with_position(vec2(146.0, -134.0)),
+                        Node::touch_button_circle("TouchJump", 64.0, "jump")
+                            .with_touch_text("↑", 52.0)
+                            .with_touch_visibility(TouchVisibility::TouchscreenOnly)
+                            .with_anchor(vec2(1.0, 1.0))
+                            .with_position(vec2(-96.0, -96.0)),
+                        Node::touch_button("TouchMenu", vec2(56.0, 56.0), "ui_cancel")
+                            .with_touch_text("‖", 30.0)
+                            .with_touch_visibility(TouchVisibility::TouchscreenOnly)
+                            .with_anchor(vec2(1.0, 0.0))
+                            .with_position(vec2(-68.0, 12.0)),
                     ]),
                     Node::canvas_layer("Menu", 2).with_children([
                         Node::rect(

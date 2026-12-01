@@ -66,6 +66,31 @@ pub enum InputEvent {
     Mouse(MouseButton),
     GamepadButton(GamepadButton),
     GamepadAxis(GamepadAxis, AxisDirection),
+    /// An action pressed directly with [`Input::action_press`] (e.g. by a
+    /// `TouchScreenButton`); the number identifies the action.
+    Action(u32),
+}
+
+/// Phase of a finger on a touch screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    Started,
+    Moved,
+    Ended,
+    /// The OS took the touch away (e.g. a system gesture); handled like `Ended`.
+    Cancelled,
+}
+
+/// A finger on the screen, in viewport coordinates (like the mouse position).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchPoint {
+    /// Stays the same while the finger is down (Godot's touch `index`).
+    pub id: u64,
+    pub position: Vec2,
+    /// Where the finger first touched.
+    pub start_position: Vec2,
+    /// Position at the end of the previous frame (`position - previous` is the drag).
+    pub previous_position: Vec2,
 }
 
 impl From<GamepadButton> for InputEvent {
@@ -112,6 +137,22 @@ pub struct Input {
     axes: HashMap<GamepadAxis, f32>,
     /// Axis values below this are treated as 0 (stick drift).
     pub deadzone: f32,
+    touches: Vec<TouchPoint>,
+    touches_started: Vec<u64>,
+    touches_ended: Vec<TouchPoint>,
+    action_ids: HashMap<String, u32>,
+    action_strengths: HashMap<u32, f32>,
+    /// The first finger also acts as the left mouse button, so mouse-driven UI
+    /// (`Button`) works on phones. On by default, like Godot's
+    /// `input_devices/pointing/emulate_mouse_from_touch`.
+    pub emulate_mouse_from_touch: bool,
+    /// The left mouse button also acts as a finger, for testing touch controls
+    /// on a desktop. Off by default (Godot's `emulate_touch_from_mouse`).
+    pub emulate_touch_from_mouse: bool,
+    /// Whether this device has a touch screen. Set by the platform layer and
+    /// whenever a real touch arrives; touch controls set to
+    /// `TouchVisibility::TouchscreenOnly` only show when it is true.
+    pub touchscreen_available: bool,
 }
 
 impl Default for Input {
@@ -127,6 +168,14 @@ impl Default for Input {
             mouse_position: Vec2::ZERO,
             axes: HashMap::new(),
             deadzone: 0.2,
+            touches: Vec::new(),
+            touches_started: Vec::new(),
+            touches_ended: Vec::new(),
+            action_ids: HashMap::new(),
+            action_strengths: HashMap::new(),
+            emulate_mouse_from_touch: true,
+            emulate_touch_from_mouse: false,
+            touchscreen_available: false,
         };
         use AxisDirection::{Negative, Positive};
         use GamepadAxis::{LeftX, LeftY};
@@ -205,8 +254,13 @@ impl Input {
     }
 
     fn action_matches(&self, name: &str, set: &HashSet<InputEvent>) -> bool {
+        let direct = self
+            .action_ids
+            .get(name)
+            .is_some_and(|id| set.contains(&InputEvent::Action(*id)));
         match self.actions.get(name) {
-            Some(events) => events.iter().any(|e| set.contains(e)),
+            Some(events) => direct || events.iter().any(|e| set.contains(e)),
+            None if direct => true,
             None => {
                 log::warn!("unknown input action '{name}'");
                 false
@@ -221,9 +275,17 @@ impl Input {
     /// How strongly an action is pressed, from 0 to 1. Buttons and keys give 0 or 1,
     /// stick directions give their analog value (after the dead zone).
     pub fn get_action_strength(&self, name: &str) -> f32 {
+        let direct = self
+            .action_ids
+            .get(name)
+            .and_then(|id| self.action_strengths.get(id))
+            .copied()
+            .unwrap_or(0.0);
         let Some(events) = self.actions.get(name) else {
-            log::warn!("unknown input action '{name}'");
-            return 0.0;
+            if direct == 0.0 && !self.action_ids.contains_key(name) {
+                log::warn!("unknown input action '{name}'");
+            }
+            return direct;
         };
         events
             .iter()
@@ -243,7 +305,7 @@ impl Input {
                     }
                 }
             })
-            .fold(0.0, f32::max)
+            .fold(direct, f32::max)
     }
 
     fn pressed_set(&self) -> &HashSet<InputEvent> {
@@ -324,7 +386,73 @@ impl Input {
         self.mouse_position
     }
 
+    /// Fingers currently on the screen, oldest first.
+    pub fn touches(&self) -> &[TouchPoint] {
+        &self.touches
+    }
+
+    pub fn touch(&self, id: u64) -> Option<&TouchPoint> {
+        self.touches.iter().find(|t| t.id == id)
+    }
+
+    /// Fingers that touched down this frame.
+    pub fn just_started_touches(&self) -> impl Iterator<Item = &TouchPoint> {
+        self.touches
+            .iter()
+            .filter(|t| self.touches_started.contains(&t.id))
+    }
+
+    /// Fingers lifted this frame, with their last position.
+    pub fn just_ended_touches(&self) -> &[TouchPoint] {
+        &self.touches_ended
+    }
+
+    /// Presses an action from code, like Godot's `Input.action_press`.
+    /// `strength` (0..1) is what `get_action_strength` / `get_vector` report.
+    pub fn action_press(&mut self, name: &str, strength: f32) {
+        let next = self.action_ids.len() as u32;
+        let id = *self.action_ids.entry(name.to_owned()).or_insert(next);
+        self.action_strengths.insert(id, strength.clamp(0.0, 1.0));
+        self.press(InputEvent::Action(id));
+    }
+
+    /// Releases an action pressed with [`Self::action_press`].
+    pub fn action_release(&mut self, name: &str) {
+        if let Some(&id) = self.action_ids.get(name) {
+            self.action_strengths.remove(&id);
+            self.release(InputEvent::Action(id));
+        }
+    }
+
     // ----- called by the platform layer -----
+
+    /// A finger touched down at `position` (viewport coordinates). Most games
+    /// get this through [`crate::SceneTree::touch_event`], which also emulates
+    /// the mouse.
+    pub fn touch_start(&mut self, id: u64, position: Vec2) {
+        self.touches.retain(|t| t.id != id);
+        self.touches.push(TouchPoint {
+            id,
+            position,
+            start_position: position,
+            previous_position: position,
+        });
+        self.touches_started.push(id);
+    }
+
+    pub fn touch_move(&mut self, id: u64, position: Vec2) {
+        if let Some(t) = self.touches.iter_mut().find(|t| t.id == id) {
+            t.position = position;
+        }
+    }
+
+    pub fn touch_end(&mut self, id: u64, position: Vec2) {
+        if let Some(i) = self.touches.iter().position(|t| t.id == id) {
+            let mut t = self.touches.remove(i);
+            t.position = position;
+            self.touches_ended.push(t);
+        }
+    }
 
     pub fn press(&mut self, event: impl Into<InputEvent>) {
         let event = event.into();
@@ -371,12 +499,19 @@ impl Input {
             self.physics_just_released.insert(e);
         }
         self.axes.clear();
+        self.action_strengths.clear();
+        self.touches_ended.append(&mut self.touches);
     }
 
     /// Clears the "just pressed/released" state. Call once at the end of every frame.
     pub fn end_frame(&mut self) {
         self.just_pressed.clear();
         self.just_released.clear();
+        self.touches_started.clear();
+        self.touches_ended.clear();
+        for t in &mut self.touches {
+            t.previous_position = t.position;
+        }
     }
 
     /// Clears the physics-tick "just pressed/released" state. Called by the scene

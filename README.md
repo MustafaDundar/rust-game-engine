@@ -16,6 +16,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 | ![Scene file demo](docs/scene_file.png) | |
 | **In the browser** (WebAssembly, WebGL2 fallback) | **Stretch modes**: one 320×180 design, 4:3 with bars and ultra-wide with `Expand` |
 | ![Tilemap demo running in Chrome](docs/web.png) | ![Stretch demo](docs/stretch.png) |
+| **Touch controls** (phone-sized browser, two fingers: run + jump) | |
+| ![Touch controls on a phone](docs/touch.png) | |
 | **Coin Collector** | **Showcase** |
 | ![Coin Collector demo](docs/screenshot.png) | ![Showcase demo](docs/showcase.png) |
 
@@ -92,6 +94,10 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   the screen's resolution) or `viewport` (true low-res pixel art), aspect `keep` / `expand` /
   `keep_width` / `keep_height` / `ignore`, integer scaling, a scale factor, and correct mouse
   coordinates through the black bars
+- **Touch screens**: multitouch, the first finger acts as the mouse (so `Button` menus work on
+  phones, like Godot's `emulate_mouse_from_touch`), `TouchScreenButton` (holds an input action,
+  pass-by press for d-pads, shown only on touch screens if you like) and a `TouchJoystick` that
+  gives analog `get_vector` input. Keyboard, gamepad and touch all drive the same actions
 - **Runs in the browser**: the same game code compiles to WebAssembly and renders with WebGPU,
   falling back to WebGL2 where WebGPU is missing. Files can be embedded into the binary
   (`embed_files!`, like Godot's exported `.pck`), so scene files and textures work on the web too
@@ -228,6 +234,25 @@ stick to its edges and the mouse position is already converted. `tree.set_conten
 changes it at runtime (the `stretch` example cycles through every mode with the 1/2/3 keys).
 In the browser a stretched game fills the page.
 
+### Touch controls
+
+```rust
+Node::canvas_layer("Hud", 1).with_children([
+    Node::touch_joystick("Stick", 90.0)               // drives ui_left/right/up/down
+        .with_anchor(vec2(0.0, 1.0))
+        .with_position(vec2(140.0, -140.0)),
+    Node::touch_button_circle("Jump", 64.0, "jump")   // holds the "jump" action
+        .with_touch_text("↑", 52.0)
+        .with_touch_visibility(TouchVisibility::TouchscreenOnly)
+        .with_anchor(vec2(1.0, 1.0))
+        .with_position(vec2(-96.0, -96.0)),
+])
+```
+
+Game code does not change: `is_action_pressed("jump")` and `get_vector(..)` work the same with
+keys, a gamepad or fingers. Raw touches are in `tree.input.touches()`. The platformer example has
+touch controls (press T on a desktop to try them with the mouse).
+
 ### Tilemaps
 
 ```ron
@@ -353,7 +378,7 @@ handler never runs while another script is mutably borrowed.
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [ ] Android and iOS
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
-- [ ] Touch input (phones and tablets)
+- [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [ ] An editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -381,6 +406,7 @@ Desteklenenler:
 - `.ron` sahne dosyaları: Godot'daki `.tscn` gibi; seviyeler kod yazmadan düzenlenebilir
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
+- Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
 - Web tarayıcısında çalışma (WebAssembly): WebGPU, yoksa WebGL2. `tools/build_web.sh` ile
   derlenir; sahne ve resim dosyaları `embed_files!` ile oyunun içine gömülür
 

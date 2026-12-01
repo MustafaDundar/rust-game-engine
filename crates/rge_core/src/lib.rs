@@ -37,6 +37,7 @@ mod stretch;
 mod text;
 mod texture;
 mod tilemap;
+pub mod touch;
 mod tween;
 mod variant;
 mod watch;
@@ -61,6 +62,7 @@ pub use texture::{TextureId, TextureUpload, Textures};
 pub use tilemap::{
     AtlasCoords, Cell, Terrain, TileChoice, TileCollider, TileCollision, TileMapLayer, TileSet,
 };
+pub use touch::{TouchJoystick, TouchPhase, TouchPoint, TouchScreenButton, TouchVisibility};
 pub use tween::{Ease, Trans, TweenBuilder, TweenId, TweenProperty, TweenValue, ease};
 pub use variant::Variant;
 pub use watch::FileWatcher;
@@ -70,6 +72,7 @@ pub mod prelude {
     pub use crate::{
         Camera, Color, ContentScale, Ctx, Ease, FontId, GamepadAxis, GamepadButton, HAlign, Input,
         Key, MouseButton, Node, NodeId, NodeKind, ScaleMode, SceneTree, Script, Shape2D, SoundId,
-        StretchAspect, StretchMode, TextureId, Trans, Transform2D, Variant, Vec2, synth, vec2,
+        StretchAspect, StretchMode, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D,
+        Variant, Vec2, synth, vec2,
     };
 }
