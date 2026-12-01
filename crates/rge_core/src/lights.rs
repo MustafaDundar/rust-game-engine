@@ -94,6 +94,25 @@ pub struct PointLight {
     pub shadow_color: Color,
     /// Occluders whose `occluder_light_mask` shares a bit with this cast shadows.
     pub shadow_item_cull_mask: u32,
+    /// Soft shadow edges (Godot's PCF filters).
+    pub shadow_filter: ShadowFilter,
+    /// Widens the soft edges of a PCF filter (0 and up, as in Godot).
+    pub shadow_filter_smooth: f32,
+}
+
+/// How shadow edges are filtered (Godot's `Light2D.ShadowFilter`). As in
+/// Godot, the soft edge is an angle around the light, so it widens with
+/// distance from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "scene", derive(serde::Serialize, serde::Deserialize))]
+pub enum ShadowFilter {
+    /// Hard edges.
+    #[default]
+    None,
+    /// 5 samples.
+    Pcf5,
+    /// 13 samples: softer.
+    Pcf13,
 }
 
 impl Default for PointLight {
@@ -109,6 +128,8 @@ impl Default for PointLight {
             shadow_enabled: false,
             shadow_color: Color::TRANSPARENT,
             shadow_item_cull_mask: 1,
+            shadow_filter: ShadowFilter::None,
+            shadow_filter_smooth: 0.0,
         }
     }
 }
@@ -165,13 +186,7 @@ impl SceneTree {
                             .map(|c| transform.transform_point2(c).distance(at))
                             .into_iter()
                             .fold(0.0, f32::max);
-                        shadow_casters.push((
-                            lights.len(),
-                            at,
-                            reach,
-                            l.shadow_item_cull_mask,
-                            l.shadow_color,
-                        ));
+                        shadow_casters.push((lights.len(), at, reach, l.as_ref().clone()));
                     }
                     lights.push(DrawItem {
                         transform,
@@ -192,40 +207,50 @@ impl SceneTree {
             return None;
         }
         if !shadow_casters.is_empty() {
-            let occluders: Vec<(Vec<Vec2>, &LightOccluder)> = order
-                .iter()
-                .filter_map(|&id| match &self.node(id)?.kind {
-                    NodeKind::LightOccluder2D(o)
-                        if self.is_visible_in_tree(id) && !self.is_in_canvas_layer(id) =>
+            // Every light-blocking edge in world space: (a, b, cull, light mask).
+            let mut edges: Vec<(Vec2, Vec2, CullMode, u32)> = Vec::new();
+            for &id in &order {
+                if !self.is_visible_in_tree(id) || self.is_in_canvas_layer(id) {
+                    continue;
+                }
+                let Some(n) = self.node(id) else { continue };
+                let g = n.global;
+                match &n.kind {
+                    NodeKind::LightOccluder2D(o) => {
+                        let points: Vec<Vec2> =
+                            o.polygon.iter().map(|&p| g.transform_point2(p)).collect();
+                        for (i, j) in o.edges() {
+                            edges.push((points[i], points[j], o.cull_mode, o.occluder_light_mask));
+                        }
+                    }
+                    NodeKind::TileMapLayer(t)
+                        if !t.tile_set.occluders.is_empty()
+                            || t.tile_set.terrains.iter().any(|t| t.occluder) =>
                     {
-                        let g = self.node(id)?.global;
-                        let points = o.polygon.iter().map(|&p| g.transform_point2(p)).collect();
-                        Some((points, &**o))
+                        let mask = t.tile_set.occlusion_light_mask;
+                        let cull = t.tile_set.occlusion_cull_mode;
+                        for (a, b) in t.occluder_edges() {
+                            let (a, b) = (g.transform_point2(a), g.transform_point2(b));
+                            edges.push((a, b, cull, mask));
+                        }
                     }
-                    _ => None,
-                })
-                .collect();
-            for (light, at, reach, mask, color) in shadow_casters {
+                    _ => {}
+                }
+            }
+            for (light, at, reach, l) in shadow_casters {
                 let mut triangles = Vec::new();
-                for (points, o) in &occluders {
-                    if o.occluder_light_mask & mask == 0 {
-                        continue;
-                    }
-                    for (i, j) in o.edges() {
-                        shadow_triangles(
-                            at,
-                            reach,
-                            points[i],
-                            points[j],
-                            o.cull_mode,
-                            &mut triangles,
-                        );
+                for &(a, b, cull, mask) in &edges {
+                    if mask & l.shadow_item_cull_mask != 0 {
+                        shadow_triangles(at, reach, a, b, cull, &mut triangles);
                     }
                 }
                 shadows.push(LightShadow {
                     light,
-                    color,
+                    color: l.shadow_color,
                     triangles,
+                    origin: at,
+                    filter: l.shadow_filter,
+                    filter_smooth: l.shadow_filter_smooth,
                 });
             }
         }

@@ -41,6 +41,18 @@ pub struct Terrain {
     pub name: String,
     pub origin: AtlasCoords,
     pub collision: TileCollision,
+    /// Its tiles block light from shadow-casting lights (whole tiles).
+    pub occluder: bool,
+}
+
+/// How a tile blocks light (Godot's per-tile occluder polygons).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TileOccluder {
+    /// The whole tile. Edges shared with other whole-tile occluders are
+    /// skipped, so a wall of tiles casts one shadow.
+    Full,
+    /// An outline in pixels, from the tile's top-left corner.
+    Polygon(Vec<Vec2>),
 }
 
 /// The tiles a [`TileMapLayer`] can use.
@@ -60,6 +72,16 @@ pub struct TileSet {
     pub custom_data_layers: Vec<(String, Variant)>,
     /// Custom data set on single tiles.
     pub custom_data: BTreeMap<AtlasCoords, BTreeMap<String, Variant>>,
+    /// Tiles that block light.
+    pub occluders: BTreeMap<AtlasCoords, TileOccluder>,
+    /// Lights whose `shadow_item_cull_mask` shares a bit with this cast
+    /// shadows from these tiles (Godot's occlusion layer `light_mask`).
+    pub occlusion_light_mask: u32,
+    /// Which occluder edges cast (Godot's `OccluderPolygon2D.cull_mode`).
+    /// Tile outlines run clockwise, so `CounterClockwise` keeps the tiles
+    /// themselves lit and starts shadows behind them; `Disabled` (Godot's
+    /// default) shades the tiles too.
+    pub occlusion_cull_mode: crate::CullMode,
 }
 
 /// Whether the cells showing an animated tile play in step (Godot's `TileAnimationMode`).
@@ -150,6 +172,9 @@ impl TileSet {
             animations: BTreeMap::new(),
             custom_data_layers: Vec::new(),
             custom_data: BTreeMap::new(),
+            occluders: BTreeMap::new(),
+            occlusion_light_mask: 1,
+            occlusion_cull_mode: crate::CullMode::Disabled,
         }
     }
 
@@ -239,8 +264,38 @@ impl TileSet {
             name: name.to_owned(),
             origin,
             collision,
+            occluder: false,
         });
         self
+    }
+
+    /// Makes the tiles of terrain `name` block light (whole tiles).
+    pub fn with_terrain_occluder(mut self, name: &str) -> Self {
+        if let Some(t) = self.terrains.iter_mut().find(|t| t.name == name) {
+            t.occluder = true;
+        }
+        self
+    }
+
+    /// Makes an atlas tile block light (Godot's occlusion layer polygons).
+    pub fn with_occluder(mut self, atlas: AtlasCoords, occluder: TileOccluder) -> Self {
+        self.occluders.insert(atlas, occluder);
+        self
+    }
+
+    /// How an atlas tile blocks light, including terrain tiles.
+    pub fn occluder_of(&self, atlas: AtlasCoords) -> Option<&TileOccluder> {
+        if let Some(o) = self.occluders.get(&atlas) {
+            return Some(o);
+        }
+        self.terrains
+            .iter()
+            .any(|t| {
+                t.occluder
+                    && (t.origin.0..t.origin.0 + 4).contains(&atlas.0)
+                    && (t.origin.1..t.origin.1 + 4).contains(&atlas.1)
+            })
+            .then_some(&TileOccluder::Full)
     }
 
     pub fn terrain_index(&self, name: &str) -> Option<usize> {
@@ -393,6 +448,59 @@ impl TileMapLayer {
             TileAnimationMode::RandomStartTimes => random_offset(cell, seed),
         };
         Some(anim.frame_atlas(atlas, anim.frame_at(time, offset)))
+    }
+
+    /// Light-blocking edges in the layer's local space: whole-tile occluders
+    /// give only the sides not shared with another whole-tile occluder.
+    pub fn occluder_edges(&self) -> Vec<(Vec2, Vec2)> {
+        let size = self.tile_size();
+        let full = |c: Cell| {
+            self.get_cell(c)
+                .and_then(|a| self.tile_set.occluder_of(a))
+                .is_some_and(|o| *o == TileOccluder::Full)
+        };
+        let mut edges = Vec::new();
+        let mut cells = self.used_cells();
+        cells.sort_unstable_by_key(|&(x, y)| (y, x));
+        for (x, y) in cells {
+            let Some(o) = self
+                .get_cell((x, y))
+                .and_then(|a| self.tile_set.occluder_of(a))
+            else {
+                continue;
+            };
+            let corner = Vec2::new(x as f32, y as f32) * size;
+            match o {
+                TileOccluder::Full => {
+                    let [tl, tr, br, bl] = [
+                        corner,
+                        corner + Vec2::new(size.x, 0.0),
+                        corner + size,
+                        corner + Vec2::new(0.0, size.y),
+                    ];
+                    // Clockwise on screen, each side checked against its neighbor.
+                    for (a, b, n) in [
+                        (tl, tr, (x, y - 1)),
+                        (tr, br, (x + 1, y)),
+                        (br, bl, (x, y + 1)),
+                        (bl, tl, (x - 1, y)),
+                    ] {
+                        if !full(n) {
+                            edges.push((a, b));
+                        }
+                    }
+                }
+                TileOccluder::Polygon(points) if points.len() >= 2 => {
+                    let n = points.len();
+                    let count = if n == 2 { 1 } else { n };
+                    for i in 0..count {
+                        edges.push((corner + points[i], corner + points[(i + 1) % n]));
+                    }
+                }
+                TileOccluder::Polygon(_) => {}
+            }
+        }
+        edges
     }
 
     pub fn get_cell_terrain(&self, cell: Cell) -> Option<&str> {

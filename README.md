@@ -521,8 +521,23 @@ Each edge facing a light throws a shadow wedge away from it; the renderer draws 
 its own, marks the wedges, and adds the rest to the light map, so shadows are pixel-sharp at any
 distance. `shadow_color` (transparent by default) sets what shadowed areas get instead,
 `shadow_item_cull_mask` / `occluder_light_mask` pick which lights an occluder blocks, `closed: false`
-makes an open line, and `cull_mode` decides whether the occluder's own area is shaded. Soft
-shadow filters (PCF) and normal maps are not supported yet.
+makes an open line, and `cull_mode` decides whether the occluder's own area is shaded.
+
+Soft shadows use Godot's filters: `shadow_filter: Pcf5` or `Pcf13` samples the shadow edge at
+angles around the light (as Godot's shadow atlas does), so the soft edge widens with distance;
+`shadow_filter_smooth` makes it wider. Tiles block light too, like Godot's TileSet occlusion
+layers:
+
+```ron
+tile_set: (texture: "tileset.png", tile_size: (16, 16),
+    occlusion_cull_mode: CounterClockwise,     // tiles stay lit, shadows start behind them
+    terrains: [(name: "stone", origin: (4, 0), collision: Solid, occluder: true)],
+    tiles: [(atlas: (1, 4), occluder_polygon: [(6, 0), (10, 0), (10, 16), (6, 16)])]),
+```
+
+Whole-tile occluders merge: sides shared by two of them are dropped, so a wall of tiles throws
+one shadow. In the `tilemap` example, N turns on night mode: torches (found through their
+`"light"` custom data) and the player's lantern cast soft shadows from the terrain.
 
 ### Tabs and item lists
 
@@ -773,7 +788,8 @@ handler never runs while another script is mutably borrowed.
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
 - [x] `AnimationPlayer` with value and method tracks
 - [x] 2D lighting: `CanvasModulate`, `PointLight2D` and `LightOccluder2D` shadows
-- [ ] Soft shadows (PCF), normal maps, `DirectionalLight2D`, tile occlusion
+- [x] Soft shadows (PCF5 / PCF13) and tiles that block light
+- [ ] Normal maps, `DirectionalLight2D`
 - [ ] More UI widgets (text selection and clipboard, `Tree`, `RichTextLabel`), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
@@ -818,7 +834,7 @@ Desteklenenler:
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
 - Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
-- 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile keskin gölgeler (kasalar, platformlar duvara gölge düşürür)
+- 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile gölgeler (kasalar, platformlar duvara gölge düşürür), Godot'daki gibi yumuşak gölge kenarları (PCF) ve ışığı engelleyen tile'lar (tilemap örneğinde N ile gece modu)
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır
 - Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)

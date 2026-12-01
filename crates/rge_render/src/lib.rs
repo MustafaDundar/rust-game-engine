@@ -103,6 +103,9 @@ struct Globals {
 /// to the light map: color where alpha is 0, color times the instance color
 /// where alpha is 1 (shadow).
 const SHADOW_COMPOSE: u32 = 4;
+/// [`SHADOW_COMPOSE`] with soft edges: 5 and 13 samples around the light.
+const SHADOW_COMPOSE_PCF5: u32 = 5;
+const SHADOW_COMPOSE_PCF13: u32 = 6;
 
 struct Target {
     view: wgpu::TextureView,
@@ -870,14 +873,29 @@ impl Renderer {
                         0.0
                     }
                 };
+                // Soft edges (Godot's PCF): samples spread around the light,
+                // `step` radians apart; Godot's shadow atlas gives a quarter
+                // turn 2048 texels, widened by `1 + filter_smooth`.
+                let (shape, step) = match shadow.filter {
+                    rge_core::ShadowFilter::None => (SHADOW_COMPOSE, 0.0),
+                    rge_core::ShadowFilter::Pcf5 => (SHADOW_COMPOSE_PCF5, 1.0),
+                    rge_core::ShadowFilter::Pcf13 => (SHADOW_COMPOSE_PCF13, 1.0),
+                };
+                let step = step * std::f32::consts::FRAC_PI_2 / 2048.0
+                    * (1.0 + shadow.filter_smooth.max(0.0));
+                // The light's position as texture coordinates of the light map;
+                // the shader reads it from the (constant) uv of this quad.
+                let at =
+                    (shadow.origin - list.camera_center) * list.camera_zoom + list.viewport * 0.5;
+                let at = at / list.viewport.max(Vec2::ONE);
                 let compose = self.instances.len() as u32;
                 self.instances.push(Instance {
                     basis: [list.viewport.x, 0.0, 0.0, list.viewport.y],
                     translation: [0.0, 0.0],
-                    shape: SHADOW_COMPOSE,
+                    shape,
                     _pad: 0,
-                    color: [k(0), k(1), k(2), 1.0],
-                    uv: [0.0, 0.0, 1.0, 1.0],
+                    color: [k(0), k(1), k(2), step],
+                    uv: [at.x, at.y, at.x, at.y],
                 });
                 shadowed.push((texture, light, triangles, compose));
             }

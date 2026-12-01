@@ -426,6 +426,12 @@ pub struct TileDesc {
     pub animation_mode: Option<crate::TileAnimationMode>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_data: BTreeMap<String, MetaValue>,
+    /// The whole tile blocks light.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub occluder: bool,
+    /// Or an outline that blocks light, in pixels from the tile's top-left corner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occluder_polygon: Vec<(f32, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -435,6 +441,9 @@ pub struct TerrainDesc {
     pub origin: (u32, u32),
     #[serde(default)]
     pub collision: CollisionDesc,
+    /// Its tiles block light (whole tiles).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub occluder: bool,
 }
 
 /// The tiles a `TileMapLayer` uses.
@@ -453,6 +462,12 @@ pub struct TileSetDesc {
     /// Custom data layers and the value of tiles that don't set them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_data_layers: BTreeMap<String, MetaValue>,
+    /// Lights (by `shadow_item_cull_mask`) the tiles' occluders block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occlusion_light_mask: Option<u32>,
+    /// Which edges of the tiles' occluders cast shadows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occlusion_cull_mode: Option<crate::CullMode>,
 }
 
 /// A legend entry: atlas coordinates `(x, y)` or a terrain name `"grass"`.
@@ -641,6 +656,10 @@ pub struct NodeDesc {
     pub shadow_color: Option<ColorValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow_item_cull_mask: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_filter: Option<crate::ShadowFilter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_filter_smooth: Option<f32>,
 
     // LightOccluder2D (its polygon is `points`)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1489,6 +1508,8 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             l.shadow_enabled = d.shadow_enabled.unwrap_or(false);
             l.shadow_color = color(&d.shadow_color, Color::TRANSPARENT)?;
             l.shadow_item_cull_mask = d.shadow_item_cull_mask.unwrap_or(1);
+            l.shadow_filter = d.shadow_filter.unwrap_or_default();
+            l.shadow_filter_smooth = d.shadow_filter_smooth.unwrap_or(0.0);
             NodeKind::PointLight2D(Box::new(l))
         }
         "LightOccluder2D" => {
@@ -1779,10 +1800,22 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 for (name, value) in &t.custom_data {
                     set.set_custom_data(t.atlas, name, Variant::from(value));
                 }
+                if t.occluder {
+                    set = set.with_occluder(t.atlas, crate::TileOccluder::Full);
+                } else if !t.occluder_polygon.is_empty() {
+                    let points = t.occluder_polygon.iter().map(|&(x, y)| Vec2::new(x, y));
+                    set =
+                        set.with_occluder(t.atlas, crate::TileOccluder::Polygon(points.collect()));
+                }
             }
             for t in &ts.terrains {
                 set = set.with_terrain(&t.name, t.origin, t.collision.into());
+                if t.occluder {
+                    set = set.with_terrain_occluder(&t.name);
+                }
             }
+            set.occlusion_light_mask = ts.occlusion_light_mask.unwrap_or(1);
+            set.occlusion_cull_mode = ts.occlusion_cull_mode.unwrap_or_default();
             let mut layer = TileMapLayer::new(set);
             layer.collision_layer = d.collision_layer.unwrap_or(1);
             layer.modulate = color(&d.color, Color::WHITE)?;
@@ -2149,6 +2182,10 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                 .then(|| ColorValue::from_color(l.shadow_color));
             d.shadow_item_cull_mask =
                 (l.shadow_item_cull_mask != 1).then_some(l.shadow_item_cull_mask);
+            d.shadow_filter =
+                (l.shadow_filter != crate::ShadowFilter::None).then_some(l.shadow_filter);
+            d.shadow_filter_smooth =
+                (l.shadow_filter_smooth != 0.0).then_some(l.shadow_filter_smooth);
         }
         NodeKind::LightOccluder2D(o) => {
             d.points = o.polygon.iter().map(|q| t2(*q)).collect();
@@ -2435,6 +2472,15 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                         d.animation_mode =
                             (a.mode != crate::TileAnimationMode::Default).then_some(a.mode);
                     }
+                    for (atlas, o) in &ts.occluders {
+                        let d = tile(&mut tiles, *atlas);
+                        match o {
+                            crate::TileOccluder::Full => d.occluder = true,
+                            crate::TileOccluder::Polygon(p) => {
+                                d.occluder_polygon = p.iter().map(|v| (v.x, v.y)).collect();
+                            }
+                        }
+                    }
                     for (atlas, data) in &ts.custom_data {
                         tile(&mut tiles, *atlas).custom_data = data
                             .iter()
@@ -2443,6 +2489,10 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                     }
                     tiles.into_values().collect()
                 },
+                occlusion_light_mask: (ts.occlusion_light_mask != 1)
+                    .then_some(ts.occlusion_light_mask),
+                occlusion_cull_mode: (ts.occlusion_cull_mode != crate::CullMode::Disabled)
+                    .then_some(ts.occlusion_cull_mode),
                 custom_data_layers: ts
                     .custom_data_layers
                     .iter()
@@ -2455,6 +2505,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                         name: t.name.clone(),
                         origin: t.origin,
                         collision: t.collision.into(),
+                        occluder: t.occluder,
                     })
                     .collect(),
             });

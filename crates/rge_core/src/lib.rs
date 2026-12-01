@@ -74,7 +74,7 @@ pub use input::{
 };
 pub use item_list::{ItemList, ListItem, SelectMode};
 pub use joints::{Joint, JointKind};
-pub use lights::{CullMode, LightOccluder, PointLight};
+pub use lights::{CullMode, LightOccluder, PointLight, ShadowFilter};
 pub use math::{Color, Transform2D};
 pub use node::{
     AnimatedSprite, Button, ButtonStyle, Node, NodeData, NodeKind, Shape2D, SpriteAnimation,
@@ -93,7 +93,7 @@ pub use text::{FontId, Fonts, HAlign, PlacedGlyph};
 pub use texture::{TextureId, TextureUpload, Textures};
 pub use tilemap::{
     AtlasCoords, Cell, Terrain, TileAnimation, TileAnimationMode, TileChoice, TileCollider,
-    TileCollision, TileMapLayer, TileSet,
+    TileCollision, TileMapLayer, TileOccluder, TileSet,
 };
 pub use touch::{TouchJoystick, TouchPhase, TouchPoint, TouchScreenButton, TouchVisibility};
 pub use tween::{Ease, Trans, TweenBuilder, TweenId, TweenProperty, TweenValue, ease};

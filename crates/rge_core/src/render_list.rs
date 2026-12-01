@@ -79,6 +79,10 @@ pub struct LightShadow {
     /// The light's `shadow_color`: what shadowed areas get instead.
     pub color: Color,
     pub triangles: Vec<DrawItem>,
+    /// Where the shadows come from (the light's position), in world space.
+    pub origin: Vec2,
+    pub filter: crate::ShadowFilter,
+    pub filter_smooth: f32,
 }
 
 impl DrawList {

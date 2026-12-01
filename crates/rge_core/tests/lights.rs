@@ -320,3 +320,144 @@ fn shadows_load_and_save_in_scene_files() {
         assert!(saved.contains(needle), "missing {needle} in {saved}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Tiles that block light, soft shadows
+// ---------------------------------------------------------------------------
+
+use rge_core::{ShadowFilter, TileCollision, TileMapLayer, TileOccluder, TileSet};
+
+#[test]
+fn tiles_block_light_with_merged_edges() {
+    let set = TileSet::new(TextureId::WHITE, (16, 16), (8, 5))
+        .with_terrain("stone", (4, 0), TileCollision::Solid)
+        .with_terrain_occluder("stone")
+        // A post: a 4 px wide outline in the middle of the tile.
+        .with_occluder(
+            (1, 4),
+            TileOccluder::Polygon(vec![
+                vec2(6.0, 0.0),
+                vec2(10.0, 0.0),
+                vec2(10.0, 16.0),
+                vec2(6.0, 16.0),
+            ]),
+        );
+    let mut layer = TileMapLayer::new(set);
+    // A 3 x 2 block of stone: one outline of 10 tile sides, not 24.
+    let block: Vec<_> = (0..3)
+        .flat_map(|x| (0..2).map(move |y| (x + 5, y)))
+        .collect();
+    layer.set_cells_terrain(&block, 0);
+    assert_eq!(layer.occluder_edges().len(), 10);
+    layer.set_cell((0, 0), (1, 4));
+    assert_eq!(layer.occluder_edges().len(), 14, "plus the post's 4 sides");
+    layer.set_cell((1, 0), (0, 4)); // no occluder
+    assert_eq!(layer.occluder_edges().len(), 14);
+
+    // A light left of the block: the area right of it is dark.
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    tree.add_child(
+        root,
+        Node::point_light("Lamp", 300.0, Color::WHITE)
+            .with_position(vec2(40.0, 16.0))
+            .with_light(|l| l.shadow_enabled = true),
+    );
+    tree.add_child(root, Node::tilemap("Map", layer));
+    tree.process_step(0.016);
+    let lighting = tree.draw_list().lighting.unwrap();
+    assert!(
+        shaded(&lighting, vec2(160.0, 16.0)),
+        "behind the stone block"
+    );
+    assert!(shaded(&lighting, vec2(100.0, 16.0)), "inside it");
+    assert!(
+        !shaded(&lighting, vec2(60.0, 16.0)),
+        "between the light and the block"
+    );
+    assert!(
+        !shaded(&lighting, vec2(160.0, 100.0)),
+        "below the block's shadow"
+    );
+    // The post at x 6..10 shades the light's left.
+    assert!(shaded(&lighting, vec2(2.0, 16.0)));
+}
+
+#[test]
+fn shadows_carry_their_filter() {
+    let mut tree = lit_scene(
+        true,
+        Node::light_occluder("Box", square(10.0)).with_position(vec2(100.0, 0.0)),
+    );
+    let lamp = tree.get_node("/root/Lamp").unwrap();
+    {
+        let l = tree.point_light_mut(lamp).unwrap();
+        l.shadow_filter = ShadowFilter::Pcf13;
+        l.shadow_filter_smooth = 4.0;
+    }
+    tree.process_step(0.016);
+    let lighting = tree.draw_list().lighting.unwrap();
+    let s = &lighting.shadows[0];
+    assert_eq!(
+        (s.filter, s.filter_smooth, s.origin),
+        (ShadowFilter::Pcf13, 4.0, Vec2::ZERO)
+    );
+}
+
+#[cfg(feature = "scene")]
+#[test]
+fn tile_occluders_and_filters_in_scene_files() {
+    use rge_core::PackedScene;
+    let dir = std::env::temp_dir().join("rge_tile_occluders");
+    std::fs::create_dir_all(&dir).unwrap();
+    image::RgbaImage::from_pixel(128, 80, image::Rgba([255; 4]))
+        .save(dir.join("t.png"))
+        .unwrap();
+    let text = r#"(
+        name: "Level", type: "Node2D",
+        children: [
+            (name: "Lamp", type: "PointLight2D", shadow_enabled: true, shadow_filter: Pcf5,
+             shadow_filter_smooth: 3),
+            (name: "Map", type: "TileMapLayer",
+             tile_set: (texture: "t.png", tile_size: (16, 16), occlusion_light_mask: 3,
+                        terrains: [(name: "stone", origin: (4, 0), collision: Solid, occluder: true)],
+                        tiles: [(atlas: (0, 4), occluder: true),
+                                (atlas: (1, 4), occluder_polygon: [(6, 0), (10, 0), (10, 16), (6, 16)])]),
+             cells: [(0, 0, 0, 4), (1, 0, 1, 4)]),
+        ],
+    )"#;
+    let scene = PackedScene::parse(text, &dir).unwrap();
+    let mut tree = SceneTree::new();
+    let node = scene.instantiate(&mut tree).unwrap();
+    let root = tree.root();
+    let level = tree.add_child(root, node);
+    let map = tree.get_node_from(level, "Map").unwrap();
+    let set = &tree.tilemap(map).unwrap().tile_set;
+    assert_eq!(set.occluder_of((0, 4)), Some(&TileOccluder::Full));
+    assert_eq!(
+        set.occluder_of((5, 1)),
+        Some(&TileOccluder::Full),
+        "a stone terrain tile"
+    );
+    assert!(matches!(set.occluder_of((1, 4)), Some(TileOccluder::Polygon(p)) if p.len() == 4));
+    assert_eq!(set.occlusion_light_mask, 3);
+    let lamp = tree
+        .point_light(tree.get_node_from(level, "Lamp").unwrap())
+        .unwrap();
+    assert_eq!(
+        (lamp.shadow_filter, lamp.shadow_filter_smooth),
+        (ShadowFilter::Pcf5, 3.0)
+    );
+    let saved = PackedScene::pack(&tree, level, &dir)
+        .unwrap()
+        .to_ron()
+        .unwrap();
+    for needle in [
+        "shadow_filter: Pcf5",
+        "occluder: true",
+        "occluder_polygon:",
+        "occlusion_light_mask: 3",
+    ] {
+        assert!(saved.contains(needle), "missing {needle} in {saved}");
+    }
+}

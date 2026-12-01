@@ -10,9 +10,12 @@
             tile_set: (
                 texture: "../assets/tileset.png", tile_size: (16, 16),
                 tiles: [(atlas: (0, 4), collision: OneWay)],
+                // In night mode (N) the ground and walls block torch and lantern light.
+                // CounterClockwise: tiles stay lit and their shadows start behind them.
+                occlusion_cull_mode: CounterClockwise,
                 terrains: [
-                    (name: "grass", origin: (0, 0), collision: Solid),
-                    (name: "stone", origin: (4, 0), collision: Solid),
+                    (name: "grass", origin: (0, 0), collision: Solid, occluder: true),
+                    (name: "stone", origin: (4, 0), collision: Solid, occluder: true),
                 ],
             ),
             legend: {"G": "grass", "S": "stone", "=": (0, 4)},
@@ -43,7 +46,9 @@
                 tiles: [
                     (atlas: (0, 4), collision: OneWay),
                     // A flickering torch: 4 frames after (0, 5); each torch starts at its own time.
-                    (atlas: (0, 5), animation_frames: [0.12, 0.12, 0.12, 0.12], animation_mode: RandomStartTimes),
+                    // Its "light" custom data tells the game script to put a light there at night.
+                    (atlas: (0, 5), animation_frames: [0.12, 0.12, 0.12, 0.12], animation_mode: RandomStartTimes,
+                     custom_data: {"light": true}),
                 ],
                 terrains: [
                     (name: "grass", origin: (0, 0), collision: Solid),
@@ -135,7 +140,14 @@
             (name: "Body", type: "Circle2D", radius: 14, color: "#f4a261"),
             (name: "EyeL", type: "Circle2D", radius: 3, color: "#1d3557", position: (-5, -4)),
             (name: "EyeR", type: "Circle2D", radius: 3, color: "#1d3557", position: (6, -4)),
+            // Night mode: a lantern with soft shadows (PCF13).
+            (name: "Lantern", type: "PointLight2D", radius: 260, color: "#ffe2b0", energy: 1.2,
+             shadow_enabled: true, shadow_filter: Pcf13, shadow_filter_smooth: 6,
+             visible: false, groups: ["night"]),
          ]),
+
+        // Night mode: darkens everything but the HUD.
+        (name: "Night", type: "CanvasModulate", color: "#1b1f3a", visible: false, groups: ["night"]),
 
         (name: "Cursor", type: "ColorRect", size: (32, 32), color: "#ffffff30", z_index: 10),
 
@@ -143,7 +155,7 @@
             (name: "Gems", type: "Label", text: "Gems: 0", font_size: 24, position: (16, 12)),
             (name: "Help", type: "Label", font_size: 16, color: "#e0e7ff", anchor: (0.5, 0.0), position: (0, 16),
              align: "center",
-             text: "A/D or stick move · Space/A jump · Down+jump drop · F3 stats · F4 shapes\nLeft click: grass · Shift+click: stone · Right click: erase · Edit tile_level.ron to hot reload"),
+             text: "A/D or stick move · Space/A jump · Down+jump drop · N night · F3 stats · F4 shapes\nLeft click: grass · Shift+click: stone · Right click: erase · Edit tile_level.ron to hot reload"),
             (name: "Cell", type: "Label", font_size: 16, color: "#c7d2fe", anchor: (1.0, 0.0), position: (-16, 14),
              align: "right", text: ""),
             (name: "Message", type: "Label", font_size: 22, anchor: (0.5, 1.0), position: (0, -44),

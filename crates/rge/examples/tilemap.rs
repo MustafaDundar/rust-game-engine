@@ -4,15 +4,16 @@
 //! support, the F3/F4 debug overlay, merged tile collision, jump-through planks, a
 //! decoration layer with animated torches, spike and lava tiles found through their
 //! custom data, painting tiles with the mouse at runtime, slimes that patrol with
-//! RayCast2D, and hot reloading: save the .ron file while the game runs and the
-//! level reloads automatically.
+//! RayCast2D, a night mode (N) where the terrain blocks the light of torches and
+//! the player's lantern, and hot reloading: save the .ron file while the game
+//! runs and the level reloads automatically.
 //!
 //! Run with: `cargo run --example tilemap`
 
 use std::path::PathBuf;
 
 use rge::prelude::*;
-use rge::rge_core::{FileWatcher, PackedScene};
+use rge::rge_core::{FileWatcher, PackedScene, ShadowFilter};
 
 fn scenes_dir() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/scenes"))
@@ -257,6 +258,9 @@ struct Game {
     level: Option<NodeId>,
     gems: u32,
     watcher: Option<FileWatcher>,
+    night: bool,
+    torches: Vec<NodeId>,
+    time: f32,
 }
 
 impl Game {
@@ -313,7 +317,56 @@ impl Game {
         if let Some(player) = self.node(ctx, "Player") {
             ctx.connect(player, "died", "on_died");
         }
+        self.add_torch_lights(ctx, level);
+        self.set_night(ctx, self.night);
         self.text(ctx, "Message", message);
+    }
+
+    /// A shadow-casting light over every decoration tile whose custom data
+    /// says `"light": true` (the animated torches).
+    fn add_torch_lights(&mut self, ctx: &mut Ctx, level: NodeId) {
+        self.torches.clear();
+        let Some(decor) = self.node(ctx, "Decor") else {
+            return;
+        };
+        let g = ctx.tree.global_transform(decor);
+        let Some(map) = ctx.tree.tilemap(decor) else {
+            return;
+        };
+        let spots: Vec<Vec2> = map
+            .used_cells()
+            .into_iter()
+            .filter(|&c| {
+                map.get_cell_custom_data(c, "light")
+                    .is_some_and(|v| *v == Variant::Bool(true))
+            })
+            // The flame is near the top of the tile.
+            .map(|c| g.transform_point2(map.map_to_local(c) + vec2(0.0, -4.0)))
+            .collect();
+        for (i, at) in spots.into_iter().enumerate() {
+            let light = Node::point_light(format!("TorchLight{i}"), 200.0, Color::hex(0xffa64d))
+                .with_position(at)
+                .with_light(|l| {
+                    l.energy = 1.5;
+                    l.shadow_enabled = true;
+                    l.shadow_filter = ShadowFilter::Pcf13;
+                    l.shadow_filter_smooth = 4.0;
+                })
+                .with_group("night");
+            let id = ctx.tree.add_child(level, light);
+            self.torches.push(id);
+        }
+    }
+
+    fn set_night(&mut self, ctx: &mut Ctx, night: bool) {
+        self.night = night;
+        // The sky is the clear color, which lighting doesn't touch.
+        ctx.tree.clear_color = Color::hex(if night { 0x0b1020 } else { 0x7ec8e3 });
+        for id in ctx.tree.get_nodes_in_group("night") {
+            if let Some(n) = ctx.tree.node_mut(id) {
+                n.visible = night;
+            }
+        }
     }
 
     fn paint(&mut self, ctx: &mut Ctx) {
@@ -371,6 +424,20 @@ impl Script for Game {
             self.load(ctx, "Reloaded: the file changed on disk");
         }
         self.paint(ctx);
+        if ctx.input().is_key_just_pressed(Key::N) {
+            let night = !self.night;
+            self.set_night(ctx, night);
+        }
+        // Torches flicker: two waves at different speeds for each.
+        self.time += delta;
+        if self.night {
+            for (i, &id) in self.torches.iter().enumerate() {
+                let t = self.time + i as f32 * 1.7;
+                if let Some(l) = ctx.tree.point_light_mut(id) {
+                    l.energy = 1.5 + 0.15 * (t * 13.0).sin() + 0.1 * (t * 7.3).sin();
+                }
+            }
+        }
         if ctx.input().is_action_just_pressed("ui_cancel") {
             ctx.tree.quit();
         }
