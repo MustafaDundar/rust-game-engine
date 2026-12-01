@@ -161,8 +161,9 @@ pub enum NodeKind {
     ColorRect { size: Vec2, color: Color },
     /// A filled, anti-aliased circle centered on the node.
     Circle2D { radius: f32, color: Color },
-    /// Makes the view follow this node when `current` is true. `zoom > 1` zooms in.
-    Camera2D { zoom: Vec2, current: bool },
+    /// Makes the view follow this node when `current` is true. Supports zoom,
+    /// limits, smoothing, drag margins, offset and shake (see [`crate::Camera`]).
+    Camera2D(Box<crate::Camera>),
     /// Detects overlaps. Emits `area_entered` / `area_exited` for other areas and
     /// `body_entered` / `body_exited` for physics bodies on layers in `collision_mask`.
     Area2D {
@@ -237,7 +238,7 @@ impl NodeKind {
             NodeKind::Sprite2D { .. } => "Sprite2D",
             NodeKind::ColorRect { .. } => "ColorRect",
             NodeKind::Circle2D { .. } => "Circle2D",
-            NodeKind::Camera2D { .. } => "Camera2D",
+            NodeKind::Camera2D(_) => "Camera2D",
             NodeKind::Area2D { .. } => "Area2D",
             NodeKind::StaticBody2D { .. } => "StaticBody2D",
             NodeKind::CharacterBody2D(_) => "CharacterBody2D",
@@ -379,13 +380,12 @@ impl Node {
     }
 
     pub fn camera(name: impl Into<String>) -> Self {
-        Self::new(
-            name,
-            NodeKind::Camera2D {
-                zoom: Vec2::ONE,
-                current: true,
-            },
-        )
+        Self::new(name, NodeKind::Camera2D(Box::default()))
+    }
+
+    /// A camera with custom settings.
+    pub fn camera_with(name: impl Into<String>, camera: crate::Camera) -> Self {
+        Self::new(name, NodeKind::Camera2D(Box::new(camera)))
     }
 
     pub fn area(name: impl Into<String>, shape: Shape2D) -> Self {

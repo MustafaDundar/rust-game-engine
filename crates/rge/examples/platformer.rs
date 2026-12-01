@@ -123,6 +123,13 @@ impl Script for Player {
             ctx.play_sound(self.sounds.fall);
             ctx.set_position(START);
             ctx.body().velocity = Vec2::ZERO;
+            if let Some(cam) = ctx
+                .get_node("Camera")
+                .and_then(|id| ctx.tree.camera_mut(id))
+            {
+                cam.reset_smoothing();
+                cam.shake(12.0, 0.3);
+            }
             ctx.emit_signal("fell", []);
         }
     }
@@ -197,27 +204,6 @@ impl Script for Coin {
             "remove" => ctx.queue_free(),
             _ => {}
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Camera: follows the player smoothly and stays inside the level.
-// ---------------------------------------------------------------------------
-
-struct FollowCamera;
-
-impl Script for FollowCamera {
-    fn process(&mut self, ctx: &mut Ctx, delta: f32) {
-        let Some(player) = ctx.tree.get_nodes_in_group("player").first().copied() else {
-            return;
-        };
-        let target = ctx.tree.global_transform(player).translation + vec2(0.0, -60.0);
-        let half = ctx.tree.viewport_size() * 0.5;
-        let target = target.clamp(half, vec2(LEVEL_WIDTH - half.x, 640.0 - half.y).max(half));
-        let pos = ctx.position();
-        // Frame-rate independent smoothing.
-        let t = 1.0 - (-8.0 * delta).exp();
-        ctx.set_position(pos + (target - pos) * t);
     }
 }
 
@@ -472,6 +458,13 @@ fn main() {
             ),
         };
 
+        let mut camera = Camera {
+            position_smoothing_enabled: true,
+            position_smoothing_speed: 8.0,
+            ..Default::default()
+        };
+        camera.set_limits(0.0, -2000.0, LEVEL_WIDTH, 640.0);
+        tree.input.add_action("jump", [GamepadButton::South]);
         let ground = Color::hex(0x6a994e);
         let stone = Color::hex(0x7f8a99);
         let wood = Color::hex(0xb5835a);
@@ -544,15 +537,14 @@ fn main() {
                 air_time: 0.0,
                 jump_buffer: f32::INFINITY,
             })
-            .with_child(
+            .with_children([
                 Node::animated_sprite("Sprite", slime_tex, vec2(48.0, 48.0), 6, 1)
                     .with_animation("idle", [0, 1, 2, 3], 7.0, true)
                     .with_animation("jump", [4, 5], 8.0, false)
                     .with_position(vec2(0.0, -9.0)),
-            ),
-            Node::camera("Camera")
-                .with_position(vec2(512.0, 320.0))
-                .with_script(FollowCamera),
+                // Built-in Camera2D: follows its parent, smoothed and kept inside the level.
+                Node::camera_with("Camera", camera).with_position(vec2(0.0, -60.0)),
+            ]),
         ];
         let coins = [
             (650.0, 450.0),

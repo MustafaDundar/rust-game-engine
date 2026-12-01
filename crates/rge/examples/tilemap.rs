@@ -1,6 +1,7 @@
 //! Tilemap — a level drawn with TileMapLayer from `examples/scenes/tile_level.ron`.
 //!
-//! Shows terrain auto-tiling, merged tile collision, jump-through planks, a
+//! Shows terrain auto-tiling, a smoothed Camera2D with limits and shake, gamepad
+//! support, the F3/F4 debug overlay, merged tile collision, jump-through planks, a
 //! decoration layer, spike tiles checked from script, painting tiles with the
 //! mouse at runtime, and hot reloading: save the .ron file while the game runs
 //! and the level reloads automatically.
@@ -30,6 +31,14 @@ impl Player {
     fn respawn(&self, ctx: &mut Ctx, why: &str) {
         ctx.set_position(vec2(150.0, 440.0));
         ctx.body().velocity = Vec2::ZERO;
+        if let Some(cam) = ctx
+            .get_node("Camera")
+            .and_then(|id| ctx.tree.camera_mut(id))
+        {
+            // Jump straight back instead of gliding across the level, then shake.
+            cam.reset_smoothing();
+            cam.shake(14.0, 0.35);
+        }
         ctx.emit_signal("died", [Variant::from(why)]);
     }
 }
@@ -90,36 +99,6 @@ impl Script for Player {
         if ctx.position().y > 1000.0 {
             self.respawn(ctx, "You fell!");
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Camera following the player, clamped to the Ground layer's used area.
-// ---------------------------------------------------------------------------
-
-#[derive(Default)]
-struct FollowCamera;
-
-impl Script for FollowCamera {
-    fn process(&mut self, ctx: &mut Ctx, delta: f32) {
-        let (Some(player), Some(ground)) = (ctx.get_node("../Player"), ctx.get_node("../Ground"))
-        else {
-            return;
-        };
-        let target = ctx.tree.global_transform(player).translation;
-        let g = ctx.tree.global_transform(ground);
-        let Some(((x0, y0), (x1, y1))) = ctx.tree.tilemap(ground).and_then(|t| t.used_rect())
-        else {
-            return;
-        };
-        let tile = ctx.tree.tilemap(ground).unwrap().tile_size();
-        let world_min = g.transform_point2(vec2(x0 as f32, y0 as f32) * tile);
-        let world_max = g.transform_point2(vec2(x1 as f32, y1 as f32) * tile);
-        let half = ctx.tree.viewport_size() * 0.5;
-        let target = target.clamp(world_min + half, (world_max - half).max(world_min + half));
-        let t = 1.0 - (-10.0 * delta).exp();
-        let pos = ctx.position();
-        ctx.set_position(pos + (target - pos) * t);
     }
 }
 
@@ -330,9 +309,9 @@ fn main() {
     let result = rge::run(config, |tree| {
         tree.clear_color = Color::hex(0x7ec8e3);
         tree.input.add_action("jump", [Key::Space, Key::W, Key::Up]);
+        tree.input.add_action("jump", [GamepadButton::South]);
         let burst = PackedScene::load(scenes_dir().join("burst.ron")).expect("burst.ron");
         tree.scripts.register::<Player>("Player");
-        tree.scripts.register::<FollowCamera>("FollowCamera");
         tree.scripts.register::<AutoFree>("AutoFree");
         tree.scripts.register_with("Coin", move || Coin {
             burst: burst.clone(),

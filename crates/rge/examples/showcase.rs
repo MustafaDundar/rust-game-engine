@@ -64,12 +64,12 @@ impl Script for Controller {
     fn process(&mut self, ctx: &mut Ctx, delta: f32) {
         // Zoom the camera with Q/E. The HUD stays the same size.
         let zoom_dir = ctx.input().get_axis("zoom_out", "zoom_in");
-        if let Some(NodeKind::Camera2D { zoom, .. }) = ctx
+        if let Some(cam) = ctx
             .get_node("Camera")
-            .and_then(|id| ctx.tree.node_mut(id))
-            .map(|n| &mut n.kind)
+            .and_then(|id| ctx.tree.camera_mut(id))
         {
-            *zoom = (*zoom * (1.0 + zoom_dir * delta)).clamp(Vec2::splat(0.4), Vec2::splat(3.0));
+            cam.zoom =
+                (cam.zoom * (1.0 + zoom_dir * delta)).clamp(Vec2::splat(0.4), Vec2::splat(3.0));
         }
 
         let world = ctx.tree.global_mouse_position();

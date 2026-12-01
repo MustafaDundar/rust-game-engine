@@ -20,6 +20,8 @@
 
 mod audio;
 mod body;
+mod camera;
+mod debug;
 mod input;
 mod math;
 mod node;
@@ -39,8 +41,10 @@ mod watch;
 
 pub use audio::{Audio, AudioCommand, SoundId, SoundSource, synth};
 pub use body::{CharacterBody, MotionMode, SlideCollision};
+pub use camera::{Camera, CameraState};
+pub use debug::DebugOverlay;
 pub use glam::{Affine2, Vec2, vec2};
-pub use input::{Input, InputEvent, Key, MouseButton};
+pub use input::{AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton};
 pub use math::{Color, Transform2D};
 pub use node::{AnimatedSprite, Button, Node, NodeData, NodeKind, Shape2D, SpriteAnimation};
 pub use particles::{EmissionShape, Particles};
@@ -61,8 +65,8 @@ pub use watch::FileWatcher;
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Color, Ctx, Ease, FontId, HAlign, Input, Key, MouseButton, Node, NodeId, NodeKind,
-        SceneTree, Script, Shape2D, SoundId, TextureId, Trans, Transform2D, Variant, Vec2, synth,
-        vec2,
+        Camera, Color, Ctx, Ease, FontId, GamepadAxis, GamepadButton, HAlign, Input, Key,
+        MouseButton, Node, NodeId, NodeKind, SceneTree, Script, Shape2D, SoundId, TextureId, Trans,
+        Transform2D, Variant, Vec2, synth, vec2,
     };
 }

@@ -280,3 +280,49 @@ fn builder_connections_can_point_at_later_siblings() {
     tree.flush_signals();
     assert!(log.borrow().iter().any(|l| l == "Listener:on_pressed:None"));
 }
+
+/// Regression: with frames faster than physics, a jump pressed on a frame that has
+/// no physics tick used to be lost (the "just pressed" flag was cleared first).
+#[test]
+fn just_pressed_reaches_physics_even_when_frames_outrun_ticks() {
+    struct Jumper {
+        jumps: u32,
+        frame_presses: u32,
+    }
+    impl Script for Jumper {
+        fn physics_process(&mut self, ctx: &mut Ctx, _delta: f32) {
+            if ctx.input().is_action_just_pressed("ui_accept") {
+                self.jumps += 1;
+            }
+        }
+        fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
+            if ctx.input().is_action_just_pressed("ui_accept") {
+                self.frame_presses += 1;
+            }
+        }
+    }
+    let mut tree = SceneTree::new();
+    let j = tree.add_child(
+        tree.root(),
+        Node::node("J").with_script(Jumper {
+            jumps: 0,
+            frame_presses: 0,
+        }),
+    );
+    // Frame 1: key goes down, no physics tick this frame (240 Hz screen).
+    tree.input.press(Key::Space);
+    tree.process_step(1.0 / 240.0);
+    tree.input.end_frame();
+    // Frame 2: the key is released again before any tick (a quick tap).
+    tree.input.release(Key::Space);
+    tree.process_step(1.0 / 240.0);
+    tree.input.end_frame();
+    // Frame 3 finally has two physics ticks: only the first one sees the press.
+    tree.physics_step(1.0 / 60.0);
+    tree.physics_step(1.0 / 60.0);
+    tree.process_step(1.0 / 240.0);
+    tree.input.end_frame();
+    let s = tree.script_mut::<Jumper>(j).unwrap();
+    assert_eq!(s.jumps, 1, "the tap reached physics exactly once");
+    assert_eq!(s.frame_presses, 1, "and process saw it exactly once");
+}

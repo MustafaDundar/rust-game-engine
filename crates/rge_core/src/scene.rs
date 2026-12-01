@@ -61,11 +61,14 @@ pub struct SceneTree {
     pub audio: Audio,
     /// Script types that scene files can refer to by name.
     pub scripts: crate::ScriptRegistry,
+    /// FPS counter and collision shape display (F3 / F4).
+    pub debug: crate::DebugOverlay,
     pub(crate) tweens: Vec<crate::tween::Tween>,
     pub(crate) next_tween_id: u64,
     /// Background color of the window.
     pub clear_color: Color,
     viewport_size: Vec2,
+    last_camera: Option<NodeId>,
     time: f64,
     quit_requested: bool,
     window_title: Option<String>,
@@ -118,10 +121,12 @@ impl SceneTree {
             fonts: Fonts::default(),
             audio: Audio::default(),
             scripts: crate::ScriptRegistry::default(),
+            debug: crate::DebugOverlay::default(),
             tweens: Vec::new(),
             next_tween_id: 0,
             clear_color: Color::hex(0x1e1e24),
             viewport_size: Vec2::new(1280.0, 720.0),
+            last_camera: None,
             time: 0.0,
             quit_requested: false,
             window_title: None,
@@ -640,6 +645,7 @@ impl SceneTree {
 
     /// One fixed-rate physics step: scripts, transforms, area overlaps.
     pub fn physics_step(&mut self, delta: f32) {
+        self.input.in_physics = true;
         self.flush_ready();
         self.update_transforms();
         for id in self.active_nodes() {
@@ -653,10 +659,14 @@ impl SceneTree {
         self.flush_signals();
         self.flush_ready();
         self.flush_free();
+        self.input.in_physics = false;
+        self.input.end_physics_step();
     }
 
     /// One rendered frame: timers and `process` callbacks.
     pub fn process_step(&mut self, delta: f32) {
+        self.debug.record_frame(delta);
+        self.handle_debug_hotkeys();
         self.flush_ready();
         self.update_timers(delta);
         self.update_animations(delta);
@@ -674,6 +684,7 @@ impl SceneTree {
         self.flush_ready();
         self.flush_free();
         self.update_transforms();
+        self.update_cameras(delta);
         self.time += delta as f64;
     }
 
@@ -962,24 +973,56 @@ impl SceneTree {
     /// The active camera, if any: the first `Camera2D` with `current == true` in tree order.
     pub fn current_camera(&self) -> Option<NodeId> {
         self.tree_order().into_iter().find(|&id| {
-            matches!(
-                self.node(id).map(|n| &n.kind),
-                Some(NodeKind::Camera2D { current: true, .. })
-            )
+            matches!(self.node(id).map(|n| &n.kind), Some(NodeKind::Camera2D(c)) if c.current)
         })
     }
 
-    fn camera_view(&self) -> (Vec2, Vec2) {
-        match self.current_camera().and_then(|c| self.node(c)) {
-            Some(cam) => {
-                let zoom = match cam.kind {
-                    NodeKind::Camera2D { zoom, .. } => zoom.max(Vec2::splat(1e-4)),
-                    _ => Vec2::ONE,
-                };
-                (cam.global.translation, zoom)
+    /// Borrows a `Camera2D`'s settings.
+    pub fn camera_mut(&mut self, id: NodeId) -> Option<&mut crate::Camera> {
+        match self.node_mut(id).map(|n| &mut n.kind) {
+            Some(NodeKind::Camera2D(c)) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// Shakes the current camera by up to `strength` pixels for `duration` seconds.
+    pub fn shake_camera(&mut self, strength: f32, duration: f32) {
+        if let Some(id) = self.current_camera()
+            && let Some(c) = self.camera_mut(id)
+        {
+            c.shake(strength, duration);
+        }
+    }
+
+    fn update_cameras(&mut self, delta: f32) {
+        let current = self.current_camera();
+        if current != self.last_camera {
+            // A newly activated camera starts at its target instead of gliding in.
+            if let Some(c) = current.and_then(|id| self.camera_mut(id)) {
+                c.reset_smoothing();
             }
+            self.last_camera = current;
+        }
+        let Some(id) = current else { return };
+        let target = self
+            .node(id)
+            .map(|n| n.global.translation)
+            .unwrap_or_default();
+        let viewport = self.viewport_size;
+        if let Some(c) = self.camera_mut(id) {
+            c.update(target, viewport, delta);
+        }
+    }
+
+    fn camera_view(&self) -> (Vec2, Vec2) {
+        let cam = self.current_camera().and_then(|id| self.node(id));
+        match cam.map(|n| (&n.kind, n.global.translation)) {
+            Some((NodeKind::Camera2D(c), pos)) => (
+                c.screen_center().unwrap_or(pos + c.offset),
+                c.zoom.max(Vec2::splat(1e-4)),
+            ),
             // No camera: world origin is the top-left corner of the window, like Godot.
-            None => (self.viewport_size * 0.5, Vec2::ONE),
+            _ => (self.viewport_size * 0.5, Vec2::ONE),
         }
     }
 
@@ -1254,12 +1297,15 @@ impl SceneTree {
 
         // Stable sort: glyphs of one label keep their order.
         items.sort_by_key(|(key, _)| *key);
+        let mut items: Vec<DrawItem> = items.into_iter().map(|(_, i)| i).collect();
+        self.debug.last_draw_count = items.len();
+        items.extend(self.debug_items(camera_zoom));
         DrawList {
             clear_color: self.clear_color,
             camera_center,
             camera_zoom,
             viewport: self.viewport_size,
-            items: items.into_iter().map(|(_, i)| i).collect(),
+            items,
         }
     }
 

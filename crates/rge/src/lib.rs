@@ -31,6 +31,7 @@
 //! * `rge` (this crate): window, main loop, audio playback (kira) and re-exports
 
 mod audio;
+mod gamepad;
 mod keymap;
 
 use std::sync::Arc;
@@ -120,6 +121,7 @@ struct Gfx {
 struct App {
     config: AppConfig,
     audio: Option<audio::AudioBackend>,
+    gamepads: Option<gamepad::Gamepads>,
     setup: Option<Setup>,
     tree: SceneTree,
     gfx: Option<Gfx>,
@@ -144,6 +146,7 @@ pub fn run(
     let mut app = App {
         config,
         audio: None,
+        gamepads: None,
         setup: Some(Box::new(setup)),
         tree: SceneTree::new(),
         gfx: None,
@@ -177,6 +180,7 @@ impl App {
             .set_viewport_size(vec2(logical.width, logical.height));
 
         self.audio = Some(audio::AudioBackend::new());
+        self.gamepads = Some(gamepad::Gamepads::new());
         if let Some(setup) = self.setup.take() {
             setup(&mut self.tree);
         }
@@ -196,6 +200,9 @@ impl App {
             .min(0.25);
         self.last_frame = Some(now);
 
+        if let Some(pads) = &mut self.gamepads {
+            pads.poll(&mut self.tree.input);
+        }
         let fixed = 1.0 / self.config.physics_fps.max(1) as f32;
         self.accumulator += delta;
         while self.accumulator >= fixed {

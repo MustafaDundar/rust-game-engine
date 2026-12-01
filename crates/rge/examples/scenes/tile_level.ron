@@ -6,8 +6,6 @@
 (
     name: "TileLevel",
     children: [
-        (name: "Camera", type: "Camera2D", script: "FollowCamera", position: (512, 320)),
-
         (name: "Ground", type: "TileMapLayer", scale: (2, 2), z_index: 0,
             tile_set: (
                 texture: "../assets/tileset.png", tile_size: (16, 16),
@@ -116,6 +114,8 @@
         (name: "Player", type: "CharacterBody2D", script: "Player", position: (150, 440), z_index: 5,
          shape: Rect(size: (24, 26)), groups: ["player"], meta: {"speed": 300.0, "jump": 640.0},
          children: [
+            // Built-in camera: smoothing and limits (the map is 64 x 18 tiles of 32px).
+            (name: "Camera", type: "Camera2D", position_smoothing_speed: 7.0, limit: (0, 0, 2048, 576)),
             (name: "Body", type: "Circle2D", radius: 14, color: "#f4a261"),
             (name: "EyeL", type: "Circle2D", radius: 3, color: "#1d3557", position: (-5, -4)),
             (name: "EyeR", type: "Circle2D", radius: 3, color: "#1d3557", position: (6, -4)),
@@ -127,7 +127,7 @@
             (name: "Gems", type: "Label", text: "Gems: 0", font_size: 24, position: (16, 12)),
             (name: "Help", type: "Label", font_size: 16, color: "#e0e7ff", anchor: (0.5, 0.0), position: (0, 16),
              align: "center",
-             text: "A/D move · Space jump · Down+Space drop\nLeft click: grass · Shift+click: stone · Right click: erase · Edit tile_level.ron to hot reload"),
+             text: "A/D or stick move · Space/A jump · Down+jump drop · F3 stats · F4 shapes\nLeft click: grass · Shift+click: stone · Right click: erase · Edit tile_level.ron to hot reload"),
             (name: "Cell", type: "Label", font_size: 16, color: "#c7d2fe", anchor: (1.0, 0.0), position: (-16, 14),
              align: "right", text: ""),
             (name: "Message", type: "Label", font_size: 22, anchor: (0.5, 1.0), position: (0, -44),

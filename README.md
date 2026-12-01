@@ -7,9 +7,9 @@ RGE is a small, open-source 2D game engine written in Rust. If you have used God
 feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with `ready` /
 `process` / `physics_process` callbacks, and connect nodes with **signals**.
 
-| Tilemap (auto-tiled terrain, painted with the mouse, hot reloaded) | |
+| Tilemap (auto-tiled terrain, painted with the mouse, hot reloaded) | Debug overlay: F3 stats, F4 collision shapes |
 |---|---|
-| ![Tilemap demo](docs/tilemap.png) | |
+| ![Tilemap demo](docs/tilemap.png) | ![Debug overlay](docs/debug_overlay.png) |
 | **Platformer** | **Start menu** |
 | ![Platformer demo](docs/platformer.png) | ![Platformer menu](docs/platformer_menu.png) |
 | **Scene file** (level, particles and one-way platforms from `.ron`) | |
@@ -58,8 +58,17 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **Audio**: one-shot sounds and `AudioStreamPlayer` with volume and pitch, played through kira.
   Supports WAV, OGG, MP3 and FLAC. A `synth` module generates retro sound effects in code. If no
   audio device is found, the game runs silently
-- **Input map**: named actions (`ui_left`, `jump`, …), `get_axis`, `get_vector`, just-pressed
-  and just-released state
+- **Input map**: named actions (`ui_left`, `jump`, …) with `get_axis`, `get_vector` and
+  `get_action_strength`, plus just-pressed and just-released state. Like Godot, a press shows up
+  both in the next frame and in the next physics tick, so jumps are not lost when the screen runs
+  faster than physics (for example 144 Hz)
+- **Gamepads** (gilrs): buttons are named by position (`South` = Xbox A or PlayStation ✕). Sticks
+  are analog with a dead zone, and the default `ui_*` actions already include the D-pad, the
+  left stick, A and B
+- **Camera2D** works like Godot's: limits, position smoothing (same formula as Godot), drag
+  margins and offset. Screen shake is an extra: `tree.shake_camera(strength, seconds)`
+- **Debug overlay**: F3 shows FPS, nodes, quads, bodies, tweens and particles. F4 draws every
+  collision shape (bodies, areas, merged tile colliders, one-way edges)
 - **Fixed-step physics loop** (60 Hz by default) with a variable-rate render loop
 - **Character physics**: `CharacterBody2D.move_and_slide()` works like Godot's. It uses swept
   collision, so fast bodies do not tunnel through walls. It slides along surfaces, reports
@@ -90,9 +99,9 @@ cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
 ```
 
-You need a recent stable Rust toolchain (1.88 or newer). On Linux, also install the ALSA headers
-and your distribution's Vulkan or GL drivers, for example
-`sudo apt install libasound2-dev mesa-vulkan-drivers`.
+You need a recent stable Rust toolchain (1.88 or newer). On Linux, also install the ALSA and udev
+headers and your distribution's Vulkan or GL drivers, for example
+`sudo apt install libasound2-dev libudev-dev mesa-vulkan-drivers`.
 
 ## A minimal game
 
@@ -287,6 +296,9 @@ handler never runs while another script is mutably borrowed.
 - [x] One-way platforms
 - [x] Tilemaps with terrain auto-tiling and merged collision
 - [x] Hot reload of scene files
+- [x] Camera limits, smoothing, drag margins and shake
+- [x] Gamepad support
+- [x] Debug overlay (stats, collision shapes)
 - [ ] Animated tiles and per-tile custom data
 - [ ] Rotated and polygon collision shapes, `RigidBody2D`
 - [ ] More UI (`Panel`, containers, keyboard focus)
@@ -313,6 +325,9 @@ Desteklenenler:
 - Parçacık efektleri
 - Godot 4'teki gibi `TileMapLayer`: otomatik kenar seçen araziler ve birleştirilmiş çarpışma
 - Kaydedilince kendiliğinden yeniden yüklenen sahne dosyaları
+- Godot'daki gibi sınırları ve yumuşak takibi olan kamera, ayrıca ekran sarsıntısı
+- Gamepad desteği
+- F3/F4 hata ayıklama katmanı
 - Alttan geçilebilen platformlar
 - `.ron` sahne dosyaları: Godot'daki `.tscn` gibi; seviyeler kod yazmadan düzenlenebilir
 

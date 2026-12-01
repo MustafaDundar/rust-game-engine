@@ -1,0 +1,231 @@
+//! Debug overlay: performance stats (F3, bottom-left) and visible collision shapes (F4),
+//! like Godot's "Visible Collision Shapes" debug option.
+
+use glam::{Affine2, Vec2};
+
+use crate::physics::WorldShape;
+use crate::{Color, DrawItem, DrawShape, HAlign, Key, NodeKind, SceneTree, TextureId};
+
+/// Debug drawing settings. Lives in [`SceneTree::debug`].
+#[derive(Clone, Debug)]
+pub struct DebugOverlay {
+    /// Show FPS and engine counters in the top-left corner.
+    pub show_stats: bool,
+    /// Draw physics bodies, areas and tile colliders.
+    pub show_collision: bool,
+    /// Toggle the two options above with F3 and F4.
+    pub hotkeys: bool,
+    fps: f32,
+    frame_ms: f32,
+    pub(crate) last_draw_count: usize,
+}
+
+impl Default for DebugOverlay {
+    fn default() -> Self {
+        Self {
+            show_stats: false,
+            show_collision: false,
+            hotkeys: true,
+            fps: 0.0,
+            frame_ms: 0.0,
+            last_draw_count: 0,
+        }
+    }
+}
+
+impl DebugOverlay {
+    /// Frames per second, smoothed.
+    pub fn fps(&self) -> f32 {
+        self.fps
+    }
+
+    pub(crate) fn record_frame(&mut self, delta: f32) {
+        if delta <= 0.0 {
+            return;
+        }
+        let ms = delta * 1000.0;
+        // Exponential moving average keeps the number readable.
+        if self.fps == 0.0 {
+            self.frame_ms = ms;
+        } else {
+            self.frame_ms += (ms - self.frame_ms) * 0.1;
+        }
+        self.fps = 1000.0 / self.frame_ms.max(1e-3);
+    }
+}
+
+const BODY: Color = Color::rgba(0.25, 0.55, 1.0, 0.35);
+const CHARACTER: Color = Color::rgba(0.3, 1.0, 0.45, 0.4);
+const AREA: Color = Color::rgba(1.0, 0.85, 0.2, 0.3);
+const ONE_WAY: Color = Color::rgba(1.0, 0.55, 0.15, 0.5);
+
+impl SceneTree {
+    pub(crate) fn handle_debug_hotkeys(&mut self) {
+        if !self.debug.hotkeys {
+            return;
+        }
+        if self.input.is_key_just_pressed(Key::F3) {
+            self.debug.show_stats = !self.debug.show_stats;
+        }
+        if self.input.is_key_just_pressed(Key::F4) {
+            self.debug.show_collision = !self.debug.show_collision;
+        }
+    }
+
+    /// World shapes of every collider, colored by kind.
+    fn debug_shapes(&self) -> Vec<(WorldShape, Color, bool)> {
+        let mut out = Vec::new();
+        for id in self.tree_order() {
+            let Some(n) = self.node(id) else { continue };
+            if !self.is_visible_in_tree(id) || n.queued_for_free {
+                continue;
+            }
+            match &n.kind {
+                NodeKind::StaticBody2D { shape, one_way, .. } => {
+                    out.push((
+                        WorldShape::new(*shape, &n.global),
+                        if *one_way { ONE_WAY } else { BODY },
+                        *one_way,
+                    ));
+                }
+                NodeKind::CharacterBody2D(b) => {
+                    out.push((WorldShape::new(b.shape, &n.global), CHARACTER, false))
+                }
+                NodeKind::Area2D { shape, .. } => {
+                    out.push((WorldShape::new(*shape, &n.global), AREA, false))
+                }
+                NodeKind::TileMapLayer(t) if t.collision_enabled => {
+                    for c in t.colliders() {
+                        let (a, b) = (
+                            n.global.transform_point2(c.min),
+                            n.global.transform_point2(c.max),
+                        );
+                        out.push((
+                            WorldShape::Rect {
+                                min: a.min(b),
+                                max: a.max(b),
+                            },
+                            if c.one_way { ONE_WAY } else { BODY },
+                            c.one_way,
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Extra draw items for the overlay, drawn above everything else.
+    pub(crate) fn debug_items(&mut self, zoom: Vec2) -> Vec<DrawItem> {
+        let mut items = Vec::new();
+        let world = |transform, color, shape, screen_space| DrawItem {
+            transform,
+            color,
+            texture: TextureId::WHITE,
+            shape,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            z: 0,
+            layer: i32::MAX - 1,
+            screen_space,
+        };
+        if self.debug.show_collision {
+            // Outlines stay ~1.5 screen pixels thick at any zoom.
+            let px = 1.5 / zoom.x.max(1e-4);
+            for (shape, color, one_way) in self.debug_shapes() {
+                match shape {
+                    WorldShape::Circle { center, radius } => {
+                        let d = Vec2::splat(radius * 2.0);
+                        items.push(world(
+                            Affine2::from_scale_angle_translation(d, 0.0, center - d * 0.5),
+                            color,
+                            DrawShape::Circle,
+                            false,
+                        ));
+                    }
+                    WorldShape::Rect { min, max } => {
+                        let size = max - min;
+                        if !one_way {
+                            items.push(world(
+                                Affine2::from_scale_angle_translation(size, 0.0, min),
+                                color,
+                                DrawShape::Rect,
+                                false,
+                            ));
+                        }
+                        let edge = color.with_alpha(0.95);
+                        let mut line = |pos: Vec2, s: Vec2| {
+                            items.push(world(
+                                Affine2::from_scale_angle_translation(s, 0.0, pos),
+                                edge,
+                                DrawShape::Rect,
+                                false,
+                            ));
+                        };
+                        // One-way platforms only block from the top: draw a thick top edge.
+                        line(min, Vec2::new(size.x, if one_way { px * 3.0 } else { px }));
+                        if !one_way {
+                            line(Vec2::new(min.x, max.y - px), Vec2::new(size.x, px));
+                            line(min, Vec2::new(px, size.y));
+                            line(Vec2::new(max.x - px, min.y), Vec2::new(px, size.y));
+                        }
+                    }
+                }
+            }
+        }
+
+        if self.debug.show_stats {
+            let mut nodes = 0;
+            let (mut bodies, mut areas, mut particles) = (0, 0, 0);
+            for id in self.tree_order() {
+                nodes += 1;
+                match self.node(id).map(|n| &n.kind) {
+                    Some(NodeKind::StaticBody2D { .. } | NodeKind::CharacterBody2D(_)) => {
+                        bodies += 1
+                    }
+                    Some(NodeKind::TileMapLayer(t)) => bodies += t.colliders().len(),
+                    Some(NodeKind::Area2D { .. }) => areas += 1,
+                    Some(NodeKind::CpuParticles2D(p)) => particles += p.active_count(),
+                    _ => {}
+                }
+            }
+            let text = format!(
+                "FPS {:.0}  ({:.1} ms)\nnodes {nodes}   quads {}\nbodies {bodies}   areas {areas}\ntweens {}   particles {particles}\nF3 stats · F4 collision shapes",
+                self.debug.fps,
+                self.debug.frame_ms,
+                self.debug.last_draw_count,
+                self.tweens.len(),
+            );
+            let font = crate::FontId::DEFAULT;
+            let size = 15.0;
+            let measured = self.fonts.measure(font, &text, size);
+            // Bottom-left corner, out of the way of typical HUDs at the top.
+            let origin = Vec2::new(8.0, self.viewport_size().y - measured.y - 24.0);
+            items.push(world(
+                Affine2::from_scale_angle_translation(measured + Vec2::splat(16.0), 0.0, origin),
+                Color::rgba(0.0, 0.0, 0.0, 0.6),
+                DrawShape::Rect,
+                true,
+            ));
+            let atlas = self.fonts.atlas_texture(&mut self.textures);
+            for g in self.fonts.layout(font, &text, size, HAlign::Left) {
+                items.push(DrawItem {
+                    transform: Affine2::from_scale_angle_translation(
+                        g.size,
+                        0.0,
+                        origin + Vec2::splat(8.0) + g.position,
+                    ),
+                    color: Color::hex(0x9cff9c),
+                    texture: atlas,
+                    shape: DrawShape::Rect,
+                    uv: g.uv,
+                    z: 1,
+                    layer: i32::MAX,
+                    screen_space: true,
+                });
+            }
+            self.fonts.flush(&mut self.textures);
+        }
+        items
+    }
+}

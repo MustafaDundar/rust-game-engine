@@ -375,6 +375,24 @@ pub struct NodeDesc {
     pub zoom: Option<(f32, f32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current: Option<bool>,
+    /// Camera view offset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<(f32, f32)>,
+    /// Camera limits: (left, top, right, bottom).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<(f32, f32, f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_smoothed: Option<bool>,
+    /// Enables camera smoothing at this speed (Godot's default is 5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position_smoothing_speed: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drag_horizontal_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drag_vertical_enabled: Option<bool>,
+    /// (left, top, right, bottom) as fractions of half the screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drag_margins: Option<(f32, f32, f32, f32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<i32>,
 
@@ -809,10 +827,28 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             b.disabled = d.disabled.unwrap_or(false);
             NodeKind::Button(b)
         }
-        "Camera2D" => NodeKind::Camera2D {
-            zoom: d.zoom.map(v2).unwrap_or(Vec2::ONE),
-            current: d.current.unwrap_or(true),
-        },
+        "Camera2D" => {
+            let mut c = crate::Camera {
+                zoom: d.zoom.map(v2).unwrap_or(Vec2::ONE),
+                current: d.current.unwrap_or(true),
+                offset: d.offset.map(v2).unwrap_or(Vec2::ZERO),
+                limit_smoothed: d.limit_smoothed.unwrap_or(false),
+                drag_horizontal_enabled: d.drag_horizontal_enabled.unwrap_or(false),
+                drag_vertical_enabled: d.drag_vertical_enabled.unwrap_or(false),
+                ..Default::default()
+            };
+            if let Some((l, t, r, b)) = d.limit {
+                c.set_limits(l, t, r, b);
+            }
+            if let Some(speed) = d.position_smoothing_speed {
+                c.position_smoothing_enabled = true;
+                c.position_smoothing_speed = speed;
+            }
+            if let Some((l, t, r, b)) = d.drag_margins {
+                c.drag_margins = [l, t, r, b];
+            }
+            NodeKind::Camera2D(Box::new(c))
+        }
         "CanvasLayer" => NodeKind::CanvasLayer {
             layer: d.layer.unwrap_or(1),
         },
@@ -1168,9 +1204,32 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.pressed_color = col(*pressed_color);
             d.disabled = disabled.then_some(true);
         }
-        NodeKind::Camera2D { zoom, current } => {
-            d.zoom = (*zoom != Vec2::ONE).then(|| t2(*zoom));
-            d.current = (!current).then_some(false);
+        NodeKind::Camera2D(c) => {
+            let def = crate::Camera::default();
+            d.zoom = (c.zoom != Vec2::ONE).then(|| t2(c.zoom));
+            d.current = (!c.current).then_some(false);
+            d.offset = (c.offset != Vec2::ZERO).then(|| t2(c.offset));
+            let limits = (c.limit_left, c.limit_top, c.limit_right, c.limit_bottom);
+            d.limit = (limits
+                != (
+                    def.limit_left,
+                    def.limit_top,
+                    def.limit_right,
+                    def.limit_bottom,
+                ))
+                .then_some(limits);
+            d.limit_smoothed = c.limit_smoothed.then_some(true);
+            d.position_smoothing_speed = c
+                .position_smoothing_enabled
+                .then_some(c.position_smoothing_speed);
+            d.drag_horizontal_enabled = c.drag_horizontal_enabled.then_some(true);
+            d.drag_vertical_enabled = c.drag_vertical_enabled.then_some(true);
+            d.drag_margins = (c.drag_margins != def.drag_margins).then_some((
+                c.drag_margins[0],
+                c.drag_margins[1],
+                c.drag_margins[2],
+                c.drag_margins[3],
+            ));
         }
         NodeKind::CanvasLayer { layer } => d.layer = Some(*layer),
         NodeKind::Area2D {

@@ -198,3 +198,73 @@ fn anchors_follow_the_window_size() {
         vec2(980.0, 680.0)
     );
 }
+
+#[test]
+fn debug_overlay_toggles_with_f3_f4_and_draws_shapes() {
+    let mut tree = SceneTree::new();
+    tree.add_child(
+        tree.root(),
+        Node::static_body(
+            "Floor",
+            Shape2D::Rect {
+                size: vec2(100.0, 20.0),
+            },
+        )
+        .with_position(vec2(50.0, 300.0)),
+    );
+    tree.add_child(
+        tree.root(),
+        Node::area("Coin", Shape2D::Circle { radius: 8.0 }),
+    );
+    tree.flush_ready();
+    let base = tree.draw_list().items.len();
+    assert_eq!(base, 0, "nothing visible without the overlay");
+
+    tree.input.press(Key::F4);
+    tree.process_step(0.016);
+    tree.input.end_frame();
+    let with_shapes = tree.draw_list().items.len();
+    // Floor: fill + 4 edges. Coin: one circle.
+    assert_eq!(with_shapes, 6);
+
+    tree.input.release(Key::F4);
+    tree.input.press(Key::F3);
+    tree.process_step(0.016);
+    let list = tree.draw_list();
+    assert!(
+        list.items.iter().any(|i| i.screen_space),
+        "stats text is screen-space"
+    );
+    assert!(
+        (tree.debug.fps() - 62.5).abs() < 1.0,
+        "fps from frame time: {}",
+        tree.debug.fps()
+    );
+}
+
+#[test]
+fn camera_nodes_follow_with_limits_after_process() {
+    let mut tree = SceneTree::new();
+    tree.set_viewport_size(vec2(800.0, 600.0));
+    let mut cam = Camera::default();
+    cam.set_limits(0.0, 0.0, 3000.0, 600.0);
+    let player = tree.add_child(
+        tree.root(),
+        Node::node2d("Player")
+            .with_position(vec2(100.0, 300.0))
+            .with_child(Node::camera_with("Cam", cam)),
+    );
+    tree.process_step(0.016);
+    // Clamped to the left limit: center x = 400.
+    assert_eq!(tree.screen_to_world(vec2(400.0, 300.0)), vec2(400.0, 300.0));
+    tree.node_mut(player).unwrap().transform.position.x = 1500.0;
+    tree.process_step(0.016);
+    assert_eq!(tree.screen_to_world(vec2(400.0, 300.0)).x, 1500.0);
+    tree.shake_camera(20.0, 0.3);
+    tree.process_step(0.016);
+    assert_ne!(
+        tree.screen_to_world(vec2(400.0, 300.0)),
+        vec2(1500.0, 300.0),
+        "shaking"
+    );
+}
