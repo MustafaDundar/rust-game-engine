@@ -140,6 +140,7 @@ cargo run --example tilemap          # tile level, slimes with RayCast2D, paint 
 cargo run --example scene_file       # level loaded from .ron, particles, save/reload
 cargo run --example platformer       # menu, physics, tweens, moving platform
 cargo run --example stretch          # one 320x180 design in any window size; resize it
+cargo run --example ui               # settings screen: scrolling list, drop-downs, text field, check boxes
 cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -471,6 +472,24 @@ Containers re-layout every frame, so text changes and window resizes just work. 
 support them too (`type: "VBoxContainer"`, `separation`, `alignment`, `margins`, `pivot`,
 `type: "HSlider"` with `min_value`/`max_value`/`step`/`value`).
 
+### Scrolling lists and drop-downs
+
+```rust
+Node::scroll_container("Scroll", vec2(460.0, 440.0))          // Godot's ScrollContainer
+    .with_scroll_modes(ScrollMode::Disabled, ScrollMode::Auto)    // a vertical list
+    .with_follow_focus(true)                                      // keyboard/gamepad scrolls too
+    .with_child(Node::vbox("List").with_children(rows)),
+Node::option_button("Quality", ["Low", "Medium", "High"], vec2(200.0, 36.0)),  // item_selected(i)
+```
+
+A scroll container scrolls with the mouse wheel (an eighth of the view per notch, as in Godot),
+by dragging with touch or the mouse (with fling), or with its scroll bars. It clips its content:
+draw items carry a clip rectangle, and the renderer turns it into a GPU scissor. Controls
+scrolled out of view can't be clicked, and a press that turns into a drag never presses a button.
+An `OptionButton` opens on press like Godot's, its list pops up over everything, and it works
+from the keyboard. The new `ui` example is a settings screen built from these controls, and it
+saves to `user://settings.cfg`.
+
 ### Check boxes, text fields and progress bars
 
 ```rust
@@ -669,6 +688,7 @@ handler never runs while another script is mutably borrowed.
 - [ ] Animated tiles and per-tile custom data
 - [x] UI containers, `HSlider`, keyboard/gamepad focus
 - [x] `CheckBox`, `CheckButton`, button groups, `LineEdit`, `ProgressBar`
+- [x] `ScrollContainer` (wheel, drag, fling, bars, clipping) and `OptionButton`
 - [x] `RigidBody2D` (boxes and circles)
 - [x] Rotated obstacles and slopes for `CharacterBody2D`
 - [x] `Polygon2D`, `Line2D`, `CollisionPolygon2D` and convex polygon shapes
@@ -676,7 +696,7 @@ handler never runs while another script is mutably borrowed.
 - [x] `PinJoint2D` (limits, motor), `DampedSpringJoint2D`, `GrooveJoint2D`
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
 - [x] `AnimationPlayer` with value and method tracks
-- [ ] More UI widgets (`ScrollContainer`, `OptionButton`, text selection), themes
+- [ ] More UI widgets (`TabContainer`, `ItemList`, text selection), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
@@ -719,7 +739,7 @@ Desteklenenler:
 - Fizik eklemleri: pim (PinJoint2D, motor ve dönüş sınırı), yay (DampedSpringJoint2D), ray (GrooveJoint2D) — zincirler, sarkaçlar, yıkım topu
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
-- Arayüz: VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
+- Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır
 - Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)

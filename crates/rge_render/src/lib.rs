@@ -135,6 +135,10 @@ impl std::fmt::Display for RendererError {
 impl std::error::Error for RendererError {}
 
 /// Renders [`DrawList`]s into a window surface.
+/// Consecutive instances drawn together: (texture, screen space, scissor
+/// rectangle in target pixels), first instance, end.
+type Batch = ((TextureId, bool, Option<[u32; 4]>), u32, u32);
+
 pub struct Renderer {
     instance: wgpu::Instance,
     /// `None` while the app is suspended (Android destroys the window surface).
@@ -382,17 +386,18 @@ impl Renderer {
         })
     }
 
-    fn draw_batches(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        batches: &[((TextureId, bool), u32, u32)],
-    ) {
+    fn draw_batches(&self, pass: &mut wgpu::RenderPass<'_>, batches: &[Batch], full: [u32; 4]) {
         if batches.is_empty() {
             return;
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-        for &((texture, screen_space), start, end) in batches {
+        for &((texture, screen_space, clip), start, end) in batches {
+            let [x, y, w, h] = clip.unwrap_or(full);
+            if w == 0 || h == 0 {
+                continue;
+            }
+            pass.set_scissor_rect(x, y, w, h);
             let globals = if screen_space {
                 &self.screen_globals.1
             } else {
@@ -610,7 +615,36 @@ impl Renderer {
         // Build instances and batches of consecutive items that share a texture
         // and a coordinate space.
         self.instances.clear();
-        let mut batches: Vec<((TextureId, bool), u32, u32)> = Vec::new();
+        let mut batches: Vec<Batch> = Vec::new();
+        // Where the game lands in the render target, to turn clip rectangles
+        // (viewport units) into scissor rectangles (target pixels).
+        let surface_px = Vec2::new(self.config.width as f32, self.config.height as f32);
+        let (target_origin, target_scale, target_size) = match render_size {
+            Some((w, h)) => (
+                Vec2::ZERO,
+                Vec2::new(w as f32, h as f32) / list.viewport.max(Vec2::ONE),
+                Vec2::new(w as f32, h as f32),
+            ),
+            None => {
+                let to_surface = surface_px / stretch.window.max(Vec2::ONE);
+                (
+                    stretch.screen_offset * to_surface,
+                    stretch.screen_size * to_surface / list.viewport.max(Vec2::ONE),
+                    surface_px,
+                )
+            }
+        };
+        let scissor = |c: [f32; 4]| -> [u32; 4] {
+            let lo = (target_origin + Vec2::new(c[0], c[1]) * target_scale)
+                .clamp(Vec2::ZERO, target_size)
+                .floor();
+            let hi = (target_origin + Vec2::new(c[2], c[3]) * target_scale)
+                .clamp(Vec2::ZERO, target_size)
+                .ceil();
+            let size = (hi - lo).max(Vec2::ZERO);
+            [lo.x as u32, lo.y as u32, size.x as u32, size.y as u32]
+        };
+        let full_target = [0, 0, target_size.x as u32, target_size.y as u32];
         for item in &list.items {
             let texture = if self.textures.contains_key(&item.texture) {
                 item.texture
@@ -628,7 +662,7 @@ impl Renderer {
                 uv: item.uv,
             });
             let index = (self.instances.len() - 1) as u32;
-            let key = (texture, item.screen_space);
+            let key = (texture, item.screen_space, item.clip.map(scissor));
             match batches.last_mut() {
                 Some((k, _, end)) if *k == key => *end = index + 1,
                 _ => batches.push((key, index, index + 1)),
@@ -689,7 +723,7 @@ impl Renderer {
                 &offscreen.view,
                 clear(list.clear_color.to_linear()),
             );
-            self.draw_batches(&mut pass, &batches);
+            self.draw_batches(&mut pass, &batches, full_target);
             drop(pass);
 
             let mut pass = Self::begin_pass(&mut encoder, &view, black);
@@ -714,7 +748,7 @@ impl Renderer {
                 pass.set_bind_group(1, &self.textures[&TextureId::WHITE].bind_group, &[]);
                 pass.draw(0..6, extra..extra + 1);
             }
-            self.draw_batches(&mut pass, &batches);
+            self.draw_batches(&mut pass, &batches, full_target);
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);

@@ -611,6 +611,24 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_cap_mode: Option<crate::LineCap>,
 
+    // OptionButton
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_reselect: Option<bool>,
+
+    // ScrollContainer
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub horizontal_scroll_mode: Option<crate::ScrollMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vertical_scroll_mode: Option<crate::ScrollMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_focus: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_deadzone: Option<f32>,
+
     // Joints
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_a: Option<String>,
@@ -1259,13 +1277,14 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             NodeKind::Button(b)
         }
         "VBoxContainer" | "HBoxContainer" | "MarginContainer" | "CenterContainer"
-        | "PanelContainer" => {
+        | "PanelContainer" | "ScrollContainer" => {
             use crate::ContainerKind as K;
             let k = match type_name {
                 "VBoxContainer" => K::VBox,
                 "HBoxContainer" => K::HBox,
                 "MarginContainer" => K::Margin,
                 "CenterContainer" => K::Center,
+                "ScrollContainer" => K::Scroll,
                 _ => K::Panel,
             };
             let mut c = crate::Container::new(k);
@@ -1294,6 +1313,10 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             if let Some(col) = &d.color {
                 c.color = Some(col.to_color(node)?);
             }
+            c.horizontal_scroll_mode = d.horizontal_scroll_mode.unwrap_or_default();
+            c.vertical_scroll_mode = d.vertical_scroll_mode.unwrap_or_default();
+            c.follow_focus = d.follow_focus.unwrap_or(false);
+            c.scroll_deadzone = d.scroll_deadzone.unwrap_or(0.0);
             NodeKind::Container(Box::new(c))
         }
         "HSlider" => {
@@ -1389,6 +1412,26 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             let mut c = crate::CollisionPolygon::new(points());
             c.disabled = d.disabled.unwrap_or(false);
             NodeKind::CollisionPolygon2D(Box::new(c))
+        }
+        "OptionButton" => {
+            let mut o = crate::OptionButton::new(
+                d.items.clone(),
+                d.size.map(v2).unwrap_or(Vec2::new(200.0, 36.0)),
+            );
+            if let Some(sel) = d.selected {
+                o.selected = if (0..o.items.len() as i32).contains(&sel) {
+                    sel
+                } else {
+                    -1
+                };
+            }
+            o.allow_reselect = d.allow_reselect.unwrap_or(false);
+            o.disabled = d.disabled.unwrap_or(false);
+            o.font = load_font(tree, base, &d.font)?;
+            o.font_size = d.font_size.unwrap_or(o.font_size);
+            o.color = color(&d.color, o.color)?;
+            o.text_color = color(&d.text_color, o.text_color)?;
+            NodeKind::OptionButton(Box::new(o))
         }
         "LineEdit" => {
             let mut e = crate::LineEdit::new(d.size.map(v2).unwrap_or(Vec2::new(200.0, 36.0)));
@@ -1969,6 +2012,19 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.points = c.polygon().iter().map(|q| t2(*q)).collect();
             d.disabled = c.disabled.then_some(true);
         }
+        NodeKind::OptionButton(o) => {
+            let def = crate::OptionButton::new(o.items.clone(), o.size);
+            d.items = o.items.clone();
+            d.size = Some(t2(o.size));
+            d.selected = (o.selected != def.selected).then_some(o.selected);
+            d.allow_reselect = o.allow_reselect.then_some(true);
+            d.disabled = o.disabled.then_some(true);
+            d.font = relative_asset(tree.fonts.path_of(o.font), base);
+            d.font_size = (o.font_size != def.font_size).then_some(o.font_size);
+            d.color = (o.color != def.color).then(|| ColorValue::from_color(o.color));
+            d.text_color =
+                (o.text_color != def.text_color).then(|| ColorValue::from_color(o.text_color));
+        }
         NodeKind::LineEdit(e) => {
             let def = crate::LineEdit::new(e.size);
             d.size = Some(t2(e.size));
@@ -2012,6 +2068,13 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                 .then(|| (c.margins[0], c.margins[1], c.margins[2], c.margins[3]));
             d.size = (c.min_size != Vec2::ZERO).then(|| t2(c.min_size));
             d.pivot = (c.pivot != Vec2::ZERO).then(|| t2(c.pivot));
+            let auto = crate::ScrollMode::Auto;
+            d.horizontal_scroll_mode =
+                (c.horizontal_scroll_mode != auto).then_some(c.horizontal_scroll_mode);
+            d.vertical_scroll_mode =
+                (c.vertical_scroll_mode != auto).then_some(c.vertical_scroll_mode);
+            d.follow_focus = c.follow_focus.then_some(true);
+            d.scroll_deadzone = (c.scroll_deadzone != 0.0).then_some(c.scroll_deadzone);
             d.color = (c.color != def.color)
                 .then(|| c.color.map(ColorValue::from_color))
                 .flatten();

@@ -327,6 +327,8 @@ pub enum NodeKind {
     Slider(Box<crate::Slider>),
     /// A one-line text field (see [`crate::LineEdit`]).
     LineEdit(Box<crate::LineEdit>),
+    /// A drop-down list (see [`crate::OptionButton`]).
+    OptionButton(Box<crate::OptionButton>),
     /// A filled polygon (see [`crate::Polygon2D`]).
     Polygon2D(Box<crate::Polygon2D>),
     /// Connects two bodies (see [`crate::Joint`]): Godot's `PinJoint2D`,
@@ -400,9 +402,11 @@ impl NodeKind {
                 crate::ContainerKind::Margin => "MarginContainer",
                 crate::ContainerKind::Center => "CenterContainer",
                 crate::ContainerKind::Panel => "PanelContainer",
+                crate::ContainerKind::Scroll => "ScrollContainer",
             },
             NodeKind::Slider(_) => "HSlider",
             NodeKind::LineEdit(_) => "LineEdit",
+            NodeKind::OptionButton(_) => "OptionButton",
             NodeKind::Polygon2D(_) => "Polygon2D",
             NodeKind::Joint2D(j) => j.kind.class_name(),
             NodeKind::Path2D(_) => "Path2D",
@@ -828,6 +832,34 @@ impl Node {
         Self::container(name, crate::ContainerKind::HBox)
     }
 
+    /// Shows a `size` window onto its child and scrolls it (Godot's
+    /// `ScrollContainer`): mouse wheel, touch or mouse drag, scroll bars.
+    /// Put one container (a VBox, say) inside it.
+    pub fn scroll_container(name: impl Into<String>, size: Vec2) -> Self {
+        Self::container(name, crate::ContainerKind::Scroll).with_min_size(size)
+    }
+
+    /// Scroll modes of a scroll container (horizontal, vertical).
+    pub fn with_scroll_modes(
+        mut self,
+        horizontal: crate::ScrollMode,
+        vertical: crate::ScrollMode,
+    ) -> Self {
+        if let NodeKind::Container(c) = &mut self.kind {
+            c.horizontal_scroll_mode = horizontal;
+            c.vertical_scroll_mode = vertical;
+        }
+        self
+    }
+
+    /// Keeps the focused control in view (Godot's `follow_focus`).
+    pub fn with_follow_focus(mut self, on: bool) -> Self {
+        if let NodeKind::Container(c) = &mut self.kind {
+            c.follow_focus = on;
+        }
+        self
+    }
+
     /// Insets its children by `margins` (left, top, right, bottom).
     pub fn margin_container(name: impl Into<String>, margins: [f32; 4]) -> Self {
         Self::container(name, crate::ContainerKind::Margin).with_margins(margins)
@@ -1123,6 +1155,32 @@ impl Node {
             name,
             NodeKind::CollisionPolygon2D(Box::new(crate::CollisionPolygon::new(points))),
         )
+    }
+
+    /// A drop-down list of `items` (Godot's `OptionButton`); the first item is
+    /// selected. Emits `item_selected(index)`.
+    pub fn option_button<S: Into<String>>(
+        name: impl Into<String>,
+        items: impl IntoIterator<Item = S>,
+        size: Vec2,
+    ) -> Self {
+        let items = items.into_iter().map(Into::into).collect();
+        Self::new(
+            name,
+            NodeKind::OptionButton(Box::new(crate::OptionButton::new(items, size))),
+        )
+    }
+
+    /// Which item of an `OptionButton` starts selected (-1: none).
+    pub fn with_selected(mut self, index: i32) -> Self {
+        if let NodeKind::OptionButton(o) = &mut self.kind {
+            o.selected = if (0..o.items.len() as i32).contains(&index) {
+                index
+            } else {
+                -1
+            };
+        }
+        self
     }
 
     /// A bar showing how far `value` is between `min` and `max`, with a

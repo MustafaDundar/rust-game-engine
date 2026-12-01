@@ -113,6 +113,10 @@ pub struct SceneTree {
     touch_controls_done: bool,
     /// Static bodies' last position and measured velocity (moving platforms).
     pub(crate) body_motion: HashMap<NodeId, (Vec2, Vec2)>,
+    /// The current press turned into a scroll drag: releasing it clicks nothing.
+    pub(crate) scroll_dragging: bool,
+    /// This frame's mouse press went to an option button's popup.
+    pub(crate) press_consumed: bool,
     /// The control with keyboard/gamepad focus.
     pub(crate) focused: Option<NodeId>,
     /// Gravity, damping and solver settings for rigid bodies.
@@ -187,6 +191,8 @@ impl SceneTree {
             touch_held: Vec::new(),
             touch_controls_done: false,
             body_motion: HashMap::new(),
+            scroll_dragging: false,
+            press_consumed: false,
             focused: None,
             physics: crate::PhysicsSettings::default(),
             rigid_cache: HashMap::new(),
@@ -748,6 +754,8 @@ impl SceneTree {
         self.update_timers(delta);
         self.update_animations(delta);
         self.update_particles(delta);
+        self.update_option_buttons();
+        self.update_scroll_containers(delta);
         self.update_line_edits();
         self.update_buttons();
         self.update_sliders();
@@ -1159,10 +1167,13 @@ impl SceneTree {
     /// Takes `&mut self` because text glyphs are rasterized into the font
     /// atlas the first time they are drawn.
     pub fn draw_list(&mut self) -> DrawList {
+        #[derive(Clone, Copy)]
         struct Ctx2 {
             z: i32,
             layer: i32,
             screen: bool,
+            /// Clip rectangle in viewport coordinates (inside a ScrollContainer).
+            clip: Option<[f32; 4]>,
         }
         struct TextJob {
             order: usize,
@@ -1203,26 +1214,79 @@ impl SceneTree {
         let mut items: Vec<((i32, i32, usize), DrawItem)> = Vec::new();
         let mut texts = Vec::new();
         let mut order = 0usize;
+        // (node, context, after its children): the last is a marker that
+        // comes back to a scroll container to draw its bars on top.
         let mut stack = vec![(
             self.root,
             Ctx2 {
                 z: 0,
                 layer: 0,
                 screen: false,
+                clip: None,
             },
+            false,
         )];
-        while let Some((id, parent)) = stack.pop() {
+        let viewport = self.viewport_size();
+        let to_viewport = |p: Vec2, screen: bool| {
+            if screen {
+                p
+            } else {
+                (p - camera_center) * camera_zoom + viewport * 0.5
+            }
+        };
+        while let Some((id, parent, after_children)) = stack.pop() {
             let Some(n) = self.node(id) else { continue };
             if !n.visible || n.queued_for_free {
                 continue;
             }
             order += 1;
+            if after_children {
+                if let NodeKind::Container(c) = &n.kind {
+                    for axis in 0..2 {
+                        let Some(((tp, ts), (gp, gs))) = c.bar_rects(axis) else {
+                            continue;
+                        };
+                        for (pos, size, color) in [
+                            (tp, ts, Color::rgba(1.0, 1.0, 1.0, 0.08)),
+                            (gp, gs, Color::rgba(1.0, 1.0, 1.0, 0.45)),
+                        ] {
+                            // Thinner than its track, centered in it.
+                            let inset = if axis == 0 {
+                                Vec2::new(0.0, 2.0)
+                            } else {
+                                Vec2::new(2.0, 0.0)
+                            };
+                            items.push((
+                                (parent.layer, parent.z, order),
+                                DrawItem {
+                                    transform: n.global
+                                        * Affine2::from_scale_angle_translation(
+                                            size - inset * 2.0,
+                                            0.0,
+                                            pos + inset,
+                                        ),
+                                    color,
+                                    texture: crate::TextureId::WHITE,
+                                    shape: DrawShape::Rect,
+                                    uv: [0.0, 0.0, 1.0, 1.0],
+                                    z: parent.z,
+                                    layer: parent.layer,
+                                    screen_space: parent.screen,
+                                    clip: parent.clip,
+                                },
+                            ));
+                        }
+                    }
+                }
+                continue;
+            }
             let ctx = match n.kind {
                 // A CanvasLayer starts a fresh screen-space context.
                 NodeKind::CanvasLayer { layer } => Ctx2 {
                     z: 0,
                     layer,
                     screen: true,
+                    clip: None,
                 },
                 _ => Ctx2 {
                     z: parent.z + n.z_index,
@@ -1241,6 +1305,7 @@ impl SceneTree {
                 z: ctx.z,
                 layer: ctx.layer,
                 screen_space: ctx.screen,
+                clip: ctx.clip,
             };
             let drawn = match &n.kind {
                 NodeKind::Sprite2D {
@@ -1609,6 +1674,138 @@ impl SceneTree {
                     });
                     None
                 }
+                NodeKind::OptionButton(o) => {
+                    let key = (ctx.layer, ctx.z, order);
+                    let tint = if o.disabled {
+                        Color::rgba(1.0, 1.0, 1.0, 0.45)
+                    } else {
+                        Color::WHITE
+                    };
+                    let base = if o.hovered || o.open {
+                        o.hover_color
+                    } else {
+                        o.color
+                    };
+                    items.push((
+                        key,
+                        item(
+                            quad(o.size, Vec2::ZERO),
+                            base * tint,
+                            crate::TextureId::WHITE,
+                            DrawShape::Rect,
+                            [0.0, 0.0, 1.0, 1.0],
+                        ),
+                    ));
+                    if self.focused == Some(id) {
+                        let mut rect = |s: Vec2, off: Vec2, c: Color, sh: DrawShape| {
+                            items.push((
+                                key,
+                                item(
+                                    quad(s, off),
+                                    c,
+                                    crate::TextureId::WHITE,
+                                    sh,
+                                    [0.0, 0.0, 1.0, 1.0],
+                                ),
+                            ));
+                        };
+                        outline(&mut rect, o.size, 2.0, FOCUS_COLOR);
+                    }
+                    // A small down arrow at the right.
+                    let a = (o.size.y * 0.18).max(4.0);
+                    let c = Vec2::new(o.size.x - o.size.y * 0.5, o.size.y * 0.5 + a * 0.3);
+                    items.push((
+                        key,
+                        item(
+                            n.global
+                                * DrawItem::triangle_transform(
+                                    c + Vec2::new(-a, -a),
+                                    c + Vec2::new(a, -a),
+                                    c + Vec2::new(0.0, a * 0.7),
+                                ),
+                            o.text_color * tint,
+                            crate::TextureId::WHITE,
+                            DrawShape::Triangle,
+                            [0.0, 0.0, 1.0, 1.0],
+                        ),
+                    ));
+                    texts.push(TextJob {
+                        order,
+                        global: n.global,
+                        ctx: Ctx2 { ..ctx },
+                        text: o.selected_text().unwrap_or("").to_owned(),
+                        font: o.font,
+                        size: o.font_size,
+                        color: o.text_color * tint,
+                        align: crate::HAlign::Left,
+                        center_in: Some(o.size),
+                        inset: 10.0,
+                    });
+                    if o.open {
+                        // The list pops up over everything, unclipped.
+                        let popup = Ctx2 {
+                            layer: i32::MAX - 2,
+                            z: 0,
+                            clip: None,
+                            ..ctx
+                        };
+                        let pkey = (popup.layer, 0, order);
+                        let popup_item = |t: Affine2, color: Color, shape: DrawShape| DrawItem {
+                            transform: t,
+                            color,
+                            texture: crate::TextureId::WHITE,
+                            shape,
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            z: 0,
+                            layer: popup.layer,
+                            screen_space: popup.screen,
+                            clip: None,
+                        };
+                        let count = o.items.len() as f32;
+                        let panel = Vec2::new(o.size.x, o.size.y * count + 4.0);
+                        items.push((
+                            pkey,
+                            popup_item(
+                                quad(panel, Vec2::new(0.0, o.size.y)),
+                                o.popup_color,
+                                DrawShape::Rect,
+                            ),
+                        ));
+                        for (i, (pos, size)) in o.item_rects().enumerate() {
+                            if i as i32 == o.highlighted {
+                                items.push((
+                                    pkey,
+                                    popup_item(quad(size, pos), o.highlight_color, DrawShape::Rect),
+                                ));
+                            }
+                            if i as i32 == o.selected {
+                                let r = (size.y * 0.12).max(3.0);
+                                let at = pos + Vec2::new(10.0, size.y * 0.5 - r);
+                                items.push((
+                                    pkey,
+                                    popup_item(
+                                        quad(Vec2::splat(r * 2.0), at),
+                                        o.text_color,
+                                        DrawShape::Circle,
+                                    ),
+                                ));
+                            }
+                            texts.push(TextJob {
+                                order,
+                                global: n.global * Affine2::from_translation(pos),
+                                ctx: popup,
+                                text: o.items[i].clone(),
+                                font: o.font,
+                                size: o.font_size,
+                                color: o.text_color,
+                                align: crate::HAlign::Left,
+                                center_in: Some(size),
+                                inset: 26.0,
+                            });
+                        }
+                    }
+                    None
+                }
                 NodeKind::LineEdit(e) => {
                     let key = (ctx.layer, ctx.z, order);
                     let mut rect = |size: Vec2, offset: Vec2, color: Color| {
@@ -1773,9 +1970,31 @@ impl SceneTree {
             if let Some(d) = drawn {
                 items.push(((ctx.layer, ctx.z, order), d));
             }
+            // A ScrollContainer clips its content to its own rectangle.
+            let mut child_ctx = ctx;
+            if let NodeKind::Container(c) = &n.kind
+                && c.kind == crate::ContainerKind::Scroll
+            {
+                let a = to_viewport(n.global.transform_point2(c.top_left()), ctx.screen);
+                let b = to_viewport(
+                    n.global.transform_point2(c.top_left() + c.size()),
+                    ctx.screen,
+                );
+                let mut r = [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)];
+                if let Some(p) = ctx.clip {
+                    r = [
+                        r[0].max(p[0]),
+                        r[1].max(p[1]),
+                        r[2].min(p[2]),
+                        r[3].min(p[3]),
+                    ];
+                }
+                child_ctx.clip = Some(r);
+                stack.push((id, ctx, true));
+            }
             let children: Vec<_> = n.children.iter().rev().copied().collect();
             for c in children {
-                stack.push((c, Ctx2 { ..ctx }));
+                stack.push((c, child_ctx, false));
             }
         }
 
@@ -1815,6 +2034,7 @@ impl SceneTree {
                             z: job.ctx.z,
                             layer: job.ctx.layer,
                             screen_space: job.ctx.screen,
+                            clip: job.ctx.clip,
                         },
                     ));
                 }
@@ -1875,7 +2095,8 @@ impl SceneTree {
         use crate::MouseButton;
         let screen = self.input.mouse_position();
         let world = self.screen_to_world(screen);
-        let down = self.input.is_mouse_button_just_pressed(MouseButton::Left);
+        let down =
+            self.input.is_mouse_button_just_pressed(MouseButton::Left) && !self.press_consumed;
         let up = self.input.is_mouse_button_just_released(MouseButton::Left);
         for id in self.tree_order() {
             let Some(NodeKind::Button(b)) = self.node(id).map(|n| &n.kind) else {
@@ -1894,7 +2115,8 @@ impl SceneTree {
                 && local.x >= 0.0
                 && local.y >= 0.0
                 && local.x <= size.x
-                && local.y <= size.y;
+                && local.y <= size.y
+                && self.visible_at(id, mouse);
 
             let mut signals = Vec::new();
             if let Some(NodeKind::Button(b)) = self.node_mut(id).map(|n| &mut n.kind) {
@@ -1913,7 +2135,8 @@ impl SceneTree {
                 if (up || !active) && b.held {
                     b.held = false;
                     signals.push("button_up");
-                    if inside && up {
+                    // A press that became a scroll drag is not a click.
+                    if inside && up && !self.scroll_dragging {
                         signals.push("activate");
                     }
                 }

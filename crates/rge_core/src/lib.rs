@@ -92,7 +92,10 @@ pub use tilemap::{
 };
 pub use touch::{TouchJoystick, TouchPhase, TouchPoint, TouchScreenButton, TouchVisibility};
 pub use tween::{Ease, Trans, TweenBuilder, TweenId, TweenProperty, TweenValue, ease};
-pub use ui::{BoxAlignment, Container, ContainerKind, FillMode, LineEdit, ProgressBar, Slider};
+pub use ui::{
+    BoxAlignment, Container, ContainerKind, FillMode, LineEdit, OptionButton, ProgressBar,
+    ScrollMode, Slider,
+};
 pub use variant::Variant;
 pub use watch::FileWatcher;
 

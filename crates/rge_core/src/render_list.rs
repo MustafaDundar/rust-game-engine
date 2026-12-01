@@ -26,6 +26,9 @@ pub struct DrawItem {
     pub layer: i32,
     /// Drawn in window coordinates, ignoring the camera (inside a `CanvasLayer`).
     pub screen_space: bool,
+    /// Only the part inside this rectangle is drawn: `[min x, min y, max x,
+    /// max y]` in viewport coordinates (a `ScrollContainer` clips its content).
+    pub clip: Option<[f32; 4]>,
 }
 
 impl DrawItem {

@@ -31,7 +31,31 @@ pub enum ContainerKind {
     Center,
     /// Like `Margin`, with a background color (Godot's `PanelContainer`).
     Panel,
+    /// Shows part of a bigger child and scrolls it (Godot's `ScrollContainer`):
+    /// mouse wheel, dragging (touch or mouse) and scroll bars. It clips what
+    /// is outside.
+    Scroll,
 }
+
+/// When a [`ContainerKind::Scroll`] container scrolls and shows a bar along
+/// an axis (Godot's `ScrollMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "scene", derive(serde::Serialize, serde::Deserialize))]
+pub enum ScrollMode {
+    /// No scrolling: the content is fitted to this axis.
+    Disabled,
+    /// Scrolls, with a bar only when the content does not fit (Godot's default).
+    #[default]
+    Auto,
+    ShowAlways,
+    /// Scrolls without a bar.
+    ShowNever,
+}
+
+/// Thickness of a scroll container's bars.
+pub(crate) const SCROLL_BAR: f32 = 8.0;
+/// A press must move this far before it scrolls instead of clicking.
+const DRAG_THRESHOLD: f32 = 8.0;
 
 /// Where a box puts its children when it is bigger than they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,6 +84,30 @@ pub struct Container {
     /// this keeps a menu centered on screen whatever its size.
     pub pivot: Vec2,
     pub(crate) size: Vec2,
+    // ScrollContainer
+    pub horizontal_scroll_mode: ScrollMode,
+    pub vertical_scroll_mode: ScrollMode,
+    /// Touch-drag distance before scrolling starts (at least 8 px here, so
+    /// taps still press buttons).
+    pub scroll_deadzone: f32,
+    /// Scroll to keep the focused control in view.
+    pub follow_focus: bool,
+    pub(crate) scroll: Vec2,
+    pub(crate) content: Vec2,
+    pub(crate) drag: Option<ScrollDrag>,
+    pub(crate) fling: Vec2,
+}
+
+/// A press on a scroll container being followed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScrollDrag {
+    start_mouse: Vec2,
+    start_scroll: Vec2,
+    last_mouse: Vec2,
+    /// Moved past the deadzone: now scrolling (emitted `scroll_started`).
+    active: bool,
+    /// Dragging a bar's grabber (0: horizontal, 1: vertical).
+    bar: Option<usize>,
 }
 
 impl Container {
@@ -73,7 +121,109 @@ impl Container {
             color: (kind == ContainerKind::Panel).then(|| Color::rgba(0.08, 0.1, 0.16, 0.85)),
             pivot: Vec2::ZERO,
             size: Vec2::ZERO,
+            horizontal_scroll_mode: ScrollMode::Auto,
+            vertical_scroll_mode: ScrollMode::Auto,
+            scroll_deadzone: 0.0,
+            follow_focus: false,
+            scroll: Vec2::ZERO,
+            content: Vec2::ZERO,
+            drag: None,
+            fling: Vec2::ZERO,
         }
+    }
+
+    /// How far it is scrolled (Godot's `scroll_horizontal` / `scroll_vertical`).
+    pub fn scroll(&self) -> Vec2 {
+        self.scroll
+    }
+
+    /// Size of the scrolled content (from the last layout).
+    pub fn content_size(&self) -> Vec2 {
+        self.content
+    }
+
+    /// Which bars show (horizontal, vertical).
+    pub(crate) fn bars(&self) -> (bool, bool) {
+        let show = |mode: ScrollMode, content: f32, room: f32| match mode {
+            ScrollMode::ShowAlways => true,
+            ScrollMode::Auto => content > room + 0.5,
+            _ => false,
+        };
+        let v = show(self.vertical_scroll_mode, self.content.y, self.size.y);
+        let h = show(
+            self.horizontal_scroll_mode,
+            self.content.x,
+            self.size.x - if v { SCROLL_BAR } else { 0.0 },
+        );
+        // A horizontal bar can make the vertical one needed.
+        let v = v
+            || show(
+                self.vertical_scroll_mode,
+                self.content.y,
+                self.size.y - if h { SCROLL_BAR } else { 0.0 },
+            );
+        (h, v)
+    }
+
+    /// The visible part of the content (the size minus the bars).
+    pub(crate) fn view_size(&self) -> Vec2 {
+        let (h, v) = self.bars();
+        self.size
+            - Vec2::new(
+                if v { SCROLL_BAR } else { 0.0 },
+                if h { SCROLL_BAR } else { 0.0 },
+            )
+    }
+
+    /// Largest scroll per axis.
+    pub(crate) fn max_scroll(&self) -> Vec2 {
+        let can = |mode: ScrollMode| mode != ScrollMode::Disabled;
+        let room = (self.content - self.view_size()).max(Vec2::ZERO);
+        Vec2::new(
+            if can(self.horizontal_scroll_mode) {
+                room.x
+            } else {
+                0.0
+            },
+            if can(self.vertical_scroll_mode) {
+                room.y
+            } else {
+                0.0
+            },
+        )
+    }
+
+    /// Track (offset, size) and grabber (offset, size) of a bar, in the
+    /// container's space; axis 0 is horizontal.
+    pub(crate) fn bar_rects(&self, axis: usize) -> Option<((Vec2, Vec2), (Vec2, Vec2))> {
+        let (h, v) = self.bars();
+        let view = self.view_size();
+        let tl = self.top_left();
+        let (track_pos, track_size) = match axis {
+            0 if h => (
+                tl + Vec2::new(0.0, self.size.y - SCROLL_BAR),
+                Vec2::new(view.x, SCROLL_BAR),
+            ),
+            1 if v => (
+                tl + Vec2::new(self.size.x - SCROLL_BAR, 0.0),
+                Vec2::new(SCROLL_BAR, view.y),
+            ),
+            _ => return None,
+        };
+        let len = track_size[axis];
+        let content = self.content[axis].max(1.0);
+        let grab = (view[axis] / content * len).clamp(SCROLL_BAR * 2.0, len);
+        let max = self.max_scroll()[axis];
+        let t = if max > 0.0 {
+            self.scroll[axis] / max
+        } else {
+            0.0
+        };
+        let mut grab_pos = track_pos;
+        grab_pos[axis] += (len - grab) * t;
+        let mut grab_size = track_size;
+        grab_size[axis] = grab;
+        Some(((track_pos, track_size), (grab_pos, grab_size)))
     }
 
     /// The size from the last layout.
@@ -166,6 +316,7 @@ fn control_size(tree: &mut SceneTree, id: NodeId) -> Option<Vec2> {
         NodeKind::Slider(s) => s.size,
         NodeKind::LineEdit(e) => e.size,
         NodeKind::ProgressBar(p) => p.size,
+        NodeKind::OptionButton(o) => o.size,
         NodeKind::TouchScreenButton(b) => b.bounds().1,
         NodeKind::Container(c) => c.size,
         NodeKind::Label {
@@ -189,6 +340,7 @@ fn fills(kind: &NodeKind) -> bool {
             | NodeKind::Slider(_)
             | NodeKind::LineEdit(_)
             | NodeKind::ProgressBar(_)
+            | NodeKind::OptionButton(_)
             | NodeKind::Container(_)
             | NodeKind::ColorRect { .. }
             // Labels get the whole row so that their alignment applies to it.
@@ -253,6 +405,19 @@ impl SceneTree {
             ),
             _ => sizes.iter().fold(Vec2::ZERO, |a, s| a.max(*s)),
         };
+        if c.kind == ContainerKind::Scroll {
+            // Like Godot: a scrolling axis needs no room for the content, a
+            // disabled one takes the content's size.
+            let content = sizes.iter().fold(Vec2::ZERO, |a, s| a.max(*s));
+            let mut min = Vec2::ZERO;
+            if c.horizontal_scroll_mode == ScrollMode::Disabled {
+                min.x = content.x;
+            }
+            if c.vertical_scroll_mode == ScrollMode::Disabled {
+                min.y = content.y;
+            }
+            return min.max(c.min_size);
+        }
         let (_, extra) = c.insets();
         (content + extra).max(c.min_size)
     }
@@ -289,6 +454,10 @@ impl SceneTree {
             _ => 0.0,
         }
         .max(0.0);
+        if c.kind == ContainerKind::Scroll {
+            self.arrange_scroll(id, size, items);
+            return;
+        }
         let mut cursor = match c.alignment {
             BoxAlignment::Begin => 0.0,
             BoxAlignment::Center => (free * 0.5).floor(),
@@ -314,6 +483,7 @@ impl SceneTree {
                 ContainerKind::Margin | ContainerKind::Panel => {
                     (Vec2::ZERO, if fill { inner } else { min })
                 }
+                ContainerKind::Scroll => unreachable!("arranged above"),
             };
             self.place(ch, origin + pos, size);
         }
@@ -331,6 +501,7 @@ impl SceneTree {
             NodeKind::Slider(s) => s.size = size,
             NodeKind::LineEdit(e) => e.size = size,
             NodeKind::ProgressBar(p) => p.size = size,
+            NodeKind::OptionButton(o) => o.size = size,
             NodeKind::ColorRect { size: s, .. } => *s = size,
             NodeKind::Container(c) => {
                 // Its own pivot shifts its rect; compensate so it lands on `top_left`.
@@ -384,6 +555,7 @@ impl SceneTree {
             NodeKind::Button(b) => !b.disabled,
             NodeKind::Slider(s) => s.editable,
             NodeKind::LineEdit(e) => e.editable,
+            NodeKind::OptionButton(o) => !o.disabled,
             _ => false,
         };
         enabled && self.is_visible_in_tree(id)
@@ -395,6 +567,7 @@ impl SceneTree {
             NodeKind::Button(b) => b.size,
             NodeKind::Slider(s) => s.size,
             NodeKind::LineEdit(e) => e.size,
+            NodeKind::OptionButton(o) => o.size,
             _ => return None,
         };
         let g = self.global_transform(id);
@@ -455,8 +628,9 @@ impl SceneTree {
         }
         let pressed =
             |tree: &Self, a: &str| tree.input.has_action(a) && tree.input.is_action_just_pressed(a);
-        // A field being edited takes the arrow keys and Enter itself.
-        if self.is_editing_text() {
+        // A field being edited takes the arrow keys and Enter itself, and so
+        // does an option button (opening it, or moving through its list).
+        if self.is_editing_text() || self.option_button_keys(id) {
             return;
         }
         if pressed(self, "ui_accept") && self.line_edit(id).is_some() {
@@ -528,7 +702,8 @@ impl SceneTree {
         use crate::MouseButton;
         let screen = self.input.mouse_position();
         let world = self.screen_to_world(screen);
-        let down = self.input.is_mouse_button_just_pressed(MouseButton::Left);
+        let down =
+            self.input.is_mouse_button_just_pressed(MouseButton::Left) && !self.press_consumed;
         let held = self.input.is_mouse_button_pressed(MouseButton::Left);
         for id in self.tree_order() {
             let Some(NodeKind::Slider(s)) = self.node(id).map(|n| &n.kind) else {
@@ -542,7 +717,11 @@ impl SceneTree {
                 world
             };
             let local = self.global_transform(id).inverse().transform_point2(mouse);
-            let inside = local.x >= 0.0 && local.y >= 0.0 && local.x <= size.x && local.y <= size.y;
+            let inside = local.x >= 0.0
+                && local.y >= 0.0
+                && local.x <= size.x
+                && local.y <= size.y
+                && self.visible_at(id, mouse);
             if active && down && inside {
                 if let Some(NodeKind::Slider(s)) = self.node_mut(id).map(|n| &mut n.kind) {
                     s.dragging = true;
@@ -730,7 +909,13 @@ impl ProgressBar {
 
     /// The percentage text, truncated like Godot's (`"42%"`).
     pub fn percentage_text(&self) -> String {
-        format!("{}%", (self.ratio() as f64 * 100.0 + 1e-6).floor() as i64)
+        let span = self.max_value - self.min_value;
+        let ratio = if span.abs() < f64::EPSILON {
+            0.0
+        } else {
+            ((self.value - self.min_value) / span).clamp(0.0, 1.0)
+        };
+        format!("{}%", (ratio * 100.0 + 1e-9).floor() as i64)
     }
 
     /// The filled part as (offset, size) inside the bar.
@@ -998,7 +1183,8 @@ impl SceneTree {
         // Keys stay captured for the frame editing ends in, so the Enter that
         // submits does not also trigger `ui_accept`.
         self.input.keyboard_captured = self.is_editing_text();
-        let down = self.input.is_mouse_button_just_pressed(MouseButton::Left);
+        let down =
+            self.input.is_mouse_button_just_pressed(MouseButton::Left) && !self.press_consumed;
         if down {
             let screen = self.input.mouse_position();
             let world = self.screen_to_world(screen);
@@ -1017,7 +1203,10 @@ impl SceneTree {
                     world
                 };
                 let local = self.global_transform(id).inverse().transform_point2(mouse);
-                if local.cmpge(Vec2::ZERO).all() && local.cmple(size).all() {
+                if local.cmpge(Vec2::ZERO).all()
+                    && local.cmple(size).all()
+                    && self.visible_at(id, mouse)
+                {
                     clicked = Some((id, local.x - LINE_EDIT_PAD));
                 }
             }
@@ -1107,5 +1296,562 @@ impl SceneTree {
         }
         self.scroll_to_caret(id);
         self.input.keyboard_captured |= self.is_editing_text();
+    }
+}
+
+// ----------------------------------------------------------------------
+// ScrollContainer
+// ----------------------------------------------------------------------
+
+impl SceneTree {
+    /// Places a scroll container's children at its scroll offset.
+    fn arrange_scroll(&mut self, id: NodeId, size: Vec2, items: Vec<(NodeId, Vec2)>) {
+        let content = items.iter().fold(Vec2::ZERO, |a, (_, s)| a.max(*s));
+        let Some(NodeKind::Container(c)) = self.node_mut(id).map(|n| &mut n.kind) else {
+            return;
+        };
+        c.size = size;
+        c.content = content;
+        let view = c.view_size();
+        // Content smaller than the view is stretched to it (Godot's SIZE_FILL);
+        // a disabled axis always fits the view.
+        let mut child = content.max(view);
+        if c.horizontal_scroll_mode == ScrollMode::Disabled {
+            child.x = view.x;
+        }
+        if c.vertical_scroll_mode == ScrollMode::Disabled {
+            child.y = view.y;
+        }
+        c.content = child;
+        c.scroll = c.scroll.clamp(Vec2::ZERO, c.max_scroll());
+        let origin = c.top_left() - c.scroll.round();
+        for (ch, min) in items {
+            let fill = self.node(ch).is_some_and(|n| fills(&n.kind));
+            self.place(ch, origin, if fill { child } else { min });
+        }
+    }
+
+    /// A scroll container's state.
+    pub fn scroll_container(&self, id: NodeId) -> Option<&Container> {
+        match &self.node(id)?.kind {
+            NodeKind::Container(c) if c.kind == ContainerKind::Scroll => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn scroll_container_mut(&mut self, id: NodeId) -> Option<&mut Container> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::Container(c) if c.kind == ContainerKind::Scroll => Some(c),
+            _ => None,
+        }
+    }
+
+    /// Scrolls a scroll container to `offset` (clamped on the next layout),
+    /// like setting Godot's `scroll_horizontal` / `scroll_vertical`.
+    pub fn set_scroll(&mut self, id: NodeId, offset: Vec2) {
+        if let Some(c) = self.scroll_container_mut(id) {
+            c.scroll = offset.max(Vec2::ZERO);
+            c.fling = Vec2::ZERO;
+        }
+    }
+
+    /// `mouse` (in the node's space: screen or world) relative to node `id`.
+    fn local_mouse(&self, id: NodeId, screen: Vec2, world: Vec2) -> Vec2 {
+        let mouse = if self.is_in_canvas_layer(id) {
+            screen
+        } else {
+            world
+        };
+        self.global_transform(id).inverse().transform_point2(mouse)
+    }
+
+    /// False if a scroll container above `id` hides the point `mouse`
+    /// (given in the space `id` is drawn in), so clicks on scrolled-away
+    /// controls do nothing.
+    pub(crate) fn visible_at(&self, id: NodeId, mouse: Vec2) -> bool {
+        let mut cur = self.node(id).and_then(|n| n.parent);
+        while let Some(p) = cur {
+            let Some(n) = self.node(p) else { break };
+            if let NodeKind::Container(c) = &n.kind
+                && c.kind == ContainerKind::Scroll
+            {
+                let local = self.global_transform(p).inverse().transform_point2(mouse);
+                let tl = c.top_left();
+                if !(local.cmpge(tl).all() && local.cmple(tl + c.view_size()).all()) {
+                    return false;
+                }
+            }
+            cur = n.parent;
+        }
+        true
+    }
+
+    /// Wheel, drag, fling, scroll bars and follow-focus for scroll containers
+    /// (once per frame, before buttons so a drag never clicks one).
+    pub(crate) fn update_scroll_containers(&mut self, delta: f32) {
+        use crate::MouseButton;
+        let ids: Vec<NodeId> = self
+            .tree_order()
+            .into_iter()
+            .filter(|&id| self.scroll_container(id).is_some() && self.is_visible_in_tree(id))
+            .collect();
+        let screen = self.input.mouse_position();
+        let world = self.screen_to_world(screen);
+        let down =
+            self.input.is_mouse_button_just_pressed(MouseButton::Left) && !self.press_consumed;
+        let held = self.input.is_mouse_button_pressed(MouseButton::Left);
+        if down {
+            self.scroll_dragging = false;
+        }
+        let inside = |c: &Container, local: Vec2| {
+            let tl = c.top_left();
+            local.cmpge(tl).all() && local.cmple(tl + c.size()).all()
+        };
+
+        // Wheel: the innermost container under the mouse that can scroll.
+        let (wheel, pixels) = (self.input.wheel_delta(), self.input.wheel_pixel_delta());
+        if wheel != Vec2::ZERO || pixels != Vec2::ZERO {
+            for &id in ids.iter().rev() {
+                let local = self.local_mouse(id, screen, world);
+                let mouse = if self.is_in_canvas_layer(id) {
+                    screen
+                } else {
+                    world
+                };
+                let Some(c) = self.scroll_container(id) else {
+                    continue;
+                };
+                if !inside(c, local) || !self.visible_at(id, mouse) {
+                    continue;
+                }
+                let max = c.max_scroll();
+                // A notch moves an eighth of the view (Godot's PAGE_DIVISOR);
+                // positive deltas reveal content above / to the left.
+                let mut d = -(wheel * c.view_size() / 8.0) - pixels;
+                if max.y <= 0.0 && max.x > 0.0 && d.x == 0.0 {
+                    d = Vec2::new(d.y, 0.0);
+                }
+                let before = c.scroll;
+                let c = self.scroll_container_mut(id).expect("checked");
+                c.scroll = (c.scroll + d).clamp(Vec2::ZERO, max);
+                c.fling = Vec2::ZERO;
+                if c.scroll != before {
+                    break;
+                }
+            }
+        }
+
+        // A press starts following a drag in the innermost container under it
+        // (unless it lands on a slider or text field, which drag themselves).
+        if down {
+            for &id in ids.iter().rev() {
+                let local = self.local_mouse(id, screen, world);
+                let mouse = if self.is_in_canvas_layer(id) {
+                    screen
+                } else {
+                    world
+                };
+                let Some(c) = self.scroll_container(id) else {
+                    continue;
+                };
+                if !inside(c, local)
+                    || !self.visible_at(id, mouse)
+                    || self.drag_control_under(id, mouse)
+                {
+                    continue;
+                }
+                let mut bar = None;
+                let mut start_scroll = c.scroll;
+                for axis in 0..2 {
+                    if let Some(((tp, ts), (gp, gs))) = c.bar_rects(axis)
+                        && local.cmpge(tp).all()
+                        && local.cmple(tp + ts).all()
+                    {
+                        bar = Some(axis);
+                        let on_grabber = local.cmpge(gp).all() && local.cmple(gp + gs).all();
+                        if !on_grabber {
+                            // Clicking the track centers the grabber there.
+                            let free = (ts[axis] - gs[axis]).max(1.0);
+                            let t =
+                                ((local[axis] - tp[axis] - gs[axis] * 0.5) / free).clamp(0.0, 1.0);
+                            start_scroll[axis] = t * c.max_scroll()[axis];
+                        }
+                    }
+                }
+                let c = self.scroll_container_mut(id).expect("checked");
+                c.scroll = start_scroll;
+                c.fling = Vec2::ZERO;
+                c.drag = Some(ScrollDrag {
+                    start_mouse: local,
+                    start_scroll,
+                    last_mouse: local,
+                    active: bar.is_some(),
+                    bar,
+                });
+                break;
+            }
+        }
+
+        for &id in &ids {
+            let local = self.local_mouse(id, screen, world);
+            let Some(c) = self.scroll_container(id) else {
+                continue;
+            };
+            let (max, deadzone) = (c.max_scroll(), c.scroll_deadzone.max(DRAG_THRESHOLD));
+            let bar_track = |axis: usize| {
+                c.bar_rects(axis)
+                    .map(|((_, ts), (_, gs))| (ts[axis] - gs[axis]).max(1.0))
+            };
+            let tracks = [bar_track(0), bar_track(1)];
+            let mut signal = None;
+            let c = self.scroll_container_mut(id).expect("checked");
+            if let Some(mut drag) = c.drag {
+                if held {
+                    let d = local - drag.start_mouse;
+                    if let Some(axis) = drag.bar {
+                        let track = tracks[axis].unwrap_or(1.0);
+                        c.scroll[axis] = drag.start_scroll[axis] + d[axis] / track * max[axis];
+                    } else {
+                        if !drag.active && d.length() > deadzone {
+                            drag.active = true;
+                            signal = Some("scroll_started");
+                        }
+                        if drag.active {
+                            let mut s = drag.start_scroll - d;
+                            if max.x <= 0.0 {
+                                s.x = c.scroll.x;
+                            }
+                            if max.y <= 0.0 {
+                                s.y = c.scroll.y;
+                            }
+                            if delta > 0.0 {
+                                c.fling = (drag.last_mouse - local) / delta;
+                            }
+                            c.scroll = s;
+                        }
+                    }
+                    drag.last_mouse = local;
+                    c.drag = Some(drag);
+                } else {
+                    c.drag = None;
+                    if drag.bar.is_some() {
+                        c.fling = Vec2::ZERO;
+                    }
+                    if drag.active && drag.bar.is_none() {
+                        signal = Some("scroll_ended");
+                    } else {
+                        c.fling = Vec2::ZERO;
+                    }
+                }
+                if drag.active {
+                    self.scroll_dragging = true;
+                }
+            } else if c.fling.length() > 5.0 {
+                // Flicked: keep gliding and slow down.
+                c.scroll += c.fling * delta;
+                c.fling *= (1.0 - 4.0 * delta).max(0.0);
+            } else {
+                c.fling = Vec2::ZERO;
+            }
+            let c = self.scroll_container_mut(id).expect("checked");
+            let clamped = c.scroll.clamp(Vec2::ZERO, max);
+            if clamped != c.scroll {
+                c.fling = Vec2::ZERO;
+            }
+            c.scroll = clamped;
+            if let Some(s) = signal {
+                self.emit_signal(id, s, []);
+            }
+        }
+
+        // Follow focus: keep the focused control inside the view.
+        if let Some(focused) = self.focused
+            && let Some((a, b)) = self.control_rect_global(focused)
+        {
+            for &id in &ids {
+                let Some(c) = self.scroll_container(id) else {
+                    continue;
+                };
+                if !c.follow_focus || !self.is_ancestor(id, focused) {
+                    continue;
+                }
+                let inv = self.global_transform(id).inverse();
+                let (la, lb) = (inv.transform_point2(a), inv.transform_point2(b));
+                let (lo, hi) = (la.min(lb), la.max(lb));
+                let (tl, view, max) = (c.top_left(), c.view_size(), c.max_scroll());
+                let mut s = c.scroll;
+                for axis in 0..2 {
+                    if lo[axis] < tl[axis] {
+                        s[axis] -= tl[axis] - lo[axis];
+                    } else if hi[axis] > tl[axis] + view[axis] {
+                        s[axis] += (hi[axis] - (tl[axis] + view[axis])).min(lo[axis] - tl[axis]);
+                    }
+                }
+                let c = self.scroll_container_mut(id).expect("checked");
+                c.scroll = s.clamp(Vec2::ZERO, max);
+            }
+        }
+    }
+
+    /// Whether a slider or text field inside container `id` is under `mouse`.
+    fn drag_control_under(&self, id: NodeId, mouse: Vec2) -> bool {
+        self.tree_order().into_iter().any(|n| {
+            if !self.is_ancestor(id, n) {
+                return false;
+            }
+            let size = match self.node(n).map(|x| &x.kind) {
+                Some(NodeKind::Slider(s)) => s.size,
+                Some(NodeKind::LineEdit(e)) => e.size,
+                _ => return false,
+            };
+            let local = self.global_transform(n).inverse().transform_point2(mouse);
+            local.cmpge(Vec2::ZERO).all() && local.cmple(size).all()
+        })
+    }
+
+    /// True if `ancestor` is above `id` in the tree.
+    pub(crate) fn is_ancestor(&self, ancestor: NodeId, id: NodeId) -> bool {
+        let mut cur = self.node(id).and_then(|n| n.parent);
+        while let Some(p) = cur {
+            if p == ancestor {
+                return true;
+            }
+            cur = self.node(p).and_then(|n| n.parent);
+        }
+        false
+    }
+
+    /// A control's rectangle in its drawing space (for focus following).
+    fn control_rect_global(&self, id: NodeId) -> Option<(Vec2, Vec2)> {
+        self.control_rect(id)
+    }
+}
+
+// ----------------------------------------------------------------------
+// OptionButton
+// ----------------------------------------------------------------------
+
+/// A button showing the selected item of a list, which pops up when pressed
+/// (Godot's `OptionButton`). Emits `item_selected(index)` and, while moving
+/// through the list with keys, `item_focused(index)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionButton {
+    pub size: Vec2,
+    pub items: Vec<String>,
+    pub(crate) selected: i32,
+    pub disabled: bool,
+    /// Picking the selected item again emits `item_selected` again.
+    pub allow_reselect: bool,
+    pub font: crate::FontId,
+    pub font_size: f32,
+    pub text_color: Color,
+    pub color: Color,
+    pub hover_color: Color,
+    pub popup_color: Color,
+    pub highlight_color: Color,
+    pub(crate) open: bool,
+    pub(crate) highlighted: i32,
+    pub(crate) hovered: bool,
+}
+
+impl OptionButton {
+    pub(crate) fn new(items: Vec<String>, size: Vec2) -> Self {
+        Self {
+            size,
+            selected: if items.is_empty() { -1 } else { 0 },
+            items,
+            disabled: false,
+            allow_reselect: false,
+            font: crate::FontId::DEFAULT,
+            font_size: (size.y * 0.45).clamp(12.0, 40.0),
+            text_color: Color::WHITE,
+            color: Color::hex(0x3a3f5c),
+            hover_color: Color::hex(0x4b5178),
+            popup_color: Color::hex(0x23263a),
+            highlight_color: Color::hex(0x2a9d8f),
+            open: false,
+            highlighted: -1,
+            hovered: false,
+        }
+    }
+
+    /// Index of the selected item, or -1 (Godot's `selected`).
+    pub fn selected(&self) -> i32 {
+        self.selected
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        usize::try_from(self.selected)
+            .ok()
+            .and_then(|i| self.items.get(i))
+            .map(String::as_str)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The popup's item rectangles, (offset, size) relative to the button.
+    pub(crate) fn item_rects(&self) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+        let h = self.size.y;
+        (0..self.items.len()).map(move |i| {
+            (
+                Vec2::new(0.0, h * (i + 1) as f32 + 2.0),
+                Vec2::new(self.size.x, h),
+            )
+        })
+    }
+}
+
+impl SceneTree {
+    pub fn option_button(&self, id: NodeId) -> Option<&OptionButton> {
+        match &self.node(id)?.kind {
+            NodeKind::OptionButton(o) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// Items and settings of an `OptionButton` (use `select_option` to select).
+    pub fn option_button_mut(&mut self, id: NodeId) -> Option<&mut OptionButton> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::OptionButton(o) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// Selects an item without emitting `item_selected` (Godot's `select`).
+    pub fn select_option(&mut self, id: NodeId, index: i32) {
+        if let Some(o) = self.option_button_mut(id) {
+            o.selected = if (0..o.items.len() as i32).contains(&index) {
+                index
+            } else {
+                -1
+            };
+        }
+    }
+
+    fn pick_option(&mut self, id: NodeId, index: i32) {
+        let Some(o) = self.option_button_mut(id) else {
+            return;
+        };
+        o.open = false;
+        if index < 0 || index as usize >= o.items.len() {
+            return;
+        }
+        let changed = o.selected != index;
+        o.selected = index;
+        if changed || o.allow_reselect {
+            self.emit_signal(id, "item_selected", [Variant::Int(index as i64)]);
+        }
+    }
+
+    /// The option button whose popup is open, if any.
+    pub(crate) fn open_popup(&self) -> Option<NodeId> {
+        self.tree_order()
+            .into_iter()
+            .find(|&id| self.option_button(id).is_some_and(|o| o.open))
+    }
+
+    /// Mouse and keys for option buttons. Runs first: a press that opens,
+    /// picks from or closes a popup is not seen by other controls.
+    pub(crate) fn update_option_buttons(&mut self) {
+        use crate::MouseButton;
+        self.press_consumed = false;
+        let screen = self.input.mouse_position();
+        let world = self.screen_to_world(screen);
+        let down = self.input.is_mouse_button_just_pressed(MouseButton::Left);
+
+        // An open popup takes every click.
+        if let Some(id) = self.open_popup() {
+            let local = self.local_mouse(id, screen, world);
+            let o = self.option_button(id).expect("open");
+            let hit = o
+                .item_rects()
+                .position(|(p, s)| local.cmpge(p).all() && local.cmple(p + s).all())
+                .map(|i| i as i32);
+            let on_button = local.cmpge(Vec2::ZERO).all() && local.cmple(o.size).all();
+            if let Some(i) = hit
+                && o.highlighted != i
+            {
+                self.option_button_mut(id).expect("open").highlighted = i;
+            }
+            if down {
+                self.press_consumed = true;
+                match hit {
+                    Some(i) => self.pick_option(id, i),
+                    None => {
+                        let o = self.option_button_mut(id).expect("open");
+                        o.open = false;
+                        if on_button {
+                            self.focused = Some(id);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        for id in self.tree_order() {
+            let Some(o) = self.option_button(id) else {
+                continue;
+            };
+            let size = o.size;
+            let active = !o.disabled && self.is_visible_in_tree(id);
+            let mouse = if self.is_in_canvas_layer(id) {
+                screen
+            } else {
+                world
+            };
+            let local = self.local_mouse(id, screen, world);
+            let inside = active
+                && local.cmpge(Vec2::ZERO).all()
+                && local.cmple(size).all()
+                && self.visible_at(id, mouse);
+            let o = self.option_button_mut(id).expect("checked");
+            o.hovered = inside;
+            // Like Godot's OptionButton, it opens on press.
+            if down && inside {
+                o.open = true;
+                o.highlighted = o.selected;
+                self.focused = Some(id);
+                self.press_consumed = true;
+            }
+        }
+    }
+
+    /// Keys for a focused option button; returns true if it used them.
+    pub(crate) fn option_button_keys(&mut self, id: NodeId) -> bool {
+        let pressed =
+            |tree: &Self, a: &str| tree.input.has_action(a) && tree.input.is_action_just_pressed(a);
+        let Some(o) = self.option_button(id) else {
+            return false;
+        };
+        if !o.open {
+            if pressed(self, "ui_accept") {
+                let o = self.option_button_mut(id).expect("checked");
+                o.open = true;
+                o.highlighted = o.selected.max(0);
+                return true;
+            }
+            return false;
+        }
+        let n = o.items.len() as i32;
+        let mut h = o.highlighted;
+        if pressed(self, "ui_down") {
+            h = (h + 1).min(n - 1);
+        } else if pressed(self, "ui_up") {
+            h = (h - 1).max(0);
+        } else if pressed(self, "ui_accept") {
+            self.pick_option(id, h);
+            return true;
+        } else if pressed(self, "ui_cancel") {
+            self.option_button_mut(id).expect("checked").open = false;
+            return true;
+        }
+        if h != o.highlighted {
+            self.option_button_mut(id).expect("checked").highlighted = h;
+            self.emit_signal(id, "item_focused", [Variant::Int(h as i64)]);
+        }
+        true
     }
 }

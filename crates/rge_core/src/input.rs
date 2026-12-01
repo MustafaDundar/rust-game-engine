@@ -170,6 +170,10 @@ pub struct Input {
     /// `TouchVisibility::TouchscreenOnly` only show when it is true.
     pub touchscreen_available: bool,
     text_events: Vec<TextEvent>,
+    /// Mouse wheel this frame, in notches (+y: away from the user, scrolls up).
+    wheel: Vec2,
+    /// Precise scrolling (touchpads) this frame, in pixels.
+    wheel_pixels: Vec2,
     /// True while a text field is being edited: keyboard keys then type text
     /// instead of triggering actions (gamepad and touch still work).
     pub(crate) keyboard_captured: bool,
@@ -197,6 +201,8 @@ impl Default for Input {
             emulate_touch_from_mouse: false,
             touchscreen_available: false,
             text_events: Vec::new(),
+            wheel: Vec2::ZERO,
+            wheel_pixels: Vec2::ZERO,
             keyboard_captured: false,
         };
         use AxisDirection::{Negative, Positive};
@@ -497,6 +503,26 @@ impl Input {
         }
     }
 
+    /// Mouse wheel notches this frame (+y: rolled away from the user).
+    pub fn wheel_delta(&self) -> Vec2 {
+        self.wheel
+    }
+
+    /// Touchpad scrolling this frame, in pixels (+y: content moves down).
+    pub fn wheel_pixel_delta(&self) -> Vec2 {
+        self.wheel_pixels
+    }
+
+    /// Adds mouse wheel notches (the platform layer calls this).
+    pub fn scroll_wheel(&mut self, notches: Vec2) {
+        self.wheel += notches;
+    }
+
+    /// Adds precise touchpad scrolling, in pixels.
+    pub fn scroll_pixels(&mut self, pixels: Vec2) {
+        self.wheel_pixels += pixels;
+    }
+
     /// Text typed this frame (see [`TextEvent`]).
     pub fn text_events(&self) -> &[TextEvent] {
         &self.text_events
@@ -561,6 +587,8 @@ impl Input {
     /// Clears the "just pressed/released" state. Call once at the end of every frame.
     pub fn end_frame(&mut self) {
         self.text_events.clear();
+        self.wheel = Vec2::ZERO;
+        self.wheel_pixels = Vec2::ZERO;
         self.just_pressed.clear();
         self.just_released.clear();
         self.touches_started.clear();

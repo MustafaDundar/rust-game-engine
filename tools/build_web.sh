@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 
 OUT=${OUT:-dist/web}
 PROFILE=web
-ALL=(platformer physics tilemap scene_file stretch coin_collector showcase)
+ALL=(platformer physics ui tilemap scene_file stretch coin_collector showcase)
 if [ "$#" -gt 0 ]; then EXAMPLES=("$@"); else EXAMPLES=("${ALL[@]}"); fi
 
 title_of() {
@@ -27,6 +27,7 @@ title_of() {
     scene_file) echo "Scene Files" ;;
     stretch) echo "Stretch Modes" ;;
     physics) echo "Physics" ;;
+    ui) echo "UI" ;;
     *) echo "$1" ;;
   esac
 }
@@ -39,6 +40,7 @@ hint_of() {
     scene_file) echo "A/D to move · Space to jump · Down+Space to drop through" ;;
     stretch) echo "1 mode · 2 aspect · 3 integer scaling · Q/E factor · resize the browser window" ;;
     physics) echo "click/tap: box · right click: ball · E: rock · Space: blast · R: reset · F4: shapes" ;;
+    ui) echo "wheel, drag or arrows to scroll · type a name · pick from the lists · Save" ;;
     *) echo "" ;;
   esac
 }
@@ -50,7 +52,8 @@ blurb_of() {
     tilemap) echo "TileMapLayer with terrain auto-tiling, camera limits and shake, tile painting." ;;
     scene_file) echo "A level loaded from RON scene files, sub-scenes and CPU particles." ;;
     stretch) echo "One 320×180 pixel-art design filling any window: Godot's stretch modes." ;;
-    physics) echo "RigidBody2D boxes and balls: stacking, friction, bounce, ramps, impulses." ;;
+    physics) echo "RigidBody2D boxes, balls and rocks; polygons, joints, a wrecking ball." ;;
+    ui) echo "A settings screen: ScrollContainer, LineEdit, OptionButton, CheckBox, sliders." ;;
     *) echo "" ;;
   esac
 }
@@ -75,7 +78,7 @@ for ex in "${EXAMPLES[@]}"; do
   fi
   # Demos with a stretch mode fill the whole browser window.
   body_class=""
-  case "$ex" in stretch | platformer | physics) body_class="fill" ;; esac
+  case "$ex" in stretch | platformer | physics | ui) body_class="fill" ;; esac
   sed -e "s|{{TITLE}}|$(title_of "$ex")|g" -e "s|{{HINT}}|$(hint_of "$ex")|g" \
     -e "s|{{BODY_CLASS}}|$body_class|g" \
     web/index.html > "$OUT/$ex/index.html"

@@ -556,6 +556,17 @@ impl ApplicationHandler for App {
                     self.on_user_gesture();
                 }
             }
+            WindowEvent::MouseWheel { delta, .. } => match delta {
+                winit::event::MouseScrollDelta::LineDelta(x, y) => {
+                    self.tree.input.scroll_wheel(vec2(x, y));
+                }
+                winit::event::MouseScrollDelta::PixelDelta(p) => {
+                    let scale = gfx.window.scale_factor() as f32;
+                    self.tree
+                        .input
+                        .scroll_pixels(vec2(p.x as f32, p.y as f32) / scale);
+                }
+            },
             WindowEvent::CursorMoved { position, .. } => {
                 self.tree
                     .set_mouse_window_position(vec2(position.x as f32, position.y as f32));
