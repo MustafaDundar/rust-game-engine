@@ -250,6 +250,10 @@ pub enum TweenProperty {
     Modulate,
     /// `"modulate:a"` (float): opacity only
     ModulateAlpha,
+    /// `"progress"` (float): pixels along the path, for a `PathFollow2D`
+    Progress,
+    /// `"progress_ratio"` (float): 0..1 along the path, for a `PathFollow2D`
+    ProgressRatio,
 }
 
 impl TweenProperty {
@@ -262,6 +266,8 @@ impl TweenProperty {
             "scale" => Self::Scale,
             "modulate" | "color" => Self::Modulate,
             "modulate:a" | "color:a" => Self::ModulateAlpha,
+            "progress" => Self::Progress,
+            "progress_ratio" => Self::ProgressRatio,
             _ => return None,
         })
     }
@@ -291,6 +297,16 @@ impl TweenProperty {
             Self::Scale => t.scale.into(),
             Self::Modulate => (*Self::color_mut(node)?).into(),
             Self::ModulateAlpha => Self::color_mut(node)?.a.into(),
+            Self::Progress | Self::ProgressRatio => {
+                let NodeKind::PathFollow2D(f) = &node.kind else {
+                    return None;
+                };
+                if self == Self::Progress {
+                    f.progress().into()
+                } else {
+                    f.progress_ratio().into()
+                }
+            }
         })
     }
 
@@ -310,6 +326,16 @@ impl TweenProperty {
             (Self::ModulateAlpha, TweenValue::Float(a)) => {
                 if let Some(color) = Self::color_mut(node) {
                     color.a = a;
+                }
+            }
+            (Self::Progress, TweenValue::Float(v)) => {
+                if let NodeKind::PathFollow2D(f) = &mut node.kind {
+                    f.set_progress(v);
+                }
+            }
+            (Self::ProgressRatio, TweenValue::Float(v)) => {
+                if let NodeKind::PathFollow2D(f) = &mut node.kind {
+                    f.set_progress_ratio(v);
                 }
             }
             (prop, value) => log::warn!("tween: {value:?} does not fit property {prop:?}"),

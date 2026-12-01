@@ -57,6 +57,22 @@ pub struct CharacterBody {
     pub(crate) wall_normal: Vec2,
     pub(crate) real_velocity: Vec2,
     pub(crate) collisions: Vec<SlideCollision>,
+    /// What happens to the platform's velocity when jumping or walking off it.
+    pub platform_on_leave: PlatformOnLeave,
+    /// The moving body stood on, and its velocity.
+    pub(crate) platform: Option<(NodeId, Vec2)>,
+}
+
+/// Godot's `PlatformOnLeave`: what a character keeps of a moving platform's
+/// velocity when it leaves it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlatformOnLeave {
+    /// Keep all of it (Godot's default).
+    #[default]
+    AddVelocity,
+    /// Keep it, but not if the platform was going down.
+    AddUpwardVelocity,
+    DoNothing,
 }
 
 impl CharacterBody {
@@ -82,7 +98,15 @@ impl CharacterBody {
             wall_normal: Vec2::ZERO,
             real_velocity: Vec2::ZERO,
             collisions: Vec::new(),
+            platform_on_leave: PlatformOnLeave::AddVelocity,
+            platform: None,
         }
+    }
+
+    /// Velocity of the moving floor stood on (zero on still ground), like
+    /// Godot's `get_platform_velocity`.
+    pub fn platform_velocity(&self) -> Vec2 {
+        self.platform.map_or(Vec2::ZERO, |p| p.1)
     }
 
     /// Touched a floor during the last `move_and_slide`.
@@ -253,6 +277,12 @@ impl SceneTree {
 
         let start = global.translation;
         let mut pos = start;
+        // 0. Ride a moving platform: move with it first (it moved since the last step).
+        let left_platform = body.platform.take();
+        if was_on_floor && let Some((platform, _)) = left_platform {
+            let v = self.body_velocity(platform);
+            pos += v * delta;
+        }
 
         // A one-way platform only counts when we touch its top surface.
         let one_way_ok = |n: Vec2| n.dot(up) > 0.7;
@@ -354,6 +384,7 @@ impl SceneTree {
         }
 
         // 3. Floor snap: stay on the ground when walking off a small step or down a slope.
+        let mut snapped_to = None;
         if body.motion_mode == MotionMode::Grounded
             && was_on_floor
             && !body.on_floor
@@ -370,15 +401,43 @@ impl SceneTree {
                         .map(|h| (*sid, h))
                 })
                 .min_by(|a, b| a.1.toi.total_cmp(&b.1.toi));
-            if let Some((_, hit)) = first
+            if let Some((sid, hit)) = first
                 && body.classify(hit.normal) == Surface::Floor
             {
+                snapped_to = Some(sid);
                 pos += snap * hit.toi + hit.normal * body.safe_margin;
                 body.on_floor = true;
                 body.floor_normal = hit.normal;
             }
         }
 
+        // Remember the floor's motion, or hand it over when leaving it.
+        let floor_collider = body
+            .collisions
+            .iter()
+            .rev()
+            .find(|c| body.classify(c.normal) == Surface::Floor)
+            .map(|c| c.collider)
+            .or(snapped_to);
+        if body.on_floor {
+            body.platform = floor_collider
+                .or(left_platform.map(|p| p.0))
+                .map(|id| (id, self.body_velocity(id)));
+        } else if let Some((platform, _)) = left_platform {
+            let v = self.body_velocity(platform);
+            let keep = match body.platform_on_leave {
+                PlatformOnLeave::AddVelocity => v,
+                PlatformOnLeave::AddUpwardVelocity => {
+                    if v.dot(up) < 0.0 {
+                        v - up * v.dot(up)
+                    } else {
+                        v
+                    }
+                }
+                PlatformOnLeave::DoNothing => Vec2::ZERO,
+            };
+            body.velocity += keep;
+        }
         if delta > 0.0 {
             body.real_velocity = (pos - start) / delta;
         }
@@ -393,6 +452,40 @@ impl SceneTree {
         node.kind = NodeKind::CharacterBody2D(Box::new(body));
         self.refresh_globals(id);
         collided
+    }
+
+    /// How fast a body moves: static bodies and tile maps by how far they moved
+    /// since the last physics step (like Godot's AnimatableBody2D), rigid
+    /// bodies by their velocity, characters by their real velocity.
+    pub fn body_velocity(&self, id: NodeId) -> Vec2 {
+        match self.node(id).map(|n| &n.kind) {
+            Some(NodeKind::RigidBody2D(b)) => b.linear_velocity,
+            Some(NodeKind::CharacterBody2D(b)) => b.real_velocity,
+            _ => self.body_motion.get(&id).map_or(Vec2::ZERO, |m| m.1),
+        }
+    }
+
+    /// Measures how far static bodies and tile maps moved since the last
+    /// physics step (start of every physics step).
+    pub(crate) fn measure_body_motion(&mut self, delta: f32) {
+        let mut seen = Vec::new();
+        for id in self.tree_order() {
+            let Some(n) = self.node(id) else { continue };
+            if !matches!(
+                n.kind,
+                NodeKind::StaticBody2D { .. } | NodeKind::TileMapLayer(_)
+            ) {
+                continue;
+            }
+            let pos = n.global.translation;
+            let v = match self.body_motion.get(&id) {
+                Some(&(last, _)) if delta > 0.0 => (pos - last) / delta,
+                _ => Vec2::ZERO,
+            };
+            self.body_motion.insert(id, (pos, v));
+            seen.push(id);
+        }
+        self.body_motion.retain(|id, _| seen.contains(id));
     }
 
     /// Borrows a `CharacterBody2D`'s state.

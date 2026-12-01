@@ -111,6 +111,8 @@ pub struct SceneTree {
     pub(crate) touch_held: Vec<(NodeId, String)>,
     /// Touch controls already ran this frame (before physics).
     touch_controls_done: bool,
+    /// Static bodies' last position and measured velocity (moving platforms).
+    pub(crate) body_motion: HashMap<NodeId, (Vec2, Vec2)>,
     /// The control with keyboard/gamepad focus.
     pub(crate) focused: Option<NodeId>,
     /// Gravity, damping and solver settings for rigid bodies.
@@ -184,6 +186,7 @@ impl SceneTree {
             mouse_finger: None,
             touch_held: Vec::new(),
             touch_controls_done: false,
+            body_motion: HashMap::new(),
             focused: None,
             physics: crate::PhysicsSettings::default(),
             rigid_cache: HashMap::new(),
@@ -709,6 +712,7 @@ impl SceneTree {
         self.input.in_physics = true;
         self.flush_ready();
         self.update_transforms();
+        self.measure_body_motion(delta);
         // Touch controls press their actions before the first physics tick of
         // the frame, so `physics_process` sees them without a frame of delay.
         if !self.touch_controls_done {
@@ -724,6 +728,7 @@ impl SceneTree {
             }
         }
         self.flush_signals();
+        self.update_path_follows();
         self.update_transforms();
         self.step_rigid_bodies(delta);
         self.update_transforms();
@@ -764,6 +769,7 @@ impl SceneTree {
         self.flush_ready();
         self.flush_free();
         self.update_layout();
+        self.update_path_follows();
         self.update_transforms();
         self.update_cameras(delta);
         self.time += delta as f64;
@@ -1174,10 +1180,17 @@ impl SceneTree {
         }
 
         let (camera_center, camera_zoom) = self.camera_view();
-        // Polygons are triangulated once and again only when they change.
+        // Polygons are triangulated once and again only when they change;
+        // paths are baked (the F4 overlay draws them).
         for id in self.tree_order() {
-            if let Some(NodeKind::Polygon2D(p)) = self.node_mut(id).map(|n| &mut n.kind) {
-                p.triangles();
+            match self.node_mut(id).map(|n| &mut n.kind) {
+                Some(NodeKind::Polygon2D(p)) => {
+                    p.triangles();
+                }
+                Some(NodeKind::Path2D(c)) => {
+                    c.baked_points();
+                }
+                _ => {}
             }
         }
         // Line edits need the font to find their visible text and caret.

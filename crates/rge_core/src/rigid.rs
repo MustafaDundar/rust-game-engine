@@ -747,6 +747,8 @@ impl SceneTree {
                 continue;
             }
             let g = self.global_transform(id);
+            // A moving static body (a platform on a path) carries what lies on it.
+            let pv = self.body_velocity(id);
             let mut push = |key: ColliderKey, placed: Placed, v: Vec2, layer: u32| {
                 bodies.push(SimBody {
                     key,
@@ -762,7 +764,8 @@ impl SceneTree {
                     bounce: 0.0,
                     layer,
                     mask: 0,
-                    awake: false,
+                    // Moving colliders wake the sleeping bodies they touch.
+                    awake: v != Vec2::ZERO,
                     bias_v: Vec2::ZERO,
                 });
             };
@@ -780,7 +783,7 @@ impl SceneTree {
                                 pos: g.translation,
                                 rot: Mat2::from_angle(rotation_of(&g)),
                             },
-                            Vec2::ZERO,
+                            pv,
                             *collision_layer,
                         );
                     }
@@ -796,7 +799,7 @@ impl SceneTree {
                                 pos: Vec2::ZERO,
                                 rot: Mat2::IDENTITY,
                             },
-                            Vec2::ZERO,
+                            pv,
                             *collision_layer,
                         );
                     }
@@ -825,7 +828,7 @@ impl SceneTree {
                                 pos: (min + max) * 0.5,
                                 rot: Mat2::IDENTITY,
                             },
-                            Vec2::ZERO,
+                            pv,
                             t.collision_layer,
                         );
                     }

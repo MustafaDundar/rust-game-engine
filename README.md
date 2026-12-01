@@ -350,6 +350,33 @@ ctx.tree.animation_player_mut(anim).unwrap().queue("idle");
 Like Godot, the player emits `animation_started`, `animation_finished` (not for loops),
 `animation_changed` when the queue moves on, and `current_animation_changed`.
 
+### Paths and moving platforms
+
+```rust
+// A Path2D holds a Curve2D (straight points, or Bézier handles with add_point);
+// a PathFollow2D child sits `progress` pixels along it.
+Node::path("Track", Curve2D::from_points([vec2(1060.0, 470.0), vec2(1280.0, 470.0)]))
+    .with_children([
+        Node::path_follow("Follow")
+            .with_path_follow(|f| f.rotates = false)
+            .with_child(Node::static_body("Platform", Shape2D::Rect { size: vec2(140.0, 22.0) })),
+        // Swing it back and forth: "progress" and "progress_ratio" animate like any property.
+        Node::animation_player("Anim", AnimationPlayer::new()
+            .with_animation("swing", Animation::new(1.5)
+                .with_loop(LoopMode::PingPong)
+                .value_track("Follow:progress_ratio", [(0.0, 0.0), (1.5, 1.0)]))
+            .with_autoplay("swing")),
+    ]),
+```
+
+Curves are baked into points 5 px apart (`bake_interval`) like Godot's, and followers loop,
+rotate, interpolate and take `h_offset`/`v_offset` as in Godot (`set_path_progress`,
+`closest_offset` and more). The engine measures how static bodies and tile maps move between
+physics steps, as Godot does for AnimatableBody2D, so moving platforms need no code.
+`move_and_slide` carries characters standing on them, and jumping off adds the platform's speed
+(`platform_on_leave`, default `AddVelocity`). Rigid bodies ride along through friction. F4 shows
+paths. The platformer's moving platform is built this way.
+
 ### Polygons and lines
 
 ```rust
@@ -621,6 +648,7 @@ handler never runs while another script is mutably borrowed.
 - [x] `RigidBody2D` (boxes and circles)
 - [x] Rotated obstacles and slopes for `CharacterBody2D`
 - [x] `Polygon2D`, `Line2D`, `CollisionPolygon2D` and convex polygon shapes
+- [x] `Path2D`, `PathFollow2D` and moving platforms
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
 - [x] `AnimationPlayer` with value and method tracks
 - [ ] Physics joints (pin, spring, groove)
@@ -664,6 +692,7 @@ Desteklenenler:
 - Godot'daki gibi `AnimationPlayer`: anahtar karelerle (keyframe) konum, dönüş, boyut ve renk animasyonu, belirli anlarda fonksiyon çağırma
 - Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
 - Gerçek fizik (RigidBody2D): kutular, toplar ve çokgen kayalar düşer, üst üste durur, devrilir, yuvarlanır, seker
+- Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
 - Arayüz: VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma

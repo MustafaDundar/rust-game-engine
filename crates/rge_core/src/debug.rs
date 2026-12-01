@@ -67,6 +67,8 @@ const RIGID: Color = Color::rgba(0.75, 0.4, 1.0, 0.45);
 /// Rays: light when clear, red when they hit something.
 const RAY: Color = Color::rgba(0.7, 0.9, 1.0, 0.9);
 const RAY_HIT: Color = Color::rgba(1.0, 0.3, 0.25, 0.95);
+/// Paths (Godot's "Visible Paths" debug color is a light blue too).
+const PATH: Color = Color::rgba(0.45, 0.8, 1.0, 0.85);
 const RIGID_SLEEPING: Color = Color::rgba(0.55, 0.5, 0.65, 0.35);
 
 impl SceneTree {
@@ -212,6 +214,47 @@ impl SceneTree {
                     DrawShape::Rect,
                     false,
                 ));
+            }
+            for id in self.tree_order() {
+                let Some(n) = self.node(id) else { continue };
+                let NodeKind::Path2D(c) = &n.kind else {
+                    continue;
+                };
+                let Some(pts) = c.cached_points() else {
+                    continue;
+                };
+                if !self.is_visible_in_tree(id) {
+                    continue;
+                }
+                for w in pts.windows(2) {
+                    let (a, b) = (
+                        n.global.transform_point2(w[0]),
+                        n.global.transform_point2(w[1]),
+                    );
+                    let e = b - a;
+                    let t = px * 2.0;
+                    items.push(world(
+                        Affine2::from_scale_angle_translation(
+                            Vec2::new(e.length() + t, t),
+                            e.y.atan2(e.x),
+                            a - e.perp().normalize_or_zero() * t * 0.5
+                                - e.normalize_or_zero() * t * 0.5,
+                        ),
+                        PATH,
+                        DrawShape::Rect,
+                        false,
+                    ));
+                }
+                for p in c.points() {
+                    let at = n.global.transform_point2(p.position);
+                    let s = Vec2::splat(px * 8.0);
+                    items.push(world(
+                        Affine2::from_scale_angle_translation(s, 0.0, at - s * 0.5),
+                        PATH,
+                        DrawShape::Circle,
+                        false,
+                    ));
+                }
             }
             for id in self.tree_order() {
                 let Some(n) = self.node(id) else { continue };

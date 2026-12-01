@@ -200,6 +200,20 @@ pub enum KeyValueDesc {
     Color(ColorValue),
 }
 
+/// A `Path2D` point: `(x, y)` or `(position: (x, y), in: (x, y), out: (x, y))`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CurvePointDesc {
+    Plain(f32, f32),
+    Handles {
+        position: (f32, f32),
+        #[serde(default, rename = "in")]
+        in_handle: (f32, f32),
+        #[serde(default)]
+        out: (f32, f32),
+    },
+}
+
 /// A key: `(time, value)` or `(time, value, transition)`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -266,7 +280,7 @@ impl KeyframeAnimationDesc {
                     path: PathBuf::from(node),
                     message: format!(
                         "track '{}': not an animatable property (use position, position:x, \
-                         position:y, rotation, scale, modulate or modulate:a)",
+                         position:y, rotation, scale, modulate, modulate:a, progress or progress_ratio)",
                         t.path
                     ),
                 });
@@ -572,6 +586,25 @@ pub struct NodeDesc {
     pub begin_cap_mode: Option<crate::LineCap>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_cap_mode: Option<crate::LineCap>,
+
+    // Path2D / PathFollow2D
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curve: Vec<CurvePointDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bake_interval: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_ratio: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h_offset: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v_offset: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotates: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cubic_interp: Option<bool>,
+    // (PathFollow2D's `loop` is the shared `looping` field.)
 
     // Toggle buttons
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1221,6 +1254,36 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             s.fill_color = color(&d.color, s.fill_color)?;
             NodeKind::Slider(Box::new(s))
         }
+        "Path2D" => {
+            let mut c = crate::Curve2D::new();
+            for p in &d.curve {
+                match p {
+                    CurvePointDesc::Plain(x, y) => {
+                        c.add_point(Vec2::new(*x, *y), Vec2::ZERO, Vec2::ZERO)
+                    }
+                    CurvePointDesc::Handles {
+                        position,
+                        in_handle,
+                        out,
+                    } => c.add_point(v2(*position), v2(*in_handle), v2(*out)),
+                }
+            }
+            c.bake_interval = d.bake_interval.unwrap_or(5.0);
+            NodeKind::Path2D(Box::new(c))
+        }
+        "PathFollow2D" => {
+            let mut f = crate::PathFollow::default();
+            f.set_progress(d.progress.unwrap_or(0.0));
+            if let Some(r) = d.progress_ratio {
+                f.set_progress_ratio(r);
+            }
+            f.h_offset = d.h_offset.unwrap_or(0.0);
+            f.v_offset = d.v_offset.unwrap_or(0.0);
+            f.rotates = d.rotates.unwrap_or(true);
+            f.cubic_interp = d.cubic_interp.unwrap_or(true);
+            f.looping = d.looping.unwrap_or(true);
+            NodeKind::PathFollow2D(Box::new(f))
+        }
         "Polygon2D" => NodeKind::Polygon2D(Box::new(crate::Polygon2D::new(
             points(),
             color(&d.color, Color::WHITE)?,
@@ -1734,6 +1797,32 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.toggle_mode = (b.toggle_mode != default_toggle).then_some(b.toggle_mode);
             d.button_pressed = b.button_pressed.then_some(true);
             d.button_group = b.button_group.clone();
+        }
+        NodeKind::Path2D(c) => {
+            d.curve = c
+                .points()
+                .iter()
+                .map(|p| {
+                    if p.in_handle == Vec2::ZERO && p.out_handle == Vec2::ZERO {
+                        CurvePointDesc::Plain(p.position.x, p.position.y)
+                    } else {
+                        CurvePointDesc::Handles {
+                            position: t2(p.position),
+                            in_handle: t2(p.in_handle),
+                            out: t2(p.out_handle),
+                        }
+                    }
+                })
+                .collect();
+            d.bake_interval = (c.bake_interval != 5.0).then_some(c.bake_interval);
+        }
+        NodeKind::PathFollow2D(f) => {
+            d.progress = (f.progress() != 0.0).then_some(f.progress());
+            d.h_offset = (f.h_offset != 0.0).then_some(f.h_offset);
+            d.v_offset = (f.v_offset != 0.0).then_some(f.v_offset);
+            d.rotates = (!f.rotates).then_some(false);
+            d.cubic_interp = (!f.cubic_interp).then_some(false);
+            d.looping = (!f.looping).then_some(false);
         }
         NodeKind::Polygon2D(p) => {
             d.points = p.polygon.iter().map(|q| t2(*q)).collect();

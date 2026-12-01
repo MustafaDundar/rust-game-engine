@@ -8,7 +8,7 @@
 //! On touch screens on-screen buttons appear; press T to try them with the mouse.
 
 use rge::prelude::*;
-use rge::rge_core::CharacterBody;
+use rge::rge_core::{CharacterBody, Keyframe};
 
 const SAMPLE_RATE: u32 = 44_100;
 const START: Vec2 = Vec2::new(120.0, 480.0);
@@ -85,20 +85,6 @@ impl Script for Player {
 
         ctx.move_and_slide(delta);
 
-        // Ride moving platforms: copy their motion this frame.
-        let floor = ctx
-            .body()
-            .slide_collisions()
-            .iter()
-            .find(|c| c.normal.y < -0.7)
-            .map(|c| c.collider);
-        if let Some(platform) = floor
-            && let Some(p) = ctx.script_of::<MovingPlatform>(platform)
-        {
-            let shift = p.last_shift;
-            ctx.translate(shift);
-        }
-
         // Animation and facing.
         if jumped {
             ctx.play_sound(self.sounds.jump);
@@ -134,32 +120,6 @@ impl Script for Player {
             }
             ctx.emit_signal("fell", []);
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Moving platform: a StaticBody2D moved by script in physics_process.
-// ---------------------------------------------------------------------------
-
-struct MovingPlatform {
-    origin: Vec2,
-    travel: Vec2,
-    period: f32,
-    time: f32,
-    last_shift: Vec2,
-}
-
-impl Script for MovingPlatform {
-    fn ready(&mut self, ctx: &mut Ctx) {
-        self.origin = ctx.position();
-    }
-
-    fn physics_process(&mut self, ctx: &mut Ctx, delta: f32) {
-        self.time += delta;
-        let phase = (self.time / self.period * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-        let new_pos = self.origin + self.travel * phase;
-        self.last_shift = new_pos - ctx.position();
-        ctx.set_position(new_pos);
     }
 }
 
@@ -677,16 +637,39 @@ pub fn main() {
                 vec2(40.0, 700.0),
                 stone,
             ),
-            // Moving platform across the gap.
-            block("Mover", vec2(1060.0, 470.0), vec2(140.0, 22.0), wood).with_script(
-                MovingPlatform {
-                    origin: Vec2::ZERO,
-                    travel: vec2(220.0, 0.0),
-                    period: 3.0,
-                    time: 0.0,
-                    last_shift: Vec2::ZERO,
-                },
-            ),
+            // Moving platform across the gap: a PathFollow2D carries it along a
+            // Path2D and an AnimationPlayer swings its progress back and forth.
+            // The player rides along by itself (move_and_slide follows moving floors).
+            Node::path(
+                "MoverPath",
+                Curve2D::from_points([vec2(1060.0, 470.0), vec2(1280.0, 470.0)]),
+            )
+            .with_children([
+                Node::path_follow("Follow")
+                    .with_path_follow(|f| {
+                        f.rotates = false;
+                        f.looping = false;
+                    })
+                    .with_child(block("Mover", Vec2::ZERO, vec2(140.0, 22.0), wood)),
+                Node::animation_player(
+                    "Anim",
+                    AnimationPlayer::new()
+                        .with_animation(
+                            "swing",
+                            Animation::new(1.5)
+                                .with_loop(LoopMode::PingPong)
+                                .value_track_keys(
+                                    "Follow:progress_ratio",
+                                    // Eases in and out at both ends.
+                                    [
+                                        Keyframe::new(0.0, 0.0).with_transition(-2.0),
+                                        Keyframe::new(1.5, 1.0),
+                                    ],
+                                ),
+                        )
+                        .with_autoplay("swing"),
+                ),
+            ]),
             // Goal flag.
             Node::area(
                 "Goal",

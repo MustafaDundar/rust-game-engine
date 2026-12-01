@@ -23,6 +23,7 @@ mod audio;
 mod body;
 mod camera;
 mod config;
+mod curve;
 mod debug;
 mod draw2d;
 pub mod fs;
@@ -57,9 +58,10 @@ pub use audio::{
     Audio, AudioBus, AudioCommand, MASTER_BUS, SILENT_DB, SoundId, SoundSource, db_to_linear,
     linear_to_db, synth,
 };
-pub use body::{CharacterBody, MotionMode, SlideCollision};
+pub use body::{CharacterBody, MotionMode, PlatformOnLeave, SlideCollision};
 pub use camera::{Camera, CameraState};
 pub use config::{ConfigError, ConfigFile};
+pub use curve::{Curve2D, CurvePoint, PathFollow};
 pub use debug::DebugOverlay;
 pub use draw2d::{Line2D, LineCap, LineJoint, Polygon2D};
 pub use geometry::{area_centroid_inertia, convex_decompose, is_convex, signed_area2, triangulate};
@@ -95,10 +97,10 @@ pub use watch::FileWatcher;
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Animation, AnimationPlayer, Camera, Color, ConfigFile, ContentScale, Ctx, Ease, FontId,
-        GamepadAxis, GamepadButton, HAlign, Input, Key, LineCap, LineJoint, LoopMode, MouseButton,
-        Node, NodeId, NodeKind, RayHit, RayQuery, ScaleMode, SceneTree, Script, Shape2D, SoundId,
-        StretchAspect, StretchMode, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D,
-        Variant, Vec2, synth, vec2,
+        Animation, AnimationPlayer, Camera, Color, ConfigFile, ContentScale, Ctx, Curve2D, Ease,
+        FontId, GamepadAxis, GamepadButton, HAlign, Input, Key, LineCap, LineJoint, LoopMode,
+        MouseButton, Node, NodeId, NodeKind, RayHit, RayQuery, ScaleMode, SceneTree, Script,
+        Shape2D, SoundId, StretchAspect, StretchMode, TextureId, TouchPhase, TouchVisibility,
+        Trans, Transform2D, Variant, Vec2, synth, vec2,
     };
 }

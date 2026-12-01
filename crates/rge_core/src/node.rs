@@ -329,6 +329,10 @@ pub enum NodeKind {
     LineEdit(Box<crate::LineEdit>),
     /// A filled polygon (see [`crate::Polygon2D`]).
     Polygon2D(Box<crate::Polygon2D>),
+    /// Holds a [`crate::Curve2D`] for `PathFollow2D` children to move along.
+    Path2D(Box<crate::Curve2D>),
+    /// Placed `progress` pixels along its parent `Path2D` (see [`crate::PathFollow`]).
+    PathFollow2D(Box<crate::PathFollow>),
     /// A polyline with joints and caps (see [`crate::Line2D`]).
     Line2D(Box<crate::Line2D>),
     /// Adds a polygon (split into convex pieces) to its parent `StaticBody2D`
@@ -397,6 +401,8 @@ impl NodeKind {
             NodeKind::Slider(_) => "HSlider",
             NodeKind::LineEdit(_) => "LineEdit",
             NodeKind::Polygon2D(_) => "Polygon2D",
+            NodeKind::Path2D(_) => "Path2D",
+            NodeKind::PathFollow2D(_) => "PathFollow2D",
             NodeKind::Line2D(_) => "Line2D",
             NodeKind::CollisionPolygon2D(_) => "CollisionPolygon2D",
             NodeKind::ProgressBar(_) => "ProgressBar",
@@ -1003,6 +1009,25 @@ impl Node {
     pub fn with_max_length(mut self, max_length: usize) -> Self {
         if let NodeKind::LineEdit(e) = &mut self.kind {
             e.max_length = max_length;
+        }
+        self
+    }
+
+    /// A path for `PathFollow2D` children (Godot's `Path2D`).
+    pub fn path(name: impl Into<String>, curve: crate::Curve2D) -> Self {
+        Self::new(name, NodeKind::Path2D(Box::new(curve)))
+    }
+
+    /// Follows its parent `Path2D`: set `progress` (or animate it) to move it
+    /// along the path (Godot's `PathFollow2D`).
+    pub fn path_follow(name: impl Into<String>) -> Self {
+        Self::new(name, NodeKind::PathFollow2D(Box::default()))
+    }
+
+    /// Runs `f` on a `PathFollow2D` (offsets, rotates, looping…).
+    pub fn with_path_follow(mut self, f: impl FnOnce(&mut crate::PathFollow)) -> Self {
+        if let NodeKind::PathFollow2D(p) = &mut self.kind {
+            f(p);
         }
         self
     }
