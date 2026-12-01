@@ -16,8 +16,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 | ![Scene file demo](docs/scene_file.png) | |
 | **In the browser** (WebAssembly, WebGL2 fallback) | **Stretch modes**: one 320×180 design, 4:3 with bars and ultra-wide with `Expand` |
 | ![Tilemap demo running in Chrome](docs/web.png) | ![Stretch demo](docs/stretch.png) |
-| **Touch controls** (phone-sized browser, two fingers: run + jump) | |
-| ![Touch controls on a phone](docs/touch.png) | |
+| **Touch controls** (phone-sized browser, two fingers: run + jump) | **RigidBody2D** (the `physics` example after Space blasted the pyramid) |
+| ![Touch controls on a phone](docs/touch.png) | ![Physics demo](docs/physics.png) |
 | **Coin Collector** | **Showcase** |
 | ![Coin Collector demo](docs/screenshot.png) | ![Showcase demo](docs/showcase.png) |
 
@@ -87,6 +87,12 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **Buttons** for mouse UI, with hover and pressed states and the `pressed`, `button_down`,
   `button_up`, `mouse_entered` and `mouse_exited` signals. **Anchors** keep UI pinned to window
   edges or the center when the window is resized
+- **Rigid body physics** (`RigidBody2D`): boxes and balls that fall, stack, tumble, roll, bounce
+  and slide, with mass, friction, bounce, damping, impulses and forces, sleeping, freezing,
+  `lock_rotation` and contact signals. A sequential-impulse solver with warm starting, a block
+  solver for resting faces and split impulses, using Godot's default gravity, damping, iteration
+  and sleep settings. Static bodies (rotated too), tilemaps and characters are obstacles;
+  characters can stand on rigid bodies
 - **UI containers and focus**: `VBoxContainer`, `HBoxContainer`, `MarginContainer`,
   `CenterContainer` and `PanelContainer` lay out buttons, labels and sliders (with separation,
   alignment and fill like Godot's defaults); `HSlider` with `value_changed`; keyboard/gamepad focus
@@ -123,6 +129,7 @@ cargo run --example tilemap          # tile level, auto-tiling, paint with the m
 cargo run --example scene_file       # level loaded from .ron, particles, save/reload
 cargo run --example platformer       # menu, physics, tweens, moving platform
 cargo run --example stretch          # one 320x180 design in any window size; resize it
+cargo run --example physics          # RigidBody2D playground: click to drop boxes, Space to blast
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
 ```
@@ -270,6 +277,27 @@ Scripts keep working in viewport units: `tree.viewport_size()` is the stretched 
 stick to its edges and the mouse position is already converted. `tree.set_content_scale(..)`
 changes it at runtime (the `stretch` example cycles through every mode with the 1/2/3 keys).
 In the browser a stretched game fills the page.
+
+### Rigid bodies
+
+```rust
+// A crate: the body is centered on the node and invisible, so give it a look.
+let size = vec2(48.0, 48.0);
+tree.add_child(root, Node::rigid_body("Crate", Shape2D::Rect { size })
+    .with_position(vec2(400.0, 100.0))
+    .with_rigid(|b| { b.mass = 2.0; b.friction = 0.8; })
+    .with_child(Node::rect("Look", size, Color::hex(0xe76f51)).with_position(-size * 0.5)));
+
+tree.apply_central_impulse(crate_id, vec2(0.0, -600.0));   // a kick
+tree.apply_impulse(crate_id, vec2(200.0, 0.0), vec2(0.0, -24.0)); // a kick that also spins it
+tree.physics_settings_mut().gravity = vec2(0.0, 400.0);    // moon gravity
+```
+
+Like in Godot, let the simulation move rigid bodies (impulses, forces, velocities) instead of
+setting their position every frame. With `contact_monitor` a body emits `body_entered` /
+`body_exited`. A character that should push crates applies an impulse to what
+`slide_collisions()` reports. Limitation: `CharacterBody2D` still treats a *rotated*
+`StaticBody2D` rectangle as unrotated (rigid bodies handle rotation correctly).
 
 ### Menus: containers, sliders and focus
 
@@ -466,6 +494,8 @@ handler never runs while another script is mutably borrowed.
 - [ ] Animated tiles and per-tile custom data
 - [ ] Rotated and polygon collision shapes, `RigidBody2D`
 - [x] UI containers, `HSlider`, keyboard/gamepad focus
+- [x] `RigidBody2D` (boxes and circles)
+- [ ] Polygon collision shapes, joints, rotated obstacles for `CharacterBody2D`
 - [ ] More UI widgets (`CheckBox`, `LineEdit`, `ScrollContainer`), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
@@ -503,6 +533,7 @@ Desteklenenler:
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
+- Gerçek fizik (RigidBody2D): kutular ve toplar düşer, üst üste durur, devrilir, yuvarlanır, seker
 - Arayüz: VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), klavye/gamepad ile menüde gezinme
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır

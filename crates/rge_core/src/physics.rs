@@ -31,6 +31,25 @@ impl WorldShape {
         }
     }
 
+    /// Like [`Self::new`], but a turned rectangle becomes the axis-aligned box around it.
+    pub(crate) fn rotated(shape: Shape2D, global: &Affine2) -> Self {
+        match shape {
+            Shape2D::Circle { .. } => Self::new(shape, global),
+            Shape2D::Rect { size } => {
+                let h = size * 0.5;
+                let m = global.matrix2;
+                let ext = Vec2::new(
+                    (m.x_axis.x * h.x).abs() + (m.y_axis.x * h.y).abs(),
+                    (m.x_axis.y * h.x).abs() + (m.y_axis.y * h.y).abs(),
+                );
+                WorldShape::Rect {
+                    min: global.translation - ext,
+                    max: global.translation + ext,
+                }
+            }
+        }
+    }
+
     pub(crate) fn overlaps(&self, other: &WorldShape) -> bool {
         use WorldShape::*;
         match (*self, *other) {

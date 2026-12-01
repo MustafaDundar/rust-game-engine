@@ -58,6 +58,13 @@ const BODY: Color = Color::rgba(0.25, 0.55, 1.0, 0.35);
 const CHARACTER: Color = Color::rgba(0.3, 1.0, 0.45, 0.4);
 const AREA: Color = Color::rgba(1.0, 0.85, 0.2, 0.3);
 const ONE_WAY: Color = Color::rgba(1.0, 0.55, 0.15, 0.5);
+/// Whether a transform has a rotation (axis-aligned shapes are drawn as boxes).
+fn is_turned(m: &Affine2) -> bool {
+    m.matrix2.x_axis.y.abs() > 1e-4
+}
+
+const RIGID: Color = Color::rgba(0.75, 0.4, 1.0, 0.45);
+const RIGID_SLEEPING: Color = Color::rgba(0.55, 0.5, 0.65, 0.35);
 
 impl SceneTree {
     pub(crate) fn handle_debug_hotkeys(&mut self) {
@@ -81,6 +88,8 @@ impl SceneTree {
                 continue;
             }
             match &n.kind {
+                // Turned static bodies are drawn with their rotation (below).
+                NodeKind::StaticBody2D { .. } if is_turned(&n.global) => {}
                 NodeKind::StaticBody2D { shape, one_way, .. } => {
                     out.push((
                         WorldShape::new(*shape, &n.global),
@@ -132,6 +141,41 @@ impl SceneTree {
         if self.debug.show_collision {
             // Outlines stay ~1.5 screen pixels thick at any zoom.
             let px = 1.5 / zoom.x.max(1e-4);
+            // Rigid bodies turn, so they are drawn with their own transform.
+            for id in self.tree_order() {
+                let Some(n) = self.node(id) else { continue };
+                let (body_shape, color) = match &n.kind {
+                    NodeKind::RigidBody2D(b) => {
+                        (b.shape, if b.sleeping { RIGID_SLEEPING } else { RIGID })
+                    }
+                    NodeKind::StaticBody2D { shape, .. } if is_turned(&n.global) => (*shape, BODY),
+                    _ => continue,
+                };
+                if !self.is_visible_in_tree(id) {
+                    continue;
+                }
+                let (size, shape) = match body_shape {
+                    crate::Shape2D::Rect { size } => (size, DrawShape::Rect),
+                    crate::Shape2D::Circle { radius } => {
+                        (Vec2::splat(radius * 2.0), DrawShape::Circle)
+                    }
+                };
+                items.push(world(
+                    n.global * Affine2::from_scale_angle_translation(size, 0.0, -size * 0.5),
+                    color,
+                    shape,
+                    false,
+                ));
+                // A spoke shows how the body is turned.
+                let spoke = Vec2::new(size.x * 0.5, px * 2.0);
+                items.push(world(
+                    n.global
+                        * Affine2::from_scale_angle_translation(spoke, 0.0, Vec2::new(0.0, -px)),
+                    color.with_alpha(0.95),
+                    DrawShape::Rect,
+                    false,
+                ));
+            }
             for (shape, color, one_way) in self.debug_shapes() {
                 match shape {
                     WorldShape::Circle { center, radius } => {
@@ -180,9 +224,11 @@ impl SceneTree {
             for id in self.tree_order() {
                 nodes += 1;
                 match self.node(id).map(|n| &n.kind) {
-                    Some(NodeKind::StaticBody2D { .. } | NodeKind::CharacterBody2D(_)) => {
-                        bodies += 1
-                    }
+                    Some(
+                        NodeKind::StaticBody2D { .. }
+                        | NodeKind::CharacterBody2D(_)
+                        | NodeKind::RigidBody2D(_),
+                    ) => bodies += 1,
                     Some(NodeKind::TileMapLayer(t)) => bodies += t.colliders().len(),
                     Some(NodeKind::Area2D { .. }) => areas += 1,
                     Some(NodeKind::CpuParticles2D(p)) => particles += p.active_count(),

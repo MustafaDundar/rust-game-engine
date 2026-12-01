@@ -30,6 +30,7 @@ mod node;
 mod particles;
 mod physics;
 mod render_list;
+pub mod rigid;
 mod scene;
 #[cfg(feature = "scene")]
 pub mod scene_file;
@@ -58,6 +59,7 @@ pub use math::{Color, Transform2D};
 pub use node::{AnimatedSprite, Button, Node, NodeData, NodeKind, Shape2D, SpriteAnimation};
 pub use particles::{EmissionShape, Particles};
 pub use render_list::{DrawItem, DrawList, DrawShape};
+pub use rigid::{PhysicsSettings, RigidBody};
 pub use scene::{NodeId, SceneTree};
 #[cfg(feature = "scene")]
 pub use scene_file::{PackedScene, SceneError};

@@ -84,6 +84,11 @@ pub struct SceneTree {
     touch_controls_done: bool,
     /// The control with keyboard/gamepad focus.
     pub(crate) focused: Option<NodeId>,
+    /// Gravity, damping and solver settings for rigid bodies.
+    pub(crate) physics: crate::PhysicsSettings,
+    /// Contact impulses from the last step, to warm-start the solver.
+    #[allow(clippy::type_complexity)]
+    pub(crate) rigid_cache: HashMap<((NodeId, u32), (NodeId, u32), u32), (f32, f32)>,
     last_camera: Option<NodeId>,
     time: f64,
     quit_requested: bool,
@@ -151,6 +156,8 @@ impl SceneTree {
             touch_held: Vec::new(),
             touch_controls_done: false,
             focused: None,
+            physics: crate::PhysicsSettings::default(),
+            rigid_cache: HashMap::new(),
             last_camera: None,
             time: 0.0,
             quit_requested: false,
@@ -686,6 +693,8 @@ impl SceneTree {
         }
         self.flush_signals();
         self.update_transforms();
+        self.step_rigid_bodies(delta);
+        self.update_transforms();
         self.detect_overlaps();
         self.flush_signals();
         self.flush_ready();
@@ -896,6 +905,17 @@ impl SceneTree {
                             layer: b.collision_layer,
                         },
                     ),
+                    NodeKind::RigidBody2D(b) => {
+                        // Areas see the box around a turned rigid body.
+                        let shape = WorldShape::rotated(b.shape, &n.global);
+                        return Some((
+                            id,
+                            shape,
+                            Kind::Body {
+                                layer: b.collision_layer,
+                            },
+                        ));
+                    }
                     _ => return None,
                 };
                 Some((id, WorldShape::new(shape, &n.global), kind))

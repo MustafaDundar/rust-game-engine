@@ -181,6 +181,9 @@ pub enum NodeKind {
     },
     /// A body moved by script with `move_and_slide`, like a player or enemy.
     CharacterBody2D(Box<CharacterBody>),
+    /// A body moved by the physics simulation: it falls, tumbles, bounces and
+    /// is pushed by others (see [`crate::RigidBody`]).
+    RigidBody2D(Box<crate::RigidBody>),
     /// Emits `timeout` every `wait_time` seconds (once if `one_shot`).
     Timer {
         wait_time: f32,
@@ -255,6 +258,7 @@ impl NodeKind {
             NodeKind::Area2D { .. } => "Area2D",
             NodeKind::StaticBody2D { .. } => "StaticBody2D",
             NodeKind::CharacterBody2D(_) => "CharacterBody2D",
+            NodeKind::RigidBody2D(_) => "RigidBody2D",
             NodeKind::Timer { .. } => "Timer",
             NodeKind::Label { .. } => "Label",
             NodeKind::CanvasLayer { .. } => "CanvasLayer",
@@ -637,6 +641,23 @@ impl Node {
         self
     }
 
+    /// A body simulated by physics (Godot's `RigidBody2D`). The shape is
+    /// centered on the node; add a sprite or rect as a child to see it.
+    pub fn rigid_body(name: impl Into<String>, shape: Shape2D) -> Self {
+        Self::new(
+            name,
+            NodeKind::RigidBody2D(Box::new(crate::RigidBody::new(shape))),
+        )
+    }
+
+    /// Runs `f` on the `RigidBody` of a rigid body node (mass, bounce, velocity…).
+    pub fn with_rigid(mut self, f: impl FnOnce(&mut crate::RigidBody)) -> Self {
+        if let NodeKind::RigidBody2D(b) = &mut self.kind {
+            f(b);
+        }
+        self
+    }
+
     /// A container stacking its children vertically (Godot's `VBoxContainer`).
     pub fn vbox(name: impl Into<String>) -> Self {
         Self::container(name, crate::ContainerKind::VBox)
@@ -767,6 +788,7 @@ impl Node {
             } => {
                 *collision_layer = layer;
             }
+            NodeKind::RigidBody2D(b) => b.collision_layer = layer,
             NodeKind::CharacterBody2D(b) => b.collision_layer = layer,
             NodeKind::TileMapLayer(t) => t.collision_layer = layer,
             _ => {}
@@ -778,6 +800,7 @@ impl Node {
     pub fn with_collision_mask(mut self, mask: u32) -> Self {
         match &mut self.kind {
             NodeKind::Area2D { collision_mask, .. } => *collision_mask = mask,
+            NodeKind::RigidBody2D(b) => b.collision_mask = mask,
             NodeKind::CharacterBody2D(b) => b.collision_mask = mask,
             _ => {}
         }

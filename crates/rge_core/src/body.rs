@@ -177,6 +177,16 @@ impl SceneTree {
                         one_way,
                     } => (*shape, *collision_layer, *one_way),
                     NodeKind::CharacterBody2D(b) => (b.shape, b.collision_layer, false),
+                    // Characters can stand on and bump into rigid bodies.
+                    NodeKind::RigidBody2D(b) => {
+                        return (b.collision_layer & mask != 0).then(|| {
+                            vec![(
+                                id,
+                                WorldShape::rotated(b.shape, &self.global_transform(id)),
+                                false,
+                            )]
+                        });
+                    }
                     _ => return None,
                 };
                 (layer & mask != 0).then(|| {

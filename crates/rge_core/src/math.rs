@@ -35,6 +35,23 @@ impl Color {
         )
     }
 
+    /// Mixes toward black by `amount` (0..1), like Godot's `Color.darkened`.
+    pub fn darkened(self, amount: f32) -> Color {
+        let k = 1.0 - amount.clamp(0.0, 1.0);
+        Color::rgba(self.r * k, self.g * k, self.b * k, self.a)
+    }
+
+    /// Mixes toward white by `amount` (0..1), like Godot's `Color.lightened`.
+    pub fn lightened(self, amount: f32) -> Color {
+        let k = amount.clamp(0.0, 1.0);
+        Color::rgba(
+            self.r + (1.0 - self.r) * k,
+            self.g + (1.0 - self.g) * k,
+            self.b + (1.0 - self.b) * k,
+            self.a,
+        )
+    }
+
     pub const fn with_alpha(self, a: f32) -> Self {
         Self { a, ..self }
     }

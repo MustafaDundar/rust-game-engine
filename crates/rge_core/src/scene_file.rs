@@ -370,6 +370,34 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
 
+    // RigidBody2D
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mass: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gravity_scale: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub friction: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounce: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linear_velocity: Option<(f32, f32)>,
+    /// RigidBody2D `angular_velocity` in radians per second (the name
+    /// `angular_velocity` is taken by particles' min/max range).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angular_speed: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linear_damp: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angular_damp: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_rotation: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freeze: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_sleep: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact_monitor: Option<bool>,
+
     // UI containers and sliders
     /// Box containers: space between children (default 4).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1014,6 +1042,24 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             body.collision_mask = d.collision_mask.unwrap_or(1);
             NodeKind::CharacterBody2D(Box::new(body))
         }
+        "RigidBody2D" => {
+            let mut b = crate::RigidBody::new(need_shape()?);
+            b.collision_layer = d.collision_layer.unwrap_or(1);
+            b.collision_mask = d.collision_mask.unwrap_or(1);
+            b.mass = d.mass.unwrap_or(b.mass);
+            b.gravity_scale = d.gravity_scale.unwrap_or(b.gravity_scale);
+            b.friction = d.friction.unwrap_or(b.friction);
+            b.bounce = d.bounce.unwrap_or(b.bounce);
+            b.linear_velocity = d.linear_velocity.map(v2).unwrap_or(Vec2::ZERO);
+            b.angular_velocity = d.angular_speed.unwrap_or(0.0);
+            b.linear_damp = d.linear_damp.unwrap_or(0.0);
+            b.angular_damp = d.angular_damp.unwrap_or(0.0);
+            b.lock_rotation = d.lock_rotation.unwrap_or(false);
+            b.freeze = d.freeze.unwrap_or(false);
+            b.can_sleep = d.can_sleep.unwrap_or(true);
+            b.contact_monitor = d.contact_monitor.unwrap_or(false);
+            NodeKind::RigidBody2D(Box::new(b))
+        }
         "Timer" => NodeKind::Timer {
             wait_time: d.wait_time.unwrap_or(1.0),
             one_shot: d.one_shot.unwrap_or(false),
@@ -1472,6 +1518,24 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.shape = Some(shape(b.shape));
             d.collision_layer = (b.collision_layer != 1).then_some(b.collision_layer);
             d.collision_mask = (b.collision_mask != 1).then_some(b.collision_mask);
+        }
+        NodeKind::RigidBody2D(b) => {
+            let def = crate::RigidBody::new(b.shape);
+            d.shape = Some(shape(b.shape));
+            d.collision_layer = (b.collision_layer != 1).then_some(b.collision_layer);
+            d.collision_mask = (b.collision_mask != 1).then_some(b.collision_mask);
+            d.mass = (b.mass != def.mass).then_some(b.mass);
+            d.gravity_scale = (b.gravity_scale != def.gravity_scale).then_some(b.gravity_scale);
+            d.friction = (b.friction != def.friction).then_some(b.friction);
+            d.bounce = (b.bounce != def.bounce).then_some(b.bounce);
+            d.linear_velocity = (b.linear_velocity != Vec2::ZERO).then(|| t2(b.linear_velocity));
+            d.angular_speed = (b.angular_velocity != 0.0).then_some(b.angular_velocity);
+            d.linear_damp = (b.linear_damp != 0.0).then_some(b.linear_damp);
+            d.angular_damp = (b.angular_damp != 0.0).then_some(b.angular_damp);
+            d.lock_rotation = b.lock_rotation.then_some(true);
+            d.freeze = b.freeze.then_some(true);
+            d.can_sleep = (!b.can_sleep).then_some(false);
+            d.contact_monitor = b.contact_monitor.then_some(true);
         }
         NodeKind::Timer {
             wait_time,
