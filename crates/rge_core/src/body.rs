@@ -36,6 +36,12 @@ pub struct CharacterBody {
     /// Keeps the body glued to the floor when walking down steps or slopes.
     pub floor_snap_length: f32,
     /// If false, hitting a ceiling stops upward motion instead of sliding along it.
+    /// Standing on a slope with only gravity pulling does not slide down it
+    /// (Godot's `floor_stop_on_slope`, on by default).
+    pub floor_stop_on_slope: bool,
+    /// While on the floor, walls (and slopes too steep to be floors) block
+    /// instead of letting the body slide up them (Godot's `floor_block_on_wall`).
+    pub floor_block_on_wall: bool,
     pub slide_on_ceiling: bool,
     pub max_slides: u32,
     /// Gap kept between the body and what it touches.
@@ -62,6 +68,8 @@ impl CharacterBody {
             motion_mode: MotionMode::Grounded,
             floor_max_angle: std::f32::consts::FRAC_PI_4,
             floor_snap_length: 1.0,
+            floor_stop_on_slope: true,
+            floor_block_on_wall: true,
             slide_on_ceiling: true,
             max_slides: 4,
             safe_margin: 0.08,
@@ -182,7 +190,7 @@ impl SceneTree {
                         return (b.collision_layer & mask != 0).then(|| {
                             vec![(
                                 id,
-                                WorldShape::rotated(b.shape, &self.global_transform(id)),
+                                WorldShape::new(b.shape, &self.global_transform(id)),
                                 false,
                             )]
                         });
@@ -214,7 +222,7 @@ impl SceneTree {
         let solids = self.solids(body.collision_mask, id);
         let shape = body.shape;
         let shape_at = |pos: Vec2| {
-            WorldShape::new(
+            WorldShape::unrotated(
                 shape,
                 &Affine2 {
                     matrix2: global.matrix2,
@@ -295,6 +303,20 @@ impl SceneTree {
                 normal: n,
             });
 
+            // Only gravity pulls us (velocity straight down) and we hit a floor:
+            // stay put instead of sliding down a slope, like Godot.
+            if body.floor_stop_on_slope
+                && body.motion_mode == MotionMode::Grounded
+                && body.classify(n) == Surface::Floor
+                && (body.velocity.normalize_or_zero() + up).length() < 0.01
+            {
+                // Keep the clearance straight up rather than along the slope's
+                // normal, which would creep sideways a little every frame.
+                pos -= n * body.safe_margin;
+                pos += up * (body.safe_margin / n.dot(up).max(0.1));
+                body.velocity = Vec2::ZERO;
+                break;
+            }
             let mut remaining = motion * (1.0 - hit.toi);
             if body.classify(n) == Surface::Ceiling && !body.slide_on_ceiling {
                 // Bonk: drop all motion along `up`, keep falling straight.
@@ -302,7 +324,20 @@ impl SceneTree {
                 body.velocity -= up * body.velocity.dot(up).max(0.0);
             }
             // Remove the part of the motion and velocity that pushes into the surface.
-            remaining -= n * remaining.dot(n).min(0.0);
+            if body.floor_block_on_wall
+                && body.motion_mode == MotionMode::Grounded
+                && (was_on_floor || body.on_floor)
+                && body.classify(n) == Surface::Wall
+            {
+                // Treat the wall as vertical: stop against it, never climb it.
+                let flat = (n - up * n.dot(up)).normalize_or_zero();
+                remaining -= flat * remaining.dot(flat).min(0.0);
+                remaining -= up * remaining.dot(up).max(0.0);
+                body.velocity -= flat * body.velocity.dot(flat).min(0.0);
+                remaining -= n * remaining.dot(n).min(0.0);
+            } else {
+                remaining -= n * remaining.dot(n).min(0.0);
+            }
             body.velocity -= n * body.velocity.dot(n).min(0.0);
             motion = remaining;
         }

@@ -178,6 +178,24 @@ impl SceneTree {
             }
             for (shape, color, one_way) in self.debug_shapes() {
                 match shape {
+                    WorldShape::Poly { .. } => {
+                        // Outline: one thin turned rect per edge.
+                        let pts = shape.corners();
+                        for i in 0..pts.len() {
+                            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                            let e = b - a;
+                            items.push(world(
+                                Affine2::from_scale_angle_translation(
+                                    Vec2::new(e.length(), px * 2.0),
+                                    e.y.atan2(e.x),
+                                    a,
+                                ),
+                                color.with_alpha(0.95),
+                                DrawShape::Rect,
+                                false,
+                            ));
+                        }
+                    }
                     WorldShape::Circle { center, radius } => {
                         let d = Vec2::splat(radius * 2.0);
                         items.push(world(

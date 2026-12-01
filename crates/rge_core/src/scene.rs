@@ -906,8 +906,7 @@ impl SceneTree {
                         },
                     ),
                     NodeKind::RigidBody2D(b) => {
-                        // Areas see the box around a turned rigid body.
-                        let shape = WorldShape::rotated(b.shape, &n.global);
+                        let shape = WorldShape::new(b.shape, &n.global);
                         return Some((
                             id,
                             shape,

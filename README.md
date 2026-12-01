@@ -77,7 +77,10 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **Character physics**: `CharacterBody2D.move_and_slide()` works like Godot's. It uses swept
   collision, so fast bodies do not tunnel through walls. It slides along surfaces, reports
   `is_on_floor`, `is_on_wall` and `is_on_ceiling`, and supports floor snapping and grounded or
-  floating motion modes. Defaults match Godot: 4 slides, a 45° floor angle and a 0.08 safe margin
+  floating motion modes. Defaults match Godot: 4 slides, a 45° floor angle and a 0.08 safe margin.
+  Rotated `StaticBody2D` and `RigidBody2D` boxes collide exactly, so a turned box is a ramp:
+  characters walk up and down it, stand still on it (`floor_stop_on_slope`) and are blocked by
+  slopes steeper than the floor angle (`floor_block_on_wall`)
 - **Collision layers and masks** for bodies and areas
 - **Area2D** emits `area_entered`, `area_exited`, `body_entered` and `body_exited`. Shapes can be
   circles or rectangles
@@ -296,8 +299,15 @@ tree.physics_settings_mut().gravity = vec2(0.0, 400.0);    // moon gravity
 Like in Godot, let the simulation move rigid bodies (impulses, forces, velocities) instead of
 setting their position every frame. With `contact_monitor` a body emits `body_entered` /
 `body_exited`. A character that should push crates applies an impulse to what
-`slide_collisions()` reports. Limitation: `CharacterBody2D` still treats a *rotated*
-`StaticBody2D` rectangle as unrotated (rigid bodies handle rotation correctly).
+`slide_collisions()` reports.
+
+A rotated `StaticBody2D` is the quickest way to build a ramp:
+
+```rust
+Node::static_body("Ramp", Shape2D::Rect { size: vec2(600.0, 40.0) })
+    .with_position(vec2(400.0, 300.0))
+    .with_rotation(-25f32.to_radians())
+```
 
 ### Menus: containers, sliders and focus
 
@@ -495,7 +505,8 @@ handler never runs while another script is mutably borrowed.
 - [ ] Rotated and polygon collision shapes, `RigidBody2D`
 - [x] UI containers, `HSlider`, keyboard/gamepad focus
 - [x] `RigidBody2D` (boxes and circles)
-- [ ] Polygon collision shapes, joints, rotated obstacles for `CharacterBody2D`
+- [x] Rotated obstacles and slopes for `CharacterBody2D`
+- [ ] Polygon collision shapes, joints
 - [ ] More UI widgets (`CheckBox`, `LineEdit`, `ScrollContainer`), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
@@ -520,7 +531,7 @@ Desteklenenler:
 - Arayüz katmanı ve butonlar
 - Sprite animasyonu
 - PNG yükleme ve ses
-- Godot'daki gibi `move_and_slide` ile karakter fiziği
+- Godot'daki gibi `move_and_slide` ile karakter fiziği; döndürülmüş kutular rampa olur (yokuşta durma, dik yokuşu duvar sayma)
 - Tween animasyonları
 - Parçacık efektleri
 - Godot 4'teki gibi `TileMapLayer`: otomatik kenar seçen araziler ve birleştirilmiş çarpışma
