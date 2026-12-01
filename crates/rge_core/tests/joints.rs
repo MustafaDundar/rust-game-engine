@@ -223,7 +223,9 @@ fn motors_spin_and_limits_stop_turning() {
     run(&mut tree, 3.0, |_| {});
     let p = pos(&tree, bar);
     let angle = p.y.atan2(p.x);
-    assert!((angle - 0.5).abs() < 0.1, "stopped by the limit: {angle}");
+    // It comes to rest on the limit instead of bouncing off it.
+    assert!((angle - 0.5).abs() < 0.01, "stopped by the limit: {angle}");
+    assert!(tree.rigid_body(bar).unwrap().sleeping, "and settles");
 }
 
 #[test]

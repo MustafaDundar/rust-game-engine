@@ -266,8 +266,11 @@ pub(crate) fn setup<B: JointBody>(
                 } else {
                     0.0
                 };
+                // Chipmunk's bias: fix 15% of the error per 60 Hz step. (Godot's
+                // port computes `-1 - error_bias^dt`, which overshoots by 185% a
+                // step and keeps a bar bouncing off its limit forever.)
                 let error_bias = (1.0f32 - 0.15).powf(60.0);
-                bias_velocity = -((-1.0 - error_bias.powf(dt)) * pdist / dt);
+                bias_velocity = (1.0 - error_bias.powf(dt)) * pdist / dt;
                 at_limit = bias_velocity.abs() > 1e-5;
             }
             Solving::Pin {
