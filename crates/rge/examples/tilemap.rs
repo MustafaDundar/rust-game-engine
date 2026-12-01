@@ -2,9 +2,10 @@
 //!
 //! Shows terrain auto-tiling, a smoothed Camera2D with limits and shake, gamepad
 //! support, the F3/F4 debug overlay, merged tile collision, jump-through planks, a
-//! decoration layer, spike tiles checked from script, painting tiles with the
-//! mouse at runtime, slimes that patrol with RayCast2D, and hot reloading: save the .ron file while the game runs
-//! and the level reloads automatically.
+//! decoration layer with animated torches, spike and lava tiles found through their
+//! custom data, painting tiles with the mouse at runtime, slimes that patrol with
+//! RayCast2D, and hot reloading: save the .ron file while the game runs and the
+//! level reloads automatically.
 //!
 //! Run with: `cargo run --example tilemap`
 
@@ -87,7 +88,8 @@ impl Script for Player {
         }
         ctx.move_and_slide(delta);
 
-        // Spike tiles have no collision: look up the tile under our feet instead.
+        // Hazard tiles have no collision: read the "hazard" custom data of the
+        // tile under our feet instead (set per tile in tile_level.ron).
         let feet = ctx.global_position() + vec2(0.0, 12.0);
         if let Some(hazards) = ctx.get_node("../Hazards") {
             let local = ctx
@@ -95,10 +97,12 @@ impl Script for Player {
                 .global_transform(hazards)
                 .inverse()
                 .transform_point2(feet);
-            if let Some(map) = ctx.tree.tilemap(hazards)
-                && map.get_cell(map.local_to_map(local)).is_some()
-            {
-                self.respawn(ctx, "Ouch! Spikes.");
+            let hazard = ctx.tree.tilemap(hazards).and_then(|map| {
+                let message = map.get_cell_custom_data(map.local_to_map(local), "hazard")?;
+                Some(message.as_str()?.to_owned()).filter(|m| !m.is_empty())
+            });
+            if let Some(message) = hazard {
+                self.respawn(ctx, &message);
                 return;
             }
         }

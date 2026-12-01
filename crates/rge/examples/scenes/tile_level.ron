@@ -2,7 +2,7 @@
 // game runs: it reloads automatically. Tiles are 16px, drawn at 2x (scale: (2, 2)).
 //
 // Legend: G grass, S stone (terrains: edges are picked automatically), = jump-through plank,
-// b bush, f flowers, t torch, s sign, c crate, ^ spikes.
+// b bush, f flowers, t torch (animated), s sign, c crate, ^ spikes, ~ lava (animated).
 (
     name: "TileLevel",
     children: [
@@ -40,13 +40,17 @@
         (name: "Decor", type: "TileMapLayer", scale: (2, 2), z_index: -1,
             tile_set: (
                 texture: "../assets/tileset.png", tile_size: (16, 16),
-                tiles: [(atlas: (0, 4), collision: OneWay)],
+                tiles: [
+                    (atlas: (0, 4), collision: OneWay),
+                    // A flickering torch: 4 frames after (0, 5); each torch starts at its own time.
+                    (atlas: (0, 5), animation_frames: [0.12, 0.12, 0.12, 0.12], animation_mode: RandomStartTimes),
+                ],
                 terrains: [
                     (name: "grass", origin: (0, 0), collision: Solid),
                     (name: "stone", origin: (4, 0), collision: Solid),
                 ],
             ),
-            legend: {"b": (2, 4), "f": (3, 4), "t": (5, 4), "s": (6, 4), "c": (4, 4)},
+            legend: {"b": (2, 4), "f": (3, 4), "t": (0, 5), "s": (6, 4), "c": (4, 4)},
             map: [
                 " ",
                 " ",
@@ -68,17 +72,24 @@
                 " "
             ]),
 
-        // Spikes have no collision: the player script checks the cell under its feet.
+        // Spikes and lava have no collision: the player script checks the cell under its feet.
         (name: "Hazards", type: "TileMapLayer", scale: (2, 2), z_index: 1,
             tile_set: (
                 texture: "../assets/tileset.png", tile_size: (16, 16),
-                tiles: [(atlas: (0, 4), collision: OneWay)],
+                // Custom data: the player script reads "hazard" from the tile under its feet.
+                custom_data_layers: {"hazard": ""},
+                tiles: [
+                    (atlas: (0, 4), collision: OneWay),
+                    (atlas: (1, 4), custom_data: {"hazard": "Ouch! Spikes."}),
+                    (atlas: (4, 5), animation_frames: [0.2, 0.2, 0.2, 0.2],
+                     custom_data: {"hazard": "Too hot! Lava."}),
+                ],
                 terrains: [
                     (name: "grass", origin: (0, 0), collision: Solid),
                     (name: "stone", origin: (4, 0), collision: Solid),
                 ],
             ),
-            legend: {"^": (1, 4)},
+            legend: {"^": (1, 4), "~": (4, 5)},
             map: [
                 " ",
                 " ",
@@ -97,7 +108,7 @@
                 " ",
                 " ",
                 "                      ^^^^",
-                " "
+                "                                        ~~~~"
             ]),
 
         (name: "Gem1", instance: "coin.ron", position: (560, 336)),

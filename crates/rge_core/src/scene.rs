@@ -1406,7 +1406,13 @@ impl SceneTree {
                                 .collect()
                         };
                     cells.sort_by_key(|&((x, y), _)| (y, x));
+                    let seed = ((id.index as u64) << 32) | id.generation as u64;
                     for ((x, y), atlas) in cells {
+                        let atlas = if ts.animations.is_empty() {
+                            atlas
+                        } else {
+                            t.cell_frame_atlas((x, y), self.time, seed).unwrap_or(atlas)
+                        };
                         let offset = Vec2::new(x as f32 * size.x, y as f32 * size.y);
                         items.push((
                             (ctx.layer, ctx.z, order),

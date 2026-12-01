@@ -406,10 +406,26 @@ impl From<TileCollision> for CollisionDesc {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Settings of one atlas tile: collision, animation and custom data.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TileDesc {
     pub atlas: (u32, u32),
-    pub collision: CollisionDesc,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision: Option<CollisionDesc>,
+    /// Durations of the animation frames in seconds; frames follow the tile in the atlas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animation_frames: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation_columns: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation_separation: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation_speed: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation_mode: Option<crate::TileAnimationMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_data: BTreeMap<String, MetaValue>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -434,6 +450,9 @@ pub struct TileSetDesc {
     pub tiles: Vec<TileDesc>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terrains: Vec<TerrainDesc>,
+    /// Custom data layers and the value of tiles that don't set them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_data_layers: BTreeMap<String, MetaValue>,
 }
 
 /// A legend entry: atlas coordinates `(x, y)` or a terrain name `"grass"`.
@@ -1699,8 +1718,25 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 (w / ts.tile_size.0.max(1), h / ts.tile_size.1.max(1))
             });
             let mut set = TileSet::new(tex, ts.tile_size, atlas_size);
+            for (name, default) in &ts.custom_data_layers {
+                set.add_custom_data_layer(name, Variant::from(default));
+            }
             for t in &ts.tiles {
-                set = set.with_collision(t.atlas, t.collision.into());
+                if let Some(c) = t.collision {
+                    set = set.with_collision(t.atlas, c.into());
+                }
+                if !t.animation_frames.is_empty() {
+                    let mut a = crate::TileAnimation::new(1, 1.0);
+                    a.frame_durations = t.animation_frames.clone();
+                    a.columns = t.animation_columns.unwrap_or(0);
+                    a.separation = t.animation_separation.unwrap_or((0, 0));
+                    a.speed = t.animation_speed.unwrap_or(1.0);
+                    a.mode = t.animation_mode.unwrap_or_default();
+                    set = set.with_tile_animation(t.atlas, a);
+                }
+                for (name, value) in &t.custom_data {
+                    set.set_custom_data(t.atlas, name, Variant::from(value));
+                }
             }
             for t in &ts.terrains {
                 set = set.with_terrain(&t.name, t.origin, t.collision.into());
@@ -2313,13 +2349,41 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                     .unwrap_or_default(),
                 tile_size: ts.tile_size,
                 atlas_size: Some(ts.atlas_size),
-                tiles: ts
-                    .collisions
+                tiles: {
+                    let mut tiles: BTreeMap<crate::AtlasCoords, TileDesc> = BTreeMap::new();
+                    fn tile(
+                        tiles: &mut BTreeMap<crate::AtlasCoords, TileDesc>,
+                        atlas: crate::AtlasCoords,
+                    ) -> &mut TileDesc {
+                        tiles.entry(atlas).or_insert_with(|| TileDesc {
+                            atlas,
+                            ..Default::default()
+                        })
+                    }
+                    for (atlas, c) in &ts.collisions {
+                        tile(&mut tiles, *atlas).collision = Some((*c).into());
+                    }
+                    for (atlas, a) in &ts.animations {
+                        let d = tile(&mut tiles, *atlas);
+                        d.animation_frames = a.frame_durations.clone();
+                        d.animation_columns = (a.columns != 0).then_some(a.columns);
+                        d.animation_separation = (a.separation != (0, 0)).then_some(a.separation);
+                        d.animation_speed = (a.speed != 1.0).then_some(a.speed);
+                        d.animation_mode =
+                            (a.mode != crate::TileAnimationMode::Default).then_some(a.mode);
+                    }
+                    for (atlas, data) in &ts.custom_data {
+                        tile(&mut tiles, *atlas).custom_data = data
+                            .iter()
+                            .filter_map(|(k, v)| Some((k.clone(), MetaValue::from_variant(v)?)))
+                            .collect();
+                    }
+                    tiles.into_values().collect()
+                },
+                custom_data_layers: ts
+                    .custom_data_layers
                     .iter()
-                    .map(|(atlas, c)| TileDesc {
-                        atlas: *atlas,
-                        collision: (*c).into(),
-                    })
+                    .filter_map(|(k, v)| Some((k.clone(), MetaValue::from_variant(v)?)))
                     .collect(),
                 terrains: ts
                     .terrains

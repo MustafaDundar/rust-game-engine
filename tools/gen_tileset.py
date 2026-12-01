@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Generates examples/assets/tileset.png: a 16px pixel-art tile atlas (8 x 5 tiles).
+"""Generates examples/assets/tileset.png: a 16px pixel-art tile atlas (8 x 6 tiles).
 
 Layout (atlas coordinates):
   (0..3, 0..3)  "grass" terrain, 16 tiles for side matching
   (4..7, 0..3)  "stone" terrain, 16 tiles for side matching
   (0, 4) one-way wooden plank   (1, 4) spikes   (2, 4) bush   (3, 4) flowers
   (4, 4) crate                  (5, 4) torch    (6, 4) sign   (7, 4) gem
+  (0..3, 5) animated torch: 4 frames of a flickering flame
+  (4..7, 5) animated lava: 4 frames of rolling waves and bubbles
 
 Terrain tile for a neighbour mask m (N=1, E=2, S=4, W=8; a bit is set when the
 neighbour has the same terrain) sits at origin + (m % 4, m // 4).
@@ -16,7 +18,7 @@ from pathlib import Path
 from PIL import Image
 
 T = 16
-img = Image.new("RGBA", (8 * T, 5 * T), (0, 0, 0, 0))
+img = Image.new("RGBA", (8 * T, 6 * T), (0, 0, 0, 0))
 px = img.load()
 
 def put(tx, ty, x, y, c):
@@ -119,6 +121,42 @@ for y in range(4, 14):
     w = 5 - abs(y - 8) if y >= 8 else min(5, y - 3)
     for x in range(8 - w, 8 + w):
         put(7, 4, x, y, (90, 220, 255, 255) if x < 8 else (40, 160, 220, 255))
+
+# (0..3, 5) animated torch: the flame sways and changes height frame by frame
+import math
+for f in range(4):
+    for y in range(6, T):
+        for x in (7, 8):
+            put(f, 5, x, y, (100, 66, 40, 255))
+    sway = [0, 1, 0, -1][f]
+    top = [1, 0, 2, 1][f]
+    for y in range(top, 7):
+        h = (y - top + 1) / 2
+        cx = 7.5 + sway * (6 - y) / 6
+        for x in range(3, 13):
+            d = abs(x - cx)
+            if d < h:
+                c = (255, 120, 40, 255)
+                if y > 3 and d < h - 1: c = (255, 200, 60, 255)
+                if y > 4 and d < h - 2: c = (255, 245, 190, 255)
+                put(f, 5, x, y, c)
+# (4..7, 5) animated lava: waves roll right one quarter of a period per frame
+for f in range(4):
+    for y in range(T):
+        for x in range(T):
+            wave = 3 + 1.5 * math.sin((x + f * 4) / 16 * 2 * math.pi)
+            if y < wave:
+                continue
+            v = noise(x, y, 40)
+            c = (200, 50, 20, 255) if v % 3 else (180, 40, 16, 255)
+            if y < wave + 2: c = (255, 150, 40, 255)
+            elif y < wave + 3: c = (240, 100, 30, 255)
+            put(4 + f, 5, x, y, c)
+    # A bubble rises through the frames.
+    bx, by = 5 + f, 13 - 3 * f
+    for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        if by + dy < T:
+            put(4 + f, 5, bx + dx, by + dy, (255, 210, 90, 255))
 
 out = Path(__file__).resolve().parent.parent / "crates/rge/examples/assets/tileset.png"
 out.parent.mkdir(parents=True, exist_ok=True)

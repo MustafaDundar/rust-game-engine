@@ -623,6 +623,28 @@ map.set_cells_terrain(&[cell], grass);   // edges of the neighbours update too
 map.erase_cell((3, 7));
 ```
 
+Tiles can be animated and carry custom data, as in Godot's `TileSetAtlasSource` and `TileData`:
+
+```ron
+tile_set: (texture: "tileset.png", tile_size: (16, 16),
+    custom_data_layers: {"hazard": ""},                // name and default value
+    tiles: [
+        // 4 frames laid out after (4, 5) in the atlas, 0.2 s each.
+        (atlas: (4, 5), animation_frames: [0.2, 0.2, 0.2, 0.2], custom_data: {"hazard": "Lava!"}),
+        (atlas: (0, 5), animation_frames: [0.12, 0.12, 0.12, 0.12], animation_mode: RandomStartTimes),
+    ]),
+```
+
+```rust
+// In code: TileSet::with_animation((4, 5), 4, 0.2), .with_custom_data((1, 4), "damage", 25)
+if let Some(msg) = map.get_cell_custom_data(cell, "hazard").and_then(Variant::as_str) { /* ... */ }
+```
+
+Frames follow Godot's layout (`animation_columns`, `animation_separation`), `animation_speed`
+scales the timing, and `RandomStartTimes` gives every cell its own stable start so a row of
+torches doesn't flicker in step. In the `tilemap` example the torches flicker, a lava pit rolls,
+and the player finds spikes and lava through their `hazard` custom data.
+
 ### Platformer movement
 
 ```rust
@@ -719,7 +741,7 @@ handler never runs while another script is mutably borrowed.
 - [x] Camera limits, smoothing, drag margins and shake
 - [x] Gamepad support
 - [x] Debug overlay (stats, collision shapes)
-- [ ] Animated tiles and per-tile custom data
+- [x] Animated tiles and per-tile custom data
 - [x] UI containers, `HSlider`, keyboard/gamepad focus
 - [x] `CheckBox`, `CheckButton`, button groups, `LineEdit`, `ProgressBar`
 - [x] `ScrollContainer` (wheel, drag, fling, bars, clipping) and `OptionButton`
@@ -759,7 +781,7 @@ Desteklenenler:
 - Godot'daki gibi `move_and_slide` ile karakter fiziği; döndürülmüş kutular rampa olur (yokuşta durma, dik yokuşu duvar sayma)
 - Tween animasyonları
 - Parçacık efektleri
-- Godot 4'teki gibi `TileMapLayer`: otomatik kenar seçen araziler ve birleştirilmiş çarpışma
+- Godot 4'teki gibi `TileMapLayer`: otomatik kenar seçen araziler, birleştirilmiş çarpışma, animasyonlu tile'lar (meşale, lav) ve tile başına özel veri (custom data)
 - Kaydedilince kendiliğinden yeniden yüklenen sahne dosyaları
 - Godot'daki gibi sınırları ve yumuşak takibi olan kamera, ayrıca ekran sarsıntısı
 - Gamepad desteği

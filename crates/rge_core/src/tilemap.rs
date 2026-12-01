@@ -7,13 +7,15 @@
 //!   catches on the seams between neighbouring tiles.
 //! * Terrains pick the right edge/corner tile automatically from the
 //!   neighbours (Godot's "match sides" mode with a 4x4 block of 16 tiles).
+//! * Tiles can be animated (frames laid out in the atlas after the tile, as
+//!   in Godot's `TileSetAtlasSource`) and carry custom data that scripts read.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::Vec2;
 
-use crate::TextureId;
+use crate::{TextureId, Variant};
 
 /// Map (cell) coordinates.
 pub type Cell = (i32, i32);
@@ -52,6 +54,89 @@ pub struct TileSet {
     /// Collision per atlas tile. Tiles not listed have no collision.
     pub collisions: BTreeMap<AtlasCoords, TileCollision>,
     pub terrains: Vec<Terrain>,
+    /// Animated tiles, by their first frame.
+    pub animations: BTreeMap<AtlasCoords, TileAnimation>,
+    /// Godot's custom data layers: a name and the value of tiles that don't set it.
+    pub custom_data_layers: Vec<(String, Variant)>,
+    /// Custom data set on single tiles.
+    pub custom_data: BTreeMap<AtlasCoords, BTreeMap<String, Variant>>,
+}
+
+/// Whether the cells showing an animated tile play in step (Godot's `TileAnimationMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "scene", derive(serde::Serialize, serde::Deserialize))]
+pub enum TileAnimationMode {
+    /// Every cell shows the same frame.
+    #[default]
+    Default,
+    /// Each cell starts at its own (stable) random time, so they look varied.
+    RandomStartTimes,
+}
+
+/// An animated tile (Godot's tile animation properties). Frame `i` is the tile
+/// at `first + (size + separation) * (i % columns, i / columns)`, or in one row
+/// after the first frame when `columns` is 0.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileAnimation {
+    /// Frames per row in the atlas; 0 puts them all in one row.
+    pub columns: u32,
+    /// Tiles skipped between frames.
+    pub separation: (u32, u32),
+    /// Playback speed; durations are divided by it.
+    pub speed: f32,
+    /// How long each frame shows, in seconds (Godot's default is 1).
+    pub frame_durations: Vec<f32>,
+    pub mode: TileAnimationMode,
+}
+
+impl TileAnimation {
+    /// `frames` frames of `duration` seconds each, in one row.
+    pub fn new(frames: usize, duration: f32) -> Self {
+        Self {
+            columns: 0,
+            separation: (0, 0),
+            speed: 1.0,
+            frame_durations: vec![duration; frames.max(1)],
+            mode: TileAnimationMode::Default,
+        }
+    }
+
+    /// Sum of the frame durations (divide by `speed` for the loop length).
+    pub fn total_duration(&self) -> f32 {
+        self.frame_durations.iter().sum()
+    }
+
+    /// Atlas coordinates of frame `frame` of the tile whose first frame is `first`.
+    pub fn frame_atlas(&self, first: AtlasCoords, frame: usize) -> AtlasCoords {
+        let f = frame as u32;
+        let (fx, fy) = match self.columns {
+            0 => (f, 0),
+            c => (f % c, f / c),
+        };
+        (
+            first.0 + (1 + self.separation.0) * fx,
+            first.1 + (1 + self.separation.1) * fy,
+        )
+    }
+
+    /// The frame showing at `time` seconds, with `offset` (0 to 1) of a loop
+    /// added for random start times.
+    pub fn frame_at(&self, time: f64, offset: f32) -> usize {
+        let total = self.total_duration() as f64;
+        if self.frame_durations.len() <= 1 || total <= 0.0 || self.speed <= 0.0 {
+            return 0;
+        }
+        // Work in unscaled time, as Godot does, to avoid summing divided durations.
+        let t = (time * self.speed as f64 + offset as f64 * total).rem_euclid(total);
+        let mut end = 0.0;
+        for (i, d) in self.frame_durations.iter().enumerate() {
+            end += *d as f64;
+            if t < end {
+                return i;
+            }
+        }
+        self.frame_durations.len() - 1
+    }
 }
 
 impl TileSet {
@@ -62,7 +147,79 @@ impl TileSet {
             atlas_size,
             collisions: BTreeMap::new(),
             terrains: Vec::new(),
+            animations: BTreeMap::new(),
+            custom_data_layers: Vec::new(),
+            custom_data: BTreeMap::new(),
         }
+    }
+
+    /// Animates the tile at `first`: `frames` frames of `duration` seconds,
+    /// laid out in the atlas right after it.
+    pub fn with_animation(mut self, first: AtlasCoords, frames: usize, duration: f32) -> Self {
+        self.animations
+            .insert(first, TileAnimation::new(frames, duration));
+        self
+    }
+
+    /// Like [`TileSet::with_animation`], with every animation setting.
+    pub fn with_tile_animation(mut self, first: AtlasCoords, animation: TileAnimation) -> Self {
+        self.animations.insert(first, animation);
+        self
+    }
+
+    pub fn tile_animation(&self, atlas: AtlasCoords) -> Option<&TileAnimation> {
+        self.animations.get(&atlas)
+    }
+
+    pub fn tile_animation_mut(&mut self, atlas: AtlasCoords) -> Option<&mut TileAnimation> {
+        self.animations.get_mut(&atlas)
+    }
+
+    /// Declares a custom data layer (Godot's `add_custom_data_layer`) and the
+    /// value tiles that don't set it return.
+    pub fn with_custom_data_layer(mut self, name: &str, default: impl Into<Variant>) -> Self {
+        self.add_custom_data_layer(name, default);
+        self
+    }
+
+    pub fn add_custom_data_layer(&mut self, name: &str, default: impl Into<Variant>) {
+        let default = default.into();
+        match self.custom_data_layers.iter_mut().find(|(n, _)| n == name) {
+            Some(layer) => layer.1 = default,
+            None => self.custom_data_layers.push((name.to_owned(), default)),
+        }
+    }
+
+    /// Sets custom data `name` on an atlas tile (Godot's `TileData.set_custom_data`).
+    pub fn with_custom_data(
+        mut self,
+        atlas: AtlasCoords,
+        name: &str,
+        value: impl Into<Variant>,
+    ) -> Self {
+        self.set_custom_data(atlas, name, value);
+        self
+    }
+
+    pub fn set_custom_data(&mut self, atlas: AtlasCoords, name: &str, value: impl Into<Variant>) {
+        self.custom_data
+            .entry(atlas)
+            .or_default()
+            .insert(name.to_owned(), value.into());
+    }
+
+    /// Custom data `name` of an atlas tile: its own value, else the layer's
+    /// default, else `None` (no such layer and nothing set).
+    pub fn get_custom_data(&self, atlas: AtlasCoords, name: &str) -> Option<&Variant> {
+        self.custom_data
+            .get(&atlas)
+            .and_then(|d| d.get(name))
+            .or_else(|| {
+                self.custom_data_layers
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, v)| v)
+            })
     }
 
     /// Marks an atlas tile as solid or one-way.
@@ -218,6 +375,26 @@ impl TileMapLayer {
     }
 
     /// Terrain name at `cell`, if it was painted with one.
+    /// Custom data `name` of the tile in `cell` (Godot's
+    /// `get_cell_tile_data(cell).get_custom_data(name)`); `None` for an empty cell.
+    pub fn get_cell_custom_data(&self, cell: Cell, name: &str) -> Option<&Variant> {
+        self.tile_set.get_custom_data(self.get_cell(cell)?, name)
+    }
+
+    /// The atlas tile `cell` shows at `time` seconds: its current animation
+    /// frame, or the tile itself. `seed` varies random start times between layers.
+    pub fn cell_frame_atlas(&self, cell: Cell, time: f64, seed: u64) -> Option<AtlasCoords> {
+        let atlas = self.get_cell(cell)?;
+        let Some(anim) = self.tile_set.animations.get(&atlas) else {
+            return Some(atlas);
+        };
+        let offset = match anim.mode {
+            TileAnimationMode::Default => 0.0,
+            TileAnimationMode::RandomStartTimes => random_offset(cell, seed),
+        };
+        Some(anim.frame_atlas(atlas, anim.frame_at(time, offset)))
+    }
+
     pub fn get_cell_terrain(&self, cell: Cell) -> Option<&str> {
         let t = self.cells.get(&cell)?.terrain?;
         self.tile_set.terrains.get(t).map(|t| t.name.as_str())
@@ -409,6 +586,17 @@ fn merge_rects(cells: &HashSet<Cell>, grow_down: bool) -> Vec<(Cell, Cell)> {
         rects.push(((x, y), (x + w, y + h)));
     }
     rects
+}
+
+/// A stable pseudo-random number in `[0, 1)` for a cell (SplitMix64).
+fn random_offset(cell: Cell, seed: u64) -> f32 {
+    let mut z = (cell.0 as u32 as u64) | ((cell.1 as u32 as u64) << 32);
+    z ^= seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 40) as f32 / (1u64 << 24) as f32
 }
 
 #[cfg(test)]
