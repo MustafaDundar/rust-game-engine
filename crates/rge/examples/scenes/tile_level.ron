@@ -1,0 +1,137 @@
+// Tile-based level for the `tilemap` example. Edit and save this file while the
+// game runs: it reloads automatically. Tiles are 16px, drawn at 2x (scale: (2, 2)).
+//
+// Legend: G grass, S stone (terrains: edges are picked automatically), = jump-through plank,
+// b bush, f flowers, t torch, s sign, c crate, ^ spikes.
+(
+    name: "TileLevel",
+    children: [
+        (name: "Camera", type: "Camera2D", script: "FollowCamera", position: (512, 320)),
+
+        (name: "Ground", type: "TileMapLayer", scale: (2, 2), z_index: 0,
+            tile_set: (
+                texture: "../assets/tileset.png", tile_size: (16, 16),
+                tiles: [(atlas: (0, 4), collision: OneWay)],
+                terrains: [
+                    (name: "grass", origin: (0, 0), collision: Solid),
+                    (name: "stone", origin: (4, 0), collision: Solid),
+                ],
+            ),
+            legend: {"G": "grass", "S": "stone", "=": (0, 4)},
+            map: [
+                " ",
+                " ",
+                " ",
+                " ",
+                "S                                                              S",
+                "S                                                              S",
+                "S                                     =====                    S",
+                "S                                                   GGGGGGG    S",
+                "S                         =====                     GGGGGGG    S",
+                "S                                SSSS                          S",
+                "S         GGG                    SSSS         =====            S",
+                "S         GGG  =====             SSSS                          S",
+                "S       GGGGG                    SSSS                          S",
+                "S       GGGGG       =====        SSSS                          S",
+                "S       GGGGG                    SSSS                          S",
+                "GGGGGGGGGGGGGGGGGGGGGG    GGGGGGGGGGGGGG    GGGGGGGGGGGGGGGGGGGG",
+                "GGGGGGGGGGGGGGGGGGGGGG    GGGGGGGGGGGGGG    GGGGGGGGGGGGGGGGGGGG",
+                "GGGGGGGGGGGGGGGGGGGGGGSSSSGGGGGGGGGGGGGG    GGGGGGGGGGGGGGGGGGGG"
+            ]),
+
+        (name: "Decor", type: "TileMapLayer", scale: (2, 2), z_index: -1,
+            tile_set: (
+                texture: "../assets/tileset.png", tile_size: (16, 16),
+                tiles: [(atlas: (0, 4), collision: OneWay)],
+                terrains: [
+                    (name: "grass", origin: (0, 0), collision: Solid),
+                    (name: "stone", origin: (4, 0), collision: Solid),
+                ],
+            ),
+            legend: {"b": (2, 4), "f": (3, 4), "t": (5, 4), "s": (6, 4), "c": (4, 4)},
+            map: [
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                "                                                       fb",
+                " ",
+                "                                  t",
+                "           f",
+                " ",
+                " ",
+                " ",
+                "              c",
+                "  sb f        cc  b         fb                  b           t",
+                " ",
+                " ",
+                " "
+            ]),
+
+        // Spikes have no collision: the player script checks the cell under its feet.
+        (name: "Hazards", type: "TileMapLayer", scale: (2, 2), z_index: 1,
+            tile_set: (
+                texture: "../assets/tileset.png", tile_size: (16, 16),
+                tiles: [(atlas: (0, 4), collision: OneWay)],
+                terrains: [
+                    (name: "grass", origin: (0, 0), collision: Solid),
+                    (name: "stone", origin: (4, 0), collision: Solid),
+                ],
+            ),
+            legend: {"^": (1, 4)},
+            map: [
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                " ",
+                "                      ^^^^",
+                " "
+            ]),
+
+        (name: "Gem1", instance: "coin.ron", position: (560, 336)),
+        (name: "Gem2", instance: "coin.ron", position: (624, 336)),
+        (name: "Gem3", instance: "coin.ron", position: (912, 240)),
+        (name: "Gem4", instance: "coin.ron", position: (1296, 176)),
+        (name: "Gem5", instance: "coin.ron", position: (1552, 304)),
+        (name: "Gem6", instance: "coin.ron", position: (1776, 208)),
+        (name: "Gem7", instance: "coin.ron", position: (752, 400)),
+        (name: "Gem8", instance: "coin.ron", position: (368, 272)),
+        (name: "Gem9", instance: "coin.ron", position: (1104, 240)),
+        (name: "Gem10", instance: "coin.ron", position: (1936, 432)),
+
+        (name: "Player", type: "CharacterBody2D", script: "Player", position: (150, 440), z_index: 5,
+         shape: Rect(size: (24, 26)), groups: ["player"], meta: {"speed": 300.0, "jump": 640.0},
+         children: [
+            (name: "Body", type: "Circle2D", radius: 14, color: "#f4a261"),
+            (name: "EyeL", type: "Circle2D", radius: 3, color: "#1d3557", position: (-5, -4)),
+            (name: "EyeR", type: "Circle2D", radius: 3, color: "#1d3557", position: (6, -4)),
+         ]),
+
+        (name: "Cursor", type: "ColorRect", size: (32, 32), color: "#ffffff30", z_index: 10),
+
+        (name: "Hud", type: "CanvasLayer", layer: 1, children: [
+            (name: "Gems", type: "Label", text: "Gems: 0", font_size: 24, position: (16, 12)),
+            (name: "Help", type: "Label", font_size: 16, color: "#e0e7ff", anchor: (0.5, 0.0), position: (0, 16),
+             align: "center",
+             text: "A/D move · Space jump · Down+Space drop\nLeft click: grass · Shift+click: stone · Right click: erase · Edit tile_level.ron to hot reload"),
+            (name: "Cell", type: "Label", font_size: 16, color: "#c7d2fe", anchor: (1.0, 0.0), position: (-16, 14),
+             align: "right", text: ""),
+            (name: "Message", type: "Label", font_size: 22, anchor: (0.5, 1.0), position: (0, -44),
+             align: "center", text: ""),
+        ]),
+    ],
+)

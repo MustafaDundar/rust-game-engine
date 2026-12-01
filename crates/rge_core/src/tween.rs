@@ -274,6 +274,7 @@ impl TweenProperty {
             | NodeKind::Circle2D { color, .. }
             | NodeKind::Label { color, .. } => Some(color),
             NodeKind::Button(b) => Some(&mut b.modulate),
+            NodeKind::TileMapLayer(t) => Some(&mut t.modulate),
             _ => None,
         }
     }

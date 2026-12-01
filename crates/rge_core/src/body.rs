@@ -148,6 +148,28 @@ impl SceneTree {
                 if !n.is_ready || n.queued_for_free {
                     return None;
                 }
+                if let NodeKind::TileMapLayer(t) = &n.kind {
+                    if !t.collision_enabled || t.collision_layer & mask == 0 {
+                        return None;
+                    }
+                    let g = self.global_transform(id);
+                    return Some(
+                        t.colliders()
+                            .iter()
+                            .map(|c| {
+                                let (a, b) = (g.transform_point2(c.min), g.transform_point2(c.max));
+                                (
+                                    id,
+                                    WorldShape::Rect {
+                                        min: a.min(b),
+                                        max: a.max(b),
+                                    },
+                                    c.one_way,
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                }
                 let (shape, layer, one_way) = match &n.kind {
                     NodeKind::StaticBody2D {
                         shape,
@@ -158,13 +180,14 @@ impl SceneTree {
                     _ => return None,
                 };
                 (layer & mask != 0).then(|| {
-                    (
+                    vec![(
                         id,
                         WorldShape::new(shape, &self.global_transform(id)),
                         one_way,
-                    )
+                    )]
                 })
             })
+            .flatten()
             .collect()
     }
 

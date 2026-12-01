@@ -2,7 +2,7 @@ use glam::Vec2;
 
 use crate::{
     CharacterBody, Color, FontId, HAlign, NodeId, Particles, Script, SoundId, TextureId,
-    Transform2D,
+    TileMapLayer, Transform2D,
 };
 
 /// Collision shape of an [`NodeKind::Area2D`], centered on the node.
@@ -205,6 +205,8 @@ pub enum NodeKind {
     /// A clickable button with a centered caption, drawn from its origin (top-left).
     /// Emits `pressed`, `button_down`, `button_up`, `mouse_entered` and `mouse_exited`.
     Button(Box<Button>),
+    /// A grid of tiles from a `TileSet`, with merged collision.
+    TileMapLayer(Box<TileMapLayer>),
     /// CPU particle emitter. Emits `finished` when a one-shot burst is over.
     CpuParticles2D(Box<Particles>),
     /// Plays a sound. Emits `finished` when playback ends.
@@ -246,6 +248,7 @@ impl NodeKind {
             NodeKind::AudioStreamPlayer { .. } => "AudioStreamPlayer",
             NodeKind::Button(_) => "Button",
             NodeKind::CpuParticles2D(_) => "CPUParticles2D",
+            NodeKind::TileMapLayer(_) => "TileMapLayer",
         }
     }
 }
@@ -395,6 +398,11 @@ impl Node {
                 collision_mask: 1,
             },
         )
+    }
+
+    /// A tile map layer. Fill it with `set_cell`, `set_cells_terrain` or `fill_ascii`.
+    pub fn tilemap(name: impl Into<String>, layer: TileMapLayer) -> Self {
+        Self::new(name, NodeKind::TileMapLayer(Box::new(layer)))
     }
 
     /// A particle emitter configured by a [`Particles`] value.
@@ -573,6 +581,7 @@ impl Node {
                 *collision_layer = layer;
             }
             NodeKind::CharacterBody2D(b) => b.collision_layer = layer,
+            NodeKind::TileMapLayer(t) => t.collision_layer = layer,
             _ => {}
         }
         self

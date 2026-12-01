@@ -6,12 +6,12 @@
 //!
 //! Run with: `cargo run --example scene_file`
 //! Controls: A/D move, Space jump, Down+Space drop through a ledge,
-//! R reload the level from disk, Esc quit. "Save scene" writes the live tree.
+//! R reload the level from disk (it also reloads by itself when a .ron file is saved), Esc quit. "Save scene" writes the live tree.
 
 use std::path::PathBuf;
 
 use rge::prelude::*;
-use rge::rge_core::PackedScene;
+use rge::rge_core::{FileWatcher, PackedScene};
 
 fn scenes_dir() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/scenes"))
@@ -133,6 +133,7 @@ impl Script for AutoFree {
 struct Game {
     level: Option<NodeId>,
     coins: u32,
+    watcher: Option<FileWatcher>,
 }
 
 impl Game {
@@ -151,7 +152,14 @@ impl Game {
             ctx.tree.queue_free(old);
         }
         let me = ctx.id;
-        match ctx.tree.load_scene(me, scenes_dir().join("level.ron")) {
+        let path = scenes_dir().join("level.ron");
+        // Watch the level and every file it uses, to reload when one is saved.
+        let mut files = PackedScene::load(&path)
+            .map(|s| s.dependencies())
+            .unwrap_or_default();
+        files.push(path.clone());
+        self.watcher = Some(FileWatcher::new(files));
+        match ctx.tree.load_scene(me, &path) {
             Ok(level) => {
                 self.level = Some(level);
                 self.coins = 0;
@@ -176,8 +184,12 @@ impl Script for Game {
         self.load_level(ctx);
     }
 
-    fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
-        if ctx.input().is_key_just_pressed(Key::R) {
+    fn process(&mut self, ctx: &mut Ctx, delta: f32) {
+        let changed = self
+            .watcher
+            .as_mut()
+            .is_some_and(|w| !w.poll(delta).is_empty());
+        if changed || ctx.input().is_key_just_pressed(Key::R) {
             self.load_level(ctx);
         }
         if ctx.input().is_action_just_pressed("ui_cancel") {

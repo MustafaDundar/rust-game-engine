@@ -32,8 +32,10 @@ pub mod scene_file;
 mod script;
 mod text;
 mod texture;
+mod tilemap;
 mod tween;
 mod variant;
+mod watch;
 
 pub use audio::{Audio, AudioCommand, SoundId, SoundSource, synth};
 pub use body::{CharacterBody, MotionMode, SlideCollision};
@@ -49,8 +51,12 @@ pub use scene_file::{PackedScene, SceneError};
 pub use script::{Ctx, Script, ScriptRegistry};
 pub use text::{FontId, Fonts, HAlign, PlacedGlyph};
 pub use texture::{TextureId, TextureUpload, Textures};
+pub use tilemap::{
+    AtlasCoords, Cell, Terrain, TileChoice, TileCollider, TileCollision, TileMapLayer, TileSet,
+};
 pub use tween::{Ease, Trans, TweenBuilder, TweenId, TweenProperty, TweenValue, ease};
 pub use variant::Variant;
+pub use watch::FileWatcher;
 
 /// Everything a game usually needs, in one import.
 pub mod prelude {

@@ -28,7 +28,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnimatedSprite, Button, CharacterBody, Color, EmissionShape, FontId, HAlign, Node, NodeId,
-    NodeKind, Particles, SceneTree, Shape2D, TextureId, Variant,
+    NodeKind, Particles, SceneTree, Shape2D, TextureId, TileChoice, TileCollision, TileMapLayer,
+    TileSet, Variant,
 };
 
 /// Everything that can go wrong loading or saving a scene.
@@ -176,6 +177,73 @@ pub struct AnimationDesc {
 
 fn yes() -> bool {
     true
+}
+
+/// Collision of a tile or terrain: `Solid`, `OneWay` or `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum CollisionDesc {
+    #[default]
+    None,
+    Solid,
+    OneWay,
+}
+
+impl From<CollisionDesc> for TileCollision {
+    fn from(c: CollisionDesc) -> Self {
+        match c {
+            CollisionDesc::None => TileCollision::None,
+            CollisionDesc::Solid => TileCollision::Solid,
+            CollisionDesc::OneWay => TileCollision::OneWay,
+        }
+    }
+}
+
+impl From<TileCollision> for CollisionDesc {
+    fn from(c: TileCollision) -> Self {
+        match c {
+            TileCollision::None => CollisionDesc::None,
+            TileCollision::Solid => CollisionDesc::Solid,
+            TileCollision::OneWay => CollisionDesc::OneWay,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TileDesc {
+    pub atlas: (u32, u32),
+    pub collision: CollisionDesc,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerrainDesc {
+    pub name: String,
+    /// Top-left tile of the 4x4 block of 16 terrain tiles.
+    pub origin: (u32, u32),
+    #[serde(default)]
+    pub collision: CollisionDesc,
+}
+
+/// The tiles a `TileMapLayer` uses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TileSetDesc {
+    pub texture: String,
+    pub tile_size: (u32, u32),
+    /// Atlas size in tiles; defaults to the texture size divided by `tile_size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atlas_size: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiles: Vec<TileDesc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terrains: Vec<TerrainDesc>,
+}
+
+/// A legend entry: atlas coordinates `(x, y)` or a terrain name `"grass"`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LegendValue {
+    Atlas(u32, u32),
+    Terrain(String),
 }
 
 /// `signal` of the node at `from` (relative to this node) calls `method` here.
@@ -378,6 +446,24 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
 
+    // TileMapLayer
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tile_set: Option<TileSetDesc>,
+    /// Rows of characters, looked up in `legend`. Spaces are empty cells.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub map: Vec<String>,
+    /// Map coordinates of the first character of `map`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_origin: Option<(i32, i32)>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub legend: BTreeMap<String, LegendValue>,
+    /// Explicit cells `(x, y, atlas_x, atlas_y)`, as written by `PackedScene::pack`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<(i32, i32, u32, u32)>,
+    /// Which explicit cells belong to which terrain, so editing keeps edges connected.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cell_terrains: Vec<(i32, i32, String)>,
+
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub connections: Vec<ConnectionDesc>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -451,6 +537,42 @@ impl PackedScene {
             path: path.to_path_buf(),
             source,
         })
+    }
+
+    /// Every file this scene reads: instanced scenes (recursively) and assets.
+    /// Useful for hot reloading with [`crate::FileWatcher`].
+    pub fn dependencies(&self) -> Vec<PathBuf> {
+        fn walk(d: &NodeDesc, base: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+            let mut add = |p: &Option<String>| {
+                if let Some(p) = p {
+                    out.push(base.join(p));
+                }
+            };
+            add(&d.texture);
+            add(&d.font);
+            add(&d.stream);
+            add(&d.tile_set.as_ref().map(|t| t.texture.clone()));
+            if let Some(inst) = &d.instance {
+                let path = base.join(inst);
+                if depth < 32
+                    && !out.contains(&path)
+                    && let Ok(sub) = PackedScene::load(&path)
+                {
+                    out.push(path);
+                    walk(&sub.root, &sub.base_dir, out, depth + 1);
+                } else if !out.contains(&path) {
+                    out.push(path);
+                }
+            }
+            for c in &d.children {
+                walk(c, base, out, depth);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &self.base_dir, &mut out, 0);
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Builds a [`Node`] tree ready for `SceneTree::add_child`, loading assets and creating scripts.
@@ -767,6 +889,64 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             };
             NodeKind::CpuParticles2D(Box::new(p))
         }
+        "TileMapLayer" => {
+            let ts = d.tile_set.as_ref().ok_or(SceneError::MissingField {
+                node: node.to_owned(),
+                field: "tile_set",
+            })?;
+            let tex_path = base.join(&ts.texture);
+            let tex = load_texture(tree, &tex_path, d.pixelated.unwrap_or(true))?;
+            let atlas_size = ts.atlas_size.unwrap_or_else(|| {
+                let (w, h) = tree
+                    .textures
+                    .size(tex)
+                    .unwrap_or((ts.tile_size.0, ts.tile_size.1));
+                (w / ts.tile_size.0.max(1), h / ts.tile_size.1.max(1))
+            });
+            let mut set = TileSet::new(tex, ts.tile_size, atlas_size);
+            for t in &ts.tiles {
+                set = set.with_collision(t.atlas, t.collision.into());
+            }
+            for t in &ts.terrains {
+                set = set.with_terrain(&t.name, t.origin, t.collision.into());
+            }
+            let mut layer = TileMapLayer::new(set);
+            layer.collision_layer = d.collision_layer.unwrap_or(1);
+            layer.modulate = color(&d.color, Color::WHITE)?;
+            for &(x, y, ax, ay) in &d.cells {
+                layer.set_cell((x, y), (ax, ay));
+            }
+            for (x, y, name) in &d.cell_terrains {
+                let t = layer.tile_set.terrain_index(name);
+                if let Some(atlas) = layer.get_cell((*x, *y)) {
+                    layer.set_cell_with_terrain((*x, *y), atlas, t);
+                }
+            }
+            if !d.map.is_empty() {
+                let mut legend = Vec::new();
+                for (k, v) in &d.legend {
+                    let mut chars = k.chars();
+                    let (Some(ch), None) = (chars.next(), chars.next()) else {
+                        return Err(SceneError::Parse {
+                            path: base.to_path_buf(),
+                            message: format!(
+                                "node '{node}': legend keys must be one character, got '{k}'"
+                            ),
+                        });
+                    };
+                    legend.push((
+                        ch,
+                        match v {
+                            LegendValue::Atlas(x, y) => TileChoice::Atlas((*x, *y)),
+                            LegendValue::Terrain(t) => TileChoice::Terrain(t.clone()),
+                        },
+                    ));
+                }
+                let rows: Vec<&str> = d.map.iter().map(String::as_str).collect();
+                layer.fill_ascii(&rows, d.map_origin.unwrap_or((0, 0)), &legend);
+            }
+            NodeKind::TileMapLayer(Box::new(layer))
+        }
         other => {
             return Err(SceneError::UnknownType {
                 node: node.to_owned(),
@@ -1039,6 +1219,41 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.volume_db = (*volume_db != 0.0).then_some(*volume_db);
             d.pitch_scale = (*pitch_scale != 1.0).then_some(*pitch_scale);
             d.autoplay = autoplay.then_some(true);
+        }
+        NodeKind::TileMapLayer(t) => {
+            let ts = &t.tile_set;
+            d.tile_set = Some(TileSetDesc {
+                texture: relative_asset(tree.textures.path_of(ts.texture), base)
+                    .unwrap_or_default(),
+                tile_size: ts.tile_size,
+                atlas_size: Some(ts.atlas_size),
+                tiles: ts
+                    .collisions
+                    .iter()
+                    .map(|(atlas, c)| TileDesc {
+                        atlas: *atlas,
+                        collision: (*c).into(),
+                    })
+                    .collect(),
+                terrains: ts
+                    .terrains
+                    .iter()
+                    .map(|t| TerrainDesc {
+                        name: t.name.clone(),
+                        origin: t.origin,
+                        collision: t.collision.into(),
+                    })
+                    .collect(),
+            });
+            for (x, y) in t.used_cells() {
+                let (ax, ay) = t.get_cell((x, y)).expect("used cell");
+                d.cells.push((x, y, ax, ay));
+                if let Some(name) = t.get_cell_terrain((x, y)) {
+                    d.cell_terrains.push((x, y, name.to_owned()));
+                }
+            }
+            d.collision_layer = (t.collision_layer != 1).then_some(t.collision_layer);
+            d.color = (t.modulate != Color::WHITE).then(|| ColorValue::from_color(t.modulate));
         }
         NodeKind::CpuParticles2D(p) => {
             d.emitting = Some(p.emitting);

@@ -789,7 +789,28 @@ impl SceneTree {
             Area { layer: u32, mask: u32 },
             Body { layer: u32 },
         }
-        let shapes: Vec<(NodeId, WorldShape, Kind)> = self
+        let mut shapes: Vec<(NodeId, WorldShape, Kind)> = Vec::new();
+        for id in self.tree_order() {
+            if let Some(NodeKind::TileMapLayer(t)) = self.node(id).map(|n| &n.kind)
+                && t.collision_enabled
+            {
+                let g = self.node(id).expect("checked").global;
+                for c in t.colliders() {
+                    let (a, b) = (g.transform_point2(c.min), g.transform_point2(c.max));
+                    shapes.push((
+                        id,
+                        WorldShape::Rect {
+                            min: a.min(b),
+                            max: a.max(b),
+                        },
+                        Kind::Body {
+                            layer: t.collision_layer,
+                        },
+                    ));
+                }
+            }
+        }
+        let other: Vec<(NodeId, WorldShape, Kind)> = self
             .tree_order()
             .into_iter()
             .filter_map(|id| {
@@ -831,6 +852,7 @@ impl SceneTree {
                 Some((id, WorldShape::new(shape, &n.global), kind))
             })
             .collect();
+        shapes.extend(other);
 
         let mut areas_now = HashSet::new();
         let mut bodies_now = HashSet::new();
@@ -1101,6 +1123,57 @@ impl SceneTree {
                     });
                     None
                 }
+                NodeKind::TileMapLayer(t) => {
+                    let ts = &t.tile_set;
+                    let size = t.tile_size();
+                    // Only draw cells inside the visible rectangle.
+                    let (vmin, vmax) = if ctx.screen {
+                        (Vec2::ZERO, self.viewport_size)
+                    } else {
+                        let half = self.viewport_size * 0.5 / camera_zoom;
+                        (camera_center - half, camera_center + half)
+                    };
+                    let inv = n.global.inverse();
+                    let corners = [
+                        vmin,
+                        Vec2::new(vmax.x, vmin.y),
+                        Vec2::new(vmin.x, vmax.y),
+                        vmax,
+                    ]
+                    .map(|p| inv.transform_point2(p));
+                    let lo = corners.iter().fold(Vec2::INFINITY, |a, p| a.min(*p));
+                    let hi = corners.iter().fold(Vec2::NEG_INFINITY, |a, p| a.max(*p));
+                    let (c0, c1) = (t.local_to_map(lo), t.local_to_map(hi));
+                    let visible_area = (c1.0 - c0.0 + 1) as i64 * (c1.1 - c0.1 + 1) as i64;
+                    let mut cells: Vec<(crate::Cell, crate::AtlasCoords)> =
+                        if visible_area <= t.cell_count() as i64 * 2 {
+                            (c0.1..=c1.1)
+                                .flat_map(|y| (c0.0..=c1.0).map(move |x| (x, y)))
+                                .filter_map(|c| t.get_cell(c).map(|a| (c, a)))
+                                .collect()
+                        } else {
+                            t.used_cells()
+                                .into_iter()
+                                .filter(|&(x, y)| x >= c0.0 && x <= c1.0 && y >= c0.1 && y <= c1.1)
+                                .filter_map(|c| t.get_cell(c).map(|a| (c, a)))
+                                .collect()
+                        };
+                    cells.sort_by_key(|&((x, y), _)| (y, x));
+                    for ((x, y), atlas) in cells {
+                        let offset = Vec2::new(x as f32 * size.x, y as f32 * size.y);
+                        items.push((
+                            (ctx.layer, ctx.z, order),
+                            item(
+                                quad(size, offset),
+                                t.modulate,
+                                ts.texture,
+                                DrawShape::Rect,
+                                ts.uv(atlas),
+                            ),
+                        ));
+                    }
+                    None
+                }
                 NodeKind::CpuParticles2D(p) => {
                     let (texture, shape) = match p.texture {
                         Some(t) => (t, DrawShape::Rect),
@@ -1291,6 +1364,21 @@ impl SceneTree {
             if finished {
                 self.emit_signal(id, "finished", []);
             }
+        }
+    }
+
+    /// Borrows a `TileMapLayer` to read or edit cells.
+    pub fn tilemap_mut(&mut self, id: NodeId) -> Option<&mut crate::TileMapLayer> {
+        match self.node_mut(id).map(|n| &mut n.kind) {
+            Some(NodeKind::TileMapLayer(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn tilemap(&self, id: NodeId) -> Option<&crate::TileMapLayer> {
+        match self.node(id).map(|n| &n.kind) {
+            Some(NodeKind::TileMapLayer(t)) => Some(t),
+            _ => None,
         }
     }
 
