@@ -1,0 +1,167 @@
+//! Text input in the browser through a hidden `<input>`, like Godot's web
+//! export does. A canvas cannot open a phone's on-screen keyboard, and its key
+//! events miss text from input methods, dead keys and soft keyboards; a real
+//! input element gets all of them. While a `LineEdit` is being edited the
+//! hidden input has the focus, and what is typed into it is passed on as
+//! [`TextEvent`]s.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use rge_core::TextEvent;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+
+pub(crate) struct WebText {
+    input: web_sys::HtmlInputElement,
+    queue: Rc<RefCell<Vec<TextEvent>>>,
+    active: bool,
+    _listeners: Vec<Closure<dyn FnMut(web_sys::Event)>>,
+}
+
+impl WebText {
+    pub(crate) fn new() -> Option<Self> {
+        let document = web_sys::window()?.document()?;
+        let input: web_sys::HtmlInputElement =
+            document.create_element("input").ok()?.dyn_into().ok()?;
+        input.set_type("text");
+        for (name, value) in [
+            ("autocomplete", "off"),
+            ("autocapitalize", "off"),
+            ("autocorrect", "off"),
+            ("spellcheck", "false"),
+            ("aria-hidden", "true"),
+            ("tabindex", "-1"),
+        ] {
+            input.set_attribute(name, value).ok()?;
+        }
+        // Invisible but focusable. 16px text stops iOS from zooming the page.
+        input
+            .set_attribute(
+                "style",
+                "position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;border:0;\
+                 padding:0;margin:0;font-size:16px;pointer-events:none;",
+            )
+            .ok()?;
+        document.body()?.append_child(&input).ok()?;
+
+        let queue: Rc<RefCell<Vec<TextEvent>>> = Rc::default();
+        let mut listeners = Vec::new();
+        let mut listen = |event: &str, f: Box<dyn FnMut(web_sys::Event)>| -> Option<()> {
+            let closure = Closure::wrap(f);
+            input
+                .add_event_listener_with_callback(event, closure.as_ref().unchecked_ref())
+                .ok()?;
+            listeners.push(closure);
+            Some(())
+        };
+
+        // Editing keys arrive as keydown; their default action is stopped so
+        // they don't also show up as input events.
+        let q = queue.clone();
+        listen(
+            "keydown",
+            Box::new(move |e: web_sys::Event| {
+                let Some(e) = e.dyn_ref::<web_sys::KeyboardEvent>() else {
+                    return;
+                };
+                let event = match e.key().as_str() {
+                    "Backspace" => TextEvent::Backspace,
+                    "Delete" => TextEvent::Delete,
+                    "ArrowLeft" => TextEvent::Left,
+                    "ArrowRight" => TextEvent::Right,
+                    "Home" => TextEvent::Home,
+                    "End" => TextEvent::End,
+                    "Enter" => TextEvent::Enter,
+                    "Escape" => TextEvent::Escape,
+                    _ => return,
+                };
+                e.prevent_default();
+                q.borrow_mut().push(event);
+            }),
+        )?;
+
+        // Typed characters (and soft-keyboard deletes, whose keydown is
+        // often "Unidentified").
+        let q = queue.clone();
+        let field = input.clone();
+        listen(
+            "input",
+            Box::new(move |e: web_sys::Event| {
+                let Some(e) = e.dyn_ref::<web_sys::InputEvent>() else {
+                    return;
+                };
+                // Composed text (an input method, a word on a phone keyboard)
+                // is taken whole at `compositionend`.
+                if e.is_composing() || e.input_type() == "insertCompositionText" {
+                    return;
+                }
+                let kind = e.input_type();
+                if kind.starts_with("insert") {
+                    if let Some(text) = e.data() {
+                        q.borrow_mut().push(TextEvent::Text(text));
+                    }
+                } else if kind == "deleteContentBackward" {
+                    q.borrow_mut().push(TextEvent::Backspace);
+                } else if kind == "deleteContentForward" {
+                    q.borrow_mut().push(TextEvent::Delete);
+                }
+                field.set_value("");
+            }),
+        )?;
+
+        let q = queue.clone();
+        let field = input.clone();
+        listen(
+            "compositionend",
+            Box::new(move |e: web_sys::Event| {
+                if let Some(text) = e
+                    .dyn_ref::<web_sys::CompositionEvent>()
+                    .and_then(|e| e.data())
+                    .filter(|t| !t.is_empty())
+                {
+                    q.borrow_mut().push(TextEvent::Text(text));
+                }
+                field.set_value("");
+            }),
+        )?;
+
+        Some(Self {
+            input,
+            queue,
+            active: false,
+            _listeners: listeners,
+        })
+    }
+
+    /// Gives the hidden input the focus while text is being edited (opening
+    /// the on-screen keyboard), and hands it back to the canvas afterwards.
+    pub(crate) fn set_active(
+        &mut self,
+        editing: bool,
+        canvas: Option<&web_sys::HtmlCanvasElement>,
+    ) {
+        let element: &web_sys::Element = self.input.as_ref();
+        let focused = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .is_some_and(|e| e == *element);
+        if editing && !focused {
+            // Also when a click on the canvas took the focus back.
+            let _ = self.input.focus();
+        } else if !editing && self.active {
+            let _ = self.input.blur();
+            if let Some(canvas) = canvas {
+                let _ = canvas.focus();
+            }
+        }
+        self.active = editing;
+    }
+
+    /// Moves what was typed since the last frame into the engine's input.
+    pub(crate) fn drain(&self, input: &mut rge_core::Input) {
+        for event in self.queue.borrow_mut().drain(..) {
+            input.push_text_event(event);
+        }
+    }
+}

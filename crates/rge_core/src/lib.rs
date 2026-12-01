@@ -60,9 +60,13 @@ pub use camera::{Camera, CameraState};
 pub use config::{ConfigError, ConfigFile};
 pub use debug::DebugOverlay;
 pub use glam::{Affine2, Vec2, vec2};
-pub use input::{AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton};
+pub use input::{
+    AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
+};
 pub use math::{Color, Transform2D};
-pub use node::{AnimatedSprite, Button, Node, NodeData, NodeKind, Shape2D, SpriteAnimation};
+pub use node::{
+    AnimatedSprite, Button, ButtonStyle, Node, NodeData, NodeKind, Shape2D, SpriteAnimation,
+};
 pub use particles::{EmissionShape, Particles};
 pub use raycast::{RayCast, RayHit, RayQuery};
 pub use render_list::{DrawItem, DrawList, DrawShape};
@@ -79,7 +83,7 @@ pub use tilemap::{
 };
 pub use touch::{TouchJoystick, TouchPhase, TouchPoint, TouchScreenButton, TouchVisibility};
 pub use tween::{Ease, Trans, TweenBuilder, TweenId, TweenProperty, TweenValue, ease};
-pub use ui::{BoxAlignment, Container, ContainerKind, Slider};
+pub use ui::{BoxAlignment, Container, ContainerKind, FillMode, LineEdit, ProgressBar, Slider};
 pub use variant::Variant;
 pub use watch::FileWatcher;
 

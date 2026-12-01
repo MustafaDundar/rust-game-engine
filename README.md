@@ -105,7 +105,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   characters can stand on rigid bodies
 - **UI containers and focus**: `VBoxContainer`, `HBoxContainer`, `MarginContainer`,
   `CenterContainer` and `PanelContainer` lay out buttons, labels and sliders (with separation,
-  alignment and fill like Godot's defaults); `HSlider` with `value_changed`; keyboard/gamepad focus
+  alignment and fill like Godot's defaults); `HSlider` with `value_changed`; `CheckBox`, `CheckButton` and radio groups; `LineEdit` text
+  fields (with the on-screen keyboard on Android and in mobile browsers); `ProgressBar`; keyboard/gamepad focus
   that moves to the nearest control with `ui_up/down/left/right` and presses with `ui_accept`
 - **Instanced wgpu renderer** that batches by texture and draws anti-aliased circles, z-index
   ordering, tiling sprites and pixel-art filtering
@@ -392,6 +393,29 @@ Containers re-layout every frame, so text changes and window resizes just work. 
 support them too (`type: "VBoxContainer"`, `separation`, `alignment`, `margins`, `pivot`,
 `type: "HSlider"` with `min_value`/`max_value`/`step`/`value`).
 
+### Check boxes, text fields and progress bars
+
+```rust
+Node::check_box("Shake", "Screen shake", vec2(240.0, 32.0)).with_button_pressed(true),
+Node::check_button("Music", "Music", vec2(240.0, 32.0)),            // an on/off switch
+Node::check_box("Easy", "Easy", vec2(240.0, 32.0)).with_button_group("difficulty"),
+Node::check_box("Hard", "Hard", vec2(240.0, 32.0)).with_button_group("difficulty"),
+Node::line_edit("Name", "Your name", vec2(240.0, 40.0)).with_max_length(16),
+Node::progress_bar("Health", 0.0, 100.0, 75.0, vec2(240.0, 20.0)),
+// toggled(on) comes before pressed, as in Godot; a group keeps one button on.
+// LineEdit: text_changed(text), text_submitted(text) on Enter, editing_toggled(on).
+tree.set_progress_value(health, 40.0);
+let name = tree.line_edit_text(name_field);
+```
+
+While a `LineEdit` is being edited, keyboard keys type text instead of triggering input actions
+(so typing a space does not make the player jump; check `tree.is_editing_text()` before reading
+raw keys). Text comes from the keyboard layout, including letters like ş and ğ. Android shows
+its on-screen keyboard. In browsers a hidden `<input>` takes the text, as Godot's web export
+does, so phone keyboards and input methods work too. Selection and the clipboard are not done
+yet. The platformer's menu has a music switch and a saved player name, and its HUD shows coins
+on a progress bar.
+
 ### Music and audio buses
 
 ```rust
@@ -404,7 +428,7 @@ tree.audio.set_bus_mute("Music", true);            // a "music off" button
 ```
 
 The platformer plays a looping tune generated with `synth::melody` on a `Music` bus; M or the
-menu button mutes it, and the choice is saved.
+menu switch mutes it, and the choice is saved.
 
 ### Saving
 
@@ -566,6 +590,7 @@ handler never runs while another script is mutably borrowed.
 - [x] Debug overlay (stats, collision shapes)
 - [ ] Animated tiles and per-tile custom data
 - [x] UI containers, `HSlider`, keyboard/gamepad focus
+- [x] `CheckBox`, `CheckButton`, button groups, `LineEdit`, `ProgressBar`
 - [x] `RigidBody2D` (boxes and circles)
 - [x] Rotated obstacles and slopes for `CharacterBody2D`
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
@@ -611,7 +636,7 @@ Desteklenenler:
 - Godot'daki gibi `AnimationPlayer`: anahtar karelerle (keyframe) konum, dönüş, boyut ve renk animasyonu, belirli anlarda fonksiyon çağırma
 - Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
 - Gerçek fizik (RigidBody2D): kutular ve toplar düşer, üst üste durur, devrilir, yuvarlanır, seker
-- Arayüz: VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), klavye/gamepad ile menüde gezinme
+- Arayüz: VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır
 - Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)

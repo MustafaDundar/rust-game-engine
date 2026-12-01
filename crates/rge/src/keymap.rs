@@ -24,6 +24,7 @@ pub(crate) fn map_key(key: PhysicalKey) -> Option<Key> {
         C::ArrowUp => Key::Up, C::ArrowDown => Key::Down,
         C::Space => Key::Space, C::Enter | C::NumpadEnter => Key::Enter,
         C::Escape => Key::Escape, C::Tab => Key::Tab, C::Backspace => Key::Backspace,
+        C::Delete => Key::Delete, C::Home => Key::Home, C::End => Key::End,
         C::ShiftLeft => Key::LeftShift, C::ShiftRight => Key::RightShift,
         C::ControlLeft => Key::LeftCtrl, C::ControlRight => Key::RightCtrl,
         C::AltLeft => Key::LeftAlt, C::AltRight => Key::RightAlt,
@@ -31,6 +32,29 @@ pub(crate) fn map_key(key: PhysicalKey) -> Option<Key> {
         C::F5 => Key::F5, C::F6 => Key::F6, C::F7 => Key::F7, C::F8 => Key::F8,
         C::F9 => Key::F9, C::F10 => Key::F10, C::F11 => Key::F11, C::F12 => Key::F12,
         _ => return None,
+    })
+}
+
+/// Typed text or a text-editing key from a key press (repeats included).
+pub(crate) fn text_event(event: &winit::event::KeyEvent) -> Option<rge_core::TextEvent> {
+    use rge_core::TextEvent as T;
+    use winit::keyboard::{Key as L, NamedKey as N};
+    Some(match &event.logical_key {
+        L::Named(N::Backspace) => T::Backspace,
+        L::Named(N::Delete) => T::Delete,
+        L::Named(N::ArrowLeft) => T::Left,
+        L::Named(N::ArrowRight) => T::Right,
+        L::Named(N::Home) => T::Home,
+        L::Named(N::End) => T::End,
+        L::Named(N::Enter) => T::Enter,
+        L::Named(N::Escape) => T::Escape,
+        _ => {
+            let text = event.text.as_ref()?;
+            if text.chars().all(char::is_control) {
+                return None;
+            }
+            T::Text(text.to_string())
+        }
     })
 }
 

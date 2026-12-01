@@ -39,6 +39,35 @@ const MAX_SIGNALS_PER_FLUSH: usize = 100_000;
 /// Outline drawn behind the control that has keyboard/gamepad focus.
 const FOCUS_COLOR: Color = Color::rgba(1.0, 0.85, 0.35, 0.95);
 
+/// Pushes a frame of thickness `t` around a box of `size` at the origin.
+fn outline(
+    rect: &mut impl FnMut(Vec2, Vec2, Color, crate::render_list::DrawShape),
+    size: Vec2,
+    t: f32,
+    color: Color,
+) {
+    use crate::render_list::DrawShape::Rect;
+    rect(Vec2::new(size.x, t), Vec2::ZERO, color, Rect);
+    rect(
+        Vec2::new(size.x, t),
+        Vec2::new(0.0, size.y - t),
+        color,
+        Rect,
+    );
+    rect(
+        Vec2::new(t, size.y - 2.0 * t),
+        Vec2::new(0.0, t),
+        color,
+        Rect,
+    );
+    rect(
+        Vec2::new(t, size.y - 2.0 * t),
+        Vec2::new(size.x - t, t),
+        color,
+        Rect,
+    );
+}
+
 /// Owns all nodes and runs the game loop callbacks, like Godot's `SceneTree`.
 ///
 /// Signals are *deferred*: `emit_signal` queues the call, and handlers run
@@ -714,6 +743,7 @@ impl SceneTree {
         self.update_timers(delta);
         self.update_animations(delta);
         self.update_particles(delta);
+        self.update_line_edits();
         self.update_buttons();
         self.update_sliders();
         self.update_focus();
@@ -1117,11 +1147,19 @@ impl SceneTree {
             size: f32,
             color: Color,
             align: crate::HAlign,
-            /// Center the text inside a box of this size (buttons).
+            /// Center the text vertically inside a box of this size (buttons);
+            /// horizontally by `align`, `inset` from the left or right edge.
             center_in: Option<Vec2>,
+            inset: f32,
         }
 
         let (camera_center, camera_zoom) = self.camera_view();
+        // Line edits need the font to find their visible text and caret.
+        let line_views: std::collections::HashMap<NodeId, (String, f32)> = self
+            .tree_order()
+            .into_iter()
+            .filter_map(|id| Some((id, self.line_edit_view(id)?)))
+            .collect();
         // (sort key, item). The key is (layer, z, tree order) so ties keep tree order.
         let mut items: Vec<((i32, i32, usize), DrawItem)> = Vec::new();
         let mut texts = Vec::new();
@@ -1224,6 +1262,7 @@ impl SceneTree {
                         color: *color,
                         align: *align,
                         center_in: None,
+                        inset: 0.0,
                     });
                     None
                 }
@@ -1307,6 +1346,7 @@ impl SceneTree {
                                 color: b.text_color,
                                 align: crate::HAlign::Center,
                                 center_in: Some(size),
+                                inset: 0.0,
                             });
                         }
                         let texture = if b.is_pressed() {
@@ -1411,6 +1451,218 @@ impl SceneTree {
                         [0.0, 0.0, 1.0, 1.0],
                     ))
                 }
+                NodeKind::Button(b) if b.style != crate::ButtonStyle::Normal => {
+                    let key = (ctx.layer, ctx.z, order);
+                    let mut rect = |size: Vec2, offset: Vec2, color: Color, shape: DrawShape| {
+                        items.push((
+                            key,
+                            item(
+                                quad(size, offset),
+                                color,
+                                crate::TextureId::WHITE,
+                                shape,
+                                [0.0, 0.0, 1.0, 1.0],
+                            ),
+                        ));
+                    };
+                    let tint = if b.disabled {
+                        Color::rgba(1.0, 1.0, 1.0, 0.45)
+                    } else {
+                        Color::WHITE
+                    } * b.modulate;
+                    let accent = Color::hex(0x2a9d8f) * tint;
+                    let light = Color::hex(0xe9f5f3) * tint;
+                    let dim = Color::hex(0x5a607f) * tint;
+                    let on = b.button_pressed;
+                    // Hover/press highlight behind everything.
+                    rect(b.size, Vec2::ZERO, b.current_color(), DrawShape::Rect);
+                    if self.focused == Some(id) {
+                        outline(&mut rect, b.size, 2.0, FOCUS_COLOR);
+                    }
+                    let mid = b.size.y * 0.5;
+                    let text_x = match b.style {
+                        crate::ButtonStyle::CheckBox => {
+                            let s = (b.size.y - 8.0).clamp(12.0, 22.0);
+                            let at = Vec2::new(4.0, (mid - s * 0.5).round());
+                            rect(
+                                Vec2::splat(s),
+                                at,
+                                if on { accent } else { dim },
+                                DrawShape::Rect,
+                            );
+                            if on {
+                                // A check mark from two bars.
+                                let p = |x: f32, y: f32| at + Vec2::new(x, y) * s;
+                                for (a, c) in
+                                    [(p(0.2, 0.52), p(0.42, 0.74)), (p(0.42, 0.74), p(0.8, 0.28))]
+                                {
+                                    let e = c - a;
+                                    let t = (s * 0.14).max(2.0);
+                                    items.push((
+                                        key,
+                                        item(
+                                            n.global
+                                                * Affine2::from_scale_angle_translation(
+                                                    Vec2::new(e.length() + t * 0.5, t),
+                                                    e.y.atan2(e.x),
+                                                    a - e.perp().normalize_or_zero() * t * 0.5
+                                                        - e.normalize_or_zero() * t * 0.25,
+                                                ),
+                                            light,
+                                            crate::TextureId::WHITE,
+                                            DrawShape::Rect,
+                                            [0.0, 0.0, 1.0, 1.0],
+                                        ),
+                                    ));
+                                }
+                            } else {
+                                let inner = (s - 4.0).max(1.0);
+                                rect(
+                                    Vec2::splat(inner),
+                                    at + Vec2::splat(2.0),
+                                    Color::hex(0x1d2033) * tint,
+                                    DrawShape::Rect,
+                                );
+                            }
+                            4.0 + s + 8.0
+                        }
+                        _ => {
+                            // A switch at the right: a rounded track and a knob.
+                            let h = (b.size.y - 10.0).clamp(14.0, 24.0);
+                            let w = h * 1.9;
+                            let at = Vec2::new(b.size.x - w - 6.0, (mid - h * 0.5).round());
+                            let track = if on { accent } else { dim };
+                            rect(
+                                Vec2::new(w - h, h),
+                                at + Vec2::new(h * 0.5, 0.0),
+                                track,
+                                DrawShape::Rect,
+                            );
+                            rect(Vec2::splat(h), at, track, DrawShape::Circle);
+                            rect(
+                                Vec2::splat(h),
+                                at + Vec2::new(w - h, 0.0),
+                                track,
+                                DrawShape::Circle,
+                            );
+                            let k = h - 6.0;
+                            let kx = if on { w - h + 3.0 } else { 3.0 };
+                            rect(
+                                Vec2::splat(k),
+                                at + Vec2::new(kx, 3.0),
+                                light,
+                                DrawShape::Circle,
+                            );
+                            6.0
+                        }
+                    };
+                    texts.push(TextJob {
+                        order,
+                        global: n.global,
+                        ctx: Ctx2 { ..ctx },
+                        text: b.text.clone(),
+                        font: b.font,
+                        size: b.font_size,
+                        color: b.text_color * tint,
+                        align: crate::HAlign::Left,
+                        center_in: Some(b.size),
+                        inset: text_x,
+                    });
+                    None
+                }
+                NodeKind::LineEdit(e) => {
+                    let key = (ctx.layer, ctx.z, order);
+                    let mut rect = |size: Vec2, offset: Vec2, color: Color| {
+                        items.push((
+                            key,
+                            item(
+                                quad(size, offset),
+                                color,
+                                crate::TextureId::WHITE,
+                                DrawShape::Rect,
+                                [0.0, 0.0, 1.0, 1.0],
+                            ),
+                        ));
+                    };
+                    let alpha = if e.editable { 1.0 } else { 0.6 };
+                    rect(e.size, Vec2::ZERO, e.color);
+                    let mut frame = |size: Vec2, t: f32, color: Color| {
+                        outline(&mut |s, o, c, _| rect(s, o, c), size, t, color)
+                    };
+                    if e.editing {
+                        frame(e.size, 2.0, Color::hex(0x2a9d8f));
+                    } else if self.focused == Some(id) {
+                        frame(e.size, 2.0, FOCUS_COLOR);
+                    } else {
+                        frame(e.size, 1.0, Color::hex(0x3a3f5c));
+                    }
+                    let (visible, caret_x) = line_views.get(&id).cloned().unwrap_or_default();
+                    let (text, color) = if e.text.is_empty() {
+                        (e.placeholder.clone(), e.placeholder_color)
+                    } else {
+                        (visible, e.text_color)
+                    };
+                    texts.push(TextJob {
+                        order,
+                        global: n.global,
+                        ctx: Ctx2 { ..ctx },
+                        text,
+                        font: e.font,
+                        size: e.font_size,
+                        color: color.with_alpha(color.a * alpha),
+                        align: crate::HAlign::Left,
+                        center_in: Some(e.size),
+                        inset: crate::ui::LINE_EDIT_PAD,
+                    });
+                    if e.editing {
+                        let h = (e.font_size * 1.15).min(e.size.y - 4.0);
+                        rect(
+                            Vec2::new(2.0, h),
+                            Vec2::new(
+                                crate::ui::LINE_EDIT_PAD + caret_x,
+                                ((e.size.y - h) * 0.5).round(),
+                            ),
+                            e.caret_color,
+                        );
+                    }
+                    None
+                }
+                NodeKind::ProgressBar(p) => {
+                    items.push((
+                        (ctx.layer, ctx.z, order),
+                        item(
+                            quad(p.size, Vec2::ZERO),
+                            p.color,
+                            crate::TextureId::WHITE,
+                            DrawShape::Rect,
+                            [0.0, 0.0, 1.0, 1.0],
+                        ),
+                    ));
+                    if p.show_percentage {
+                        texts.push(TextJob {
+                            order,
+                            global: n.global,
+                            ctx: Ctx2 { ..ctx },
+                            text: p.percentage_text(),
+                            font: p.font,
+                            size: p.font_size,
+                            color: p.text_color,
+                            align: crate::HAlign::Center,
+                            center_in: Some(p.size),
+                            inset: 0.0,
+                        });
+                    }
+                    let (offset, size) = p.fill_rect();
+                    (size.x > 0.0 && size.y > 0.0).then(|| {
+                        item(
+                            quad(size, offset),
+                            p.fill_color,
+                            crate::TextureId::WHITE,
+                            DrawShape::Rect,
+                            [0.0, 0.0, 1.0, 1.0],
+                        )
+                    })
+                }
                 NodeKind::Button(b) => {
                     if self.focused == Some(id) {
                         items.push((
@@ -1434,6 +1686,7 @@ impl SceneTree {
                         color: b.text_color * b.modulate,
                         align: crate::HAlign::Center,
                         center_in: Some(b.size),
+                        inset: 0.0,
                     });
                     Some(item(
                         quad(b.size, Vec2::ZERO),
@@ -1461,7 +1714,12 @@ impl SceneTree {
                 let offset = match job.center_in {
                     Some(size) => {
                         let text = self.fonts.measure(job.font, &job.text, job.size);
-                        Vec2::new(size.x * 0.5, ((size.y - text.y) * 0.5).round())
+                        let x = match job.align {
+                            crate::HAlign::Left => job.inset,
+                            crate::HAlign::Center => size.x * 0.5,
+                            crate::HAlign::Right => size.x - job.inset,
+                        };
+                        Vec2::new(x, ((size.y - text.y) * 0.5).round())
                     }
                     None => Vec2::ZERO,
                 };
@@ -1584,7 +1842,7 @@ impl SceneTree {
                     b.held = false;
                     signals.push("button_up");
                     if inside && up {
-                        signals.push("pressed");
+                        signals.push("activate");
                     }
                 }
             }
@@ -1593,7 +1851,11 @@ impl SceneTree {
                 self.focused = Some(id);
             }
             for signal in signals {
-                self.emit_signal(id, signal, []);
+                if signal == "activate" {
+                    self.activate_button(id);
+                } else {
+                    self.emit_signal(id, signal, []);
+                }
             }
         }
     }

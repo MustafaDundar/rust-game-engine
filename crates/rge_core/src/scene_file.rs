@@ -550,6 +550,30 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_monitor: Option<bool>,
 
+    // Toggle buttons
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toggle_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub button_pressed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub button_group: Option<String>,
+
+    // LineEdit
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placeholder_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editable: Option<bool>,
+
+    // ProgressBar
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_percentage: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_mode: Option<crate::FillMode>,
+
     // AnimationPlayer
     /// Keyframe animations by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1080,12 +1104,21 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             color: color(&d.color, Color::WHITE)?,
             align: parse_align(d.align.as_deref()),
         },
-        "Button" => {
+        "Button" | "CheckBox" | "CheckButton" => {
             let size = d.size.map(v2).unwrap_or(Vec2::new(120.0, 40.0));
+            let style = match type_name {
+                "CheckBox" => crate::ButtonStyle::CheckBox,
+                "CheckButton" => crate::ButtonStyle::CheckButton,
+                _ => crate::ButtonStyle::Normal,
+            };
+            let mut proto = Node::button(node, "", size).with_style(style);
+            if let Some(g) = &d.button_group {
+                proto = proto.with_button_group(g.clone());
+            }
             let Node {
                 kind: NodeKind::Button(mut b),
                 ..
-            } = Node::button(node, "", size)
+            } = proto
             else {
                 unreachable!("Node::button builds a Button")
             };
@@ -1097,6 +1130,8 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             b.hover_color = color(&d.hover_color, b.hover_color)?;
             b.pressed_color = color(&d.pressed_color, b.pressed_color)?;
             b.disabled = d.disabled.unwrap_or(false);
+            b.toggle_mode = d.toggle_mode.unwrap_or(b.toggle_mode);
+            b.button_pressed = d.button_pressed.unwrap_or(false);
             NodeKind::Button(b)
         }
         "VBoxContainer" | "HBoxContainer" | "MarginContainer" | "CenterContainer"
@@ -1149,6 +1184,32 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             s.value = s.snap(d.value.unwrap_or(min));
             s.fill_color = color(&d.color, s.fill_color)?;
             NodeKind::Slider(Box::new(s))
+        }
+        "LineEdit" => {
+            let mut e = crate::LineEdit::new(d.size.map(v2).unwrap_or(Vec2::new(200.0, 36.0)));
+            e.text = d.text.clone().unwrap_or_default();
+            e.caret = e.text.chars().count();
+            e.placeholder = d.placeholder_text.clone().unwrap_or_default();
+            e.max_length = d.max_length.unwrap_or(0);
+            e.secret = d.secret.unwrap_or(false);
+            e.editable = d.editable.unwrap_or(true);
+            e.font = load_font(tree, base, &d.font)?;
+            e.font_size = d.font_size.unwrap_or(e.font_size);
+            e.color = color(&d.color, e.color)?;
+            e.text_color = color(&d.text_color, e.text_color)?;
+            NodeKind::LineEdit(Box::new(e))
+        }
+        "ProgressBar" => {
+            let min = d.min_value.unwrap_or(0.0);
+            let max = d.max_value.unwrap_or(100.0);
+            let size = d.size.map(v2).unwrap_or(Vec2::new(200.0, 27.0));
+            let mut p = crate::ProgressBar::new(min, max, min, size);
+            p.step = d.step.unwrap_or(0.01);
+            p.value = p.snap(d.value.unwrap_or(min));
+            p.show_percentage = d.show_percentage.unwrap_or(true);
+            p.fill_mode = d.fill_mode.unwrap_or_default();
+            p.fill_color = color(&d.color, p.fill_color)?;
+            NodeKind::ProgressBar(Box::new(p))
         }
         "TouchScreenButton" => {
             let mut b = crate::touch::touch_button(need_shape()?, d.action.clone());
@@ -1608,6 +1669,36 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.hover_color = col(*hover_color);
             d.pressed_color = col(*pressed_color);
             d.disabled = disabled.then_some(true);
+            let default_toggle = b.style != crate::ButtonStyle::Normal || b.button_group.is_some();
+            d.toggle_mode = (b.toggle_mode != default_toggle).then_some(b.toggle_mode);
+            d.button_pressed = b.button_pressed.then_some(true);
+            d.button_group = b.button_group.clone();
+        }
+        NodeKind::LineEdit(e) => {
+            let def = crate::LineEdit::new(e.size);
+            d.size = Some(t2(e.size));
+            d.text = (!e.text.is_empty()).then(|| e.text.clone());
+            d.placeholder_text = (!e.placeholder.is_empty()).then(|| e.placeholder.clone());
+            d.max_length = (e.max_length > 0).then_some(e.max_length);
+            d.secret = e.secret.then_some(true);
+            d.editable = (!e.editable).then_some(false);
+            d.font = relative_asset(tree.fonts.path_of(e.font), base);
+            d.font_size = (e.font_size != def.font_size).then_some(e.font_size);
+            d.color = (e.color != def.color).then(|| ColorValue::from_color(e.color));
+            d.text_color =
+                (e.text_color != def.text_color).then(|| ColorValue::from_color(e.text_color));
+        }
+        NodeKind::ProgressBar(p) => {
+            let def = crate::ProgressBar::new(p.min_value, p.max_value, p.value, p.size);
+            d.min_value = Some(p.min_value);
+            d.max_value = Some(p.max_value);
+            d.step = (p.step != 0.01).then_some(p.step);
+            d.value = Some(p.value);
+            d.size = Some(t2(p.size));
+            d.show_percentage = (!p.show_percentage).then_some(false);
+            d.fill_mode = (p.fill_mode != crate::FillMode::BeginToEnd).then_some(p.fill_mode);
+            d.color =
+                (p.fill_color != def.fill_color).then(|| ColorValue::from_color(p.fill_color));
         }
         NodeKind::Container(c) => {
             let def = crate::Container::new(c.kind);

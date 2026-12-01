@@ -9,9 +9,25 @@ pub enum Key {
     A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
     Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
     Left, Right, Up, Down,
-    Space, Enter, Escape, Tab, Backspace,
+    Space, Enter, Escape, Tab, Backspace, Delete, Home, End,
     LeftShift, RightShift, LeftCtrl, RightCtrl, LeftAlt, RightAlt,
     F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+}
+
+/// What was typed this frame, for text fields: characters (from the keyboard
+/// layout, the soft keyboard or an input method) and editing keys, including
+/// key repeats.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextEvent {
+    Text(String),
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
+    Enter,
+    Escape,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -153,6 +169,10 @@ pub struct Input {
     /// whenever a real touch arrives; touch controls set to
     /// `TouchVisibility::TouchscreenOnly` only show when it is true.
     pub touchscreen_available: bool,
+    text_events: Vec<TextEvent>,
+    /// True while a text field is being edited: keyboard keys then type text
+    /// instead of triggering actions (gamepad and touch still work).
+    pub(crate) keyboard_captured: bool,
 }
 
 impl Default for Input {
@@ -176,6 +196,8 @@ impl Default for Input {
             emulate_mouse_from_touch: true,
             emulate_touch_from_mouse: false,
             touchscreen_available: false,
+            text_events: Vec::new(),
+            keyboard_captured: false,
         };
         use AxisDirection::{Negative, Positive};
         use GamepadAxis::{LeftX, LeftY};
@@ -253,13 +275,18 @@ impl Input {
         self.actions.contains_key(name)
     }
 
+    /// Whether `e` currently counts toward actions (keys don't while typing).
+    fn counts(&self, e: &InputEvent) -> bool {
+        !(self.keyboard_captured && matches!(e, InputEvent::Key(_)))
+    }
+
     fn action_matches(&self, name: &str, set: &HashSet<InputEvent>) -> bool {
         let direct = self
             .action_ids
             .get(name)
             .is_some_and(|id| set.contains(&InputEvent::Action(*id)));
         match self.actions.get(name) {
-            Some(events) => direct || events.iter().any(|e| set.contains(e)),
+            Some(events) => direct || events.iter().any(|e| self.counts(e) && set.contains(e)),
             None if direct => true,
             None => {
                 log::warn!("unknown input action '{name}'");
@@ -298,7 +325,7 @@ impl Input {
                     }
                 }
                 other => {
-                    if self.down.contains(other) {
+                    if self.counts(other) && self.down.contains(other) {
                         1.0
                     } else {
                         0.0
@@ -470,6 +497,34 @@ impl Input {
         }
     }
 
+    /// Text typed this frame (see [`TextEvent`]).
+    pub fn text_events(&self) -> &[TextEvent] {
+        &self.text_events
+    }
+
+    /// Adds typed text or an editing key; the platform layer calls this, and
+    /// tests can too.
+    pub fn push_text_event(&mut self, event: TextEvent) {
+        if let TextEvent::Text(t) = &event {
+            let t: String = t.chars().filter(|c| !c.is_control()).collect();
+            if !t.is_empty() {
+                self.text_events.push(TextEvent::Text(t));
+            }
+        } else {
+            self.text_events.push(event);
+        }
+    }
+
+    /// Types `text` as if from the keyboard.
+    pub fn type_text(&mut self, text: &str) {
+        self.push_text_event(TextEvent::Text(text.to_owned()));
+    }
+
+    /// True while a text field is being edited (keys then don't trigger actions).
+    pub fn is_keyboard_captured(&self) -> bool {
+        self.keyboard_captured
+    }
+
     pub fn set_mouse_position(&mut self, pos: Vec2) {
         self.mouse_position = pos;
     }
@@ -505,6 +560,7 @@ impl Input {
 
     /// Clears the "just pressed/released" state. Call once at the end of every frame.
     pub fn end_frame(&mut self) {
+        self.text_events.clear();
         self.just_pressed.clear();
         self.just_released.clear();
         self.touches_started.clear();

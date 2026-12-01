@@ -114,9 +114,34 @@ pub struct Button {
     pub modulate: Color,
     pub(crate) hovered: bool,
     pub(crate) held: bool,
+    /// A toggle button stays pressed until clicked again and emits
+    /// `toggled(on)` before `pressed` (Godot's `toggle_mode`).
+    pub toggle_mode: bool,
+    pub(crate) button_pressed: bool,
+    /// Buttons sharing a group name act like radio buttons: pressing one
+    /// releases the others (Godot's `ButtonGroup`, without `allow_unpress`).
+    pub button_group: Option<String>,
+    /// How it looks: a plain button, a check box or a switch.
+    pub style: ButtonStyle,
+}
+
+/// Look of a [`Button`]. Check boxes and switches are toggle buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonStyle {
+    #[default]
+    Normal,
+    /// A box with a check mark, then the text (Godot's `CheckBox`).
+    CheckBox,
+    /// The text, then an on/off switch at the right (Godot's `CheckButton`).
+    CheckButton,
 }
 
 impl Button {
+    /// Whether a toggle button is on (Godot's `button_pressed`).
+    pub fn button_pressed(&self) -> bool {
+        self.button_pressed
+    }
+
     pub fn is_hovered(&self) -> bool {
         self.hovered
     }
@@ -129,7 +154,9 @@ impl Button {
     pub(crate) fn current_color(&self) -> Color {
         let base = if self.disabled {
             self.disabled_color
-        } else if self.held {
+        } else if self.held
+            || (self.toggle_mode && self.button_pressed && self.style == ButtonStyle::Normal)
+        {
             self.pressed_color
         } else if self.hovered {
             self.hover_color
@@ -229,6 +256,10 @@ pub enum NodeKind {
     /// A horizontal slider (Godot's `HSlider`). Emits `value_changed(value)`,
     /// `drag_started` and `drag_ended`.
     Slider(Box<crate::Slider>),
+    /// A one-line text field (see [`crate::LineEdit`]).
+    LineEdit(Box<crate::LineEdit>),
+    /// A bar filled from `min_value` to `value` (see [`crate::ProgressBar`]).
+    ProgressBar(Box<crate::ProgressBar>),
     /// Plays a sound. Emits `finished` when playback ends.
     AudioStreamPlayer {
         stream: Option<SoundId>,
@@ -271,7 +302,11 @@ impl NodeKind {
             NodeKind::CanvasLayer { .. } => "CanvasLayer",
             NodeKind::AnimatedSprite2D(_) => "AnimatedSprite2D",
             NodeKind::AudioStreamPlayer { .. } => "AudioStreamPlayer",
-            NodeKind::Button(_) => "Button",
+            NodeKind::Button(b) => match b.style {
+                ButtonStyle::Normal => "Button",
+                ButtonStyle::CheckBox => "CheckBox",
+                ButtonStyle::CheckButton => "CheckButton",
+            },
             NodeKind::CpuParticles2D(_) => "CPUParticles2D",
             NodeKind::TileMapLayer(_) => "TileMapLayer",
             NodeKind::TouchScreenButton(_) => "TouchScreenButton",
@@ -284,6 +319,8 @@ impl NodeKind {
                 crate::ContainerKind::Panel => "PanelContainer",
             },
             NodeKind::Slider(_) => "HSlider",
+            NodeKind::LineEdit(_) => "LineEdit",
+            NodeKind::ProgressBar(_) => "ProgressBar",
         }
     }
 }
@@ -577,6 +614,10 @@ impl Node {
                 modulate: Color::WHITE,
                 hovered: false,
                 held: false,
+                toggle_mode: false,
+                button_pressed: false,
+                button_group: None,
+                style: ButtonStyle::Normal,
             })),
         )
     }
@@ -794,6 +835,119 @@ impl Node {
     /// The node's position becomes an offset from that point.
     pub fn with_anchor(mut self, anchor: Vec2) -> Self {
         self.anchor = Some(anchor);
+        self
+    }
+
+    /// A check box: a toggle button drawn as a box with a check mark
+    /// (Godot's `CheckBox`). Emits `toggled(on)` and `pressed`.
+    pub fn check_box(name: impl Into<String>, text: impl Into<String>, size: Vec2) -> Self {
+        Self::button(name, text, size).with_style(ButtonStyle::CheckBox)
+    }
+
+    /// An on/off switch with a label (Godot's `CheckButton`).
+    pub fn check_button(name: impl Into<String>, text: impl Into<String>, size: Vec2) -> Self {
+        Self::button(name, text, size).with_style(ButtonStyle::CheckButton)
+    }
+
+    /// Sets a button's style; check styles also turn on `toggle_mode`.
+    pub fn with_style(mut self, style: ButtonStyle) -> Self {
+        if let NodeKind::Button(b) = &mut self.kind {
+            b.style = style;
+            if style != ButtonStyle::Normal {
+                b.toggle_mode = true;
+                b.color = Color::TRANSPARENT;
+                b.hover_color = Color::rgba(1.0, 1.0, 1.0, 0.06);
+                b.pressed_color = Color::rgba(1.0, 1.0, 1.0, 0.1);
+                b.disabled_color = Color::TRANSPARENT;
+            }
+        }
+        self
+    }
+
+    /// Makes a button stay pressed until clicked again (Godot's `toggle_mode`).
+    pub fn with_toggle_mode(mut self, on: bool) -> Self {
+        if let NodeKind::Button(b) = &mut self.kind {
+            b.toggle_mode = on;
+        }
+        self
+    }
+
+    /// Starts a toggle button on (without emitting `toggled`).
+    pub fn with_button_pressed(mut self, on: bool) -> Self {
+        if let NodeKind::Button(b) = &mut self.kind {
+            b.button_pressed = on;
+        }
+        self
+    }
+
+    /// Puts a toggle button in a radio group (see [`Button::button_group`]).
+    pub fn with_button_group(mut self, group: impl Into<String>) -> Self {
+        if let NodeKind::Button(b) = &mut self.kind {
+            b.toggle_mode = true;
+            b.button_group = Some(group.into());
+        }
+        self
+    }
+
+    /// A one-line text field (Godot's `LineEdit`). Emits `text_changed(text)`,
+    /// `text_submitted(text)` on Enter, `text_change_rejected(text)` past
+    /// `max_length`, and `editing_toggled(on)`.
+    pub fn line_edit(name: impl Into<String>, placeholder: impl Into<String>, size: Vec2) -> Self {
+        let mut e = crate::LineEdit::new(size);
+        e.placeholder = placeholder.into();
+        Self::new(name, NodeKind::LineEdit(Box::new(e)))
+    }
+
+    /// Initial text of a `LineEdit`.
+    pub fn with_text(mut self, text: impl Into<String>) -> Self {
+        match &mut self.kind {
+            NodeKind::LineEdit(e) => {
+                e.text = text.into();
+                e.caret = e.text.chars().count();
+            }
+            NodeKind::Label { text: t, .. } => *t = text.into(),
+            NodeKind::Button(b) => b.text = text.into(),
+            _ => {}
+        }
+        self
+    }
+
+    /// Hides a `LineEdit`'s text behind `secret_character` (for passwords).
+    pub fn with_secret(mut self, secret: bool) -> Self {
+        if let NodeKind::LineEdit(e) = &mut self.kind {
+            e.secret = secret;
+        }
+        self
+    }
+
+    /// Most characters a `LineEdit` accepts (0: no limit).
+    pub fn with_max_length(mut self, max_length: usize) -> Self {
+        if let NodeKind::LineEdit(e) = &mut self.kind {
+            e.max_length = max_length;
+        }
+        self
+    }
+
+    /// A bar showing how far `value` is between `min` and `max`, with a
+    /// percentage (Godot's `ProgressBar`). Emits `value_changed(value)`.
+    pub fn progress_bar(
+        name: impl Into<String>,
+        min: f64,
+        max: f64,
+        value: f64,
+        size: Vec2,
+    ) -> Self {
+        Self::new(
+            name,
+            NodeKind::ProgressBar(Box::new(crate::ProgressBar::new(min, max, value, size))),
+        )
+    }
+
+    /// Whether a `ProgressBar` prints its percentage.
+    pub fn with_show_percentage(mut self, show: bool) -> Self {
+        if let NodeKind::ProgressBar(p) = &mut self.kind {
+            p.show_percentage = show;
+        }
         self
     }
 

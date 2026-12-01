@@ -41,6 +41,8 @@ mod gamepad;
 mod keymap;
 #[cfg(target_arch = "wasm32")]
 mod web_storage;
+#[cfg(target_arch = "wasm32")]
+mod web_text;
 
 use std::sync::Arc;
 
@@ -186,6 +188,12 @@ struct App {
     pending: PendingRenderer,
     last_frame: Option<Instant>,
     accumulator: f32,
+    /// Browser text input (a hidden `<input>`) for `LineEdit`s.
+    #[cfg(target_arch = "wasm32")]
+    web_text: Option<web_text::WebText>,
+    /// Whether the Android on-screen keyboard is shown.
+    #[cfg(target_os = "android")]
+    soft_keyboard: bool,
     error: Option<RunError>,
 }
 
@@ -217,6 +225,10 @@ pub fn run(
         pending: Default::default(),
         last_frame: None,
         accumulator: 0.0,
+        #[cfg(target_arch = "wasm32")]
+        web_text: None,
+        #[cfg(target_os = "android")]
+        soft_keyboard: false,
         error: None,
     };
     #[cfg(target_arch = "wasm32")]
@@ -328,6 +340,10 @@ impl App {
                 .map_err(RunError::Window)?,
         );
         self.window = Some(window.clone());
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.web_text = web_text::WebText::new();
+        }
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
 
@@ -419,6 +435,10 @@ impl App {
         if let Some(pads) = &mut self.gamepads {
             pads.poll(&mut self.tree.input);
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web_text) = &self.web_text {
+            web_text.drain(&mut self.tree.input);
+        }
         let fixed = 1.0 / self.config.physics_fps.max(1) as f32;
         self.accumulator += delta;
         while self.accumulator >= fixed {
@@ -426,6 +446,21 @@ impl App {
             self.accumulator -= fixed;
         }
         self.tree.process_step(delta);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web_text) = &mut self.web_text {
+            use winit::platform::web::WindowExtWebSys;
+            let canvas = self.window.as_ref().and_then(|w| w.canvas());
+            web_text.set_active(self.tree.is_editing_text(), canvas.as_ref());
+        }
+        // Android shows its on-screen keyboard while a LineEdit is being edited.
+        #[cfg(target_os = "android")]
+        if let Some(gfx) = &mut self.gfx {
+            let want = self.tree.is_editing_text();
+            if want != self.soft_keyboard {
+                gfx.window.set_ime_allowed(want);
+                self.soft_keyboard = want;
+            }
+        }
         if let Some(audio) = &mut self.audio {
             audio.update(&mut self.tree);
         }
@@ -499,6 +534,11 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => self.tree.input.release_all(),
             WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed
+                    && let Some(text) = keymap::text_event(&event)
+                {
+                    self.tree.input.push_text_event(text);
+                }
                 if event.repeat {
                     return;
                 }

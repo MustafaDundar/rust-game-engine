@@ -233,10 +233,18 @@ impl Game {
             .get_value("stats", "best_time")
             .and_then(Variant::as_float)
         {
-            Some(best) => format!(
-                "Best time: {best:.1} s · wins: {}",
-                stats.get_i64("stats", "wins", 0)
-            ),
+            Some(best) => {
+                let by = stats
+                    .get_value("stats", "best_name")
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .filter(|n| !n.is_empty())
+                    .map(|n| format!(" by {n}"))
+                    .unwrap_or_default();
+                format!(
+                    "Best time: {best:.1} s{by} · wins: {}",
+                    stats.get_i64("stats", "wins", 0)
+                )
+            }
             None => "No record yet".to_owned(),
         };
         ctx.set_text("Menu/Box/Record", text);
@@ -244,13 +252,9 @@ impl Game {
 
     fn set_music_muted(&self, ctx: &mut Ctx, muted: bool) {
         ctx.tree.audio.set_bus_mute("Music", muted);
-        let label = if muted { "Music: off" } else { "Music: on" };
-        if let Some(NodeKind::Button(b)) = ctx
-            .get_node("Menu/Box/Music")
-            .and_then(|id| ctx.tree.node_mut(id))
-            .map(|n| &mut n.kind)
-        {
-            b.text = label.into();
+        // The switch shows the state (and emits `toggled` only if it changed).
+        if let Some(switch) = ctx.get_node("Menu/Box/Music") {
+            ctx.tree.set_button_pressed(switch, !muted);
         }
     }
 
@@ -261,6 +265,10 @@ impl Game {
         let record = self.run_time < best;
         if record {
             stats.set_value("stats", "best_time", (self.run_time * 10.0).round() / 10.0);
+            let name = stats
+                .get_value("player", "name")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            stats.set_value("stats", "best_name", name.unwrap_or_default());
         }
         stats.set_value("stats", "wins", stats.get_i64("stats", "wins", 0) + 1);
         if let Err(e) = stats.save(SAVE) {
@@ -274,6 +282,12 @@ impl Game {
             "Hud/Coins",
             format!("Coins: {} / {}", self.collected, self.total),
         );
+        if let Some(bar) = ctx.get_node("Hud/Progress") {
+            ctx.tree.set_progress_value(
+                bar,
+                self.collected as f64 / self.total.max(1) as f64 * 100.0,
+            );
+        }
     }
 
     fn message(&self, ctx: &mut Ctx, text: &str) {
@@ -326,7 +340,8 @@ impl Script for Game {
             ("Level/Goal", "body_entered", "on_goal"),
             ("Menu/Box/Play", "pressed", "on_play"),
             ("Menu/Box/Quit", "pressed", "on_quit"),
-            ("Menu/Box/Music", "pressed", "on_music"),
+            ("Menu/Box/Music", "toggled", "on_music_toggled"),
+            ("Menu/Box/Name", "text_changed", "on_name"),
             ("Menu/Box/Volume/Slider", "value_changed", "on_volume"),
         ];
         for (path, signal, method) in wire {
@@ -343,6 +358,14 @@ impl Script for Game {
         self.show_record(ctx);
         let saved = ConfigFile::load(SAVE).unwrap_or_default();
         self.set_music_muted(ctx, saved.get_bool("audio", "music_muted", false));
+        if let (Some(field), Some(name)) = (
+            ctx.get_node("Menu/Box/Name"),
+            saved
+                .get_value("player", "name")
+                .and_then(|v| v.as_str().map(str::to_owned)),
+        ) {
+            ctx.tree.set_line_edit_text(field, &name);
+        }
         if let Some(slider) = ctx.get_node("Menu/Box/Volume/Slider") {
             let volume = saved.get_f32("audio", "music_volume", 0.5) as f64;
             ctx.tree.set_slider_value(slider, volume);
@@ -360,11 +383,14 @@ impl Script for Game {
         if self.playing && ctx.input().is_action_just_pressed("ui_cancel") {
             self.set_menu(ctx, true);
         }
-        if ctx.input().is_key_just_pressed(Key::M) {
+        // Raw key shortcuts must not fire while the name field is being typed in
+        // (input actions are already muted then).
+        let typing = ctx.tree.is_editing_text();
+        if !typing && ctx.input().is_key_just_pressed(Key::M) {
             self.on_signal(ctx, "on_music", &[]);
         }
         // T: try the touch controls on a desktop, with the mouse as a finger.
-        if ctx.input().is_key_just_pressed(Key::T) {
+        if !typing && ctx.input().is_key_just_pressed(Key::T) {
             let input = &mut ctx.tree.input;
             input.touchscreen_available = !input.touchscreen_available;
             input.emulate_touch_from_mouse = input.touchscreen_available;
@@ -395,8 +421,27 @@ impl Script for Game {
                     rge::log::warn!("could not save {SAVE}: {e}");
                 }
             }
-            "on_music" => {
-                let muted = !ctx.tree.audio.is_bus_mute("Music");
+            "on_name" => {
+                let name = args
+                    .first()
+                    .and_then(Variant::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                let mut stats = ConfigFile::load(SAVE).unwrap_or_default();
+                stats.set_value("player", "name", name);
+                if let Err(e) = stats.save(SAVE) {
+                    rge::log::warn!("could not save {SAVE}: {e}");
+                }
+            }
+            "on_music" | "on_music_toggled" => {
+                let muted = match args.first() {
+                    Some(Variant::Bool(on)) => !on,
+                    _ => !ctx.tree.audio.is_bus_mute("Music"),
+                };
+                if muted == ctx.tree.audio.is_bus_mute("Music") && method == "on_music_toggled" {
+                    return;
+                }
                 self.set_music_muted(ctx, muted);
                 // Remember the choice for the next session.
                 let mut stats = ConfigFile::load(SAVE).unwrap_or_default();
@@ -712,10 +757,14 @@ pub fn main() {
                         .with_bus("Music")
                         .with_autoplay(true),
                     Node::canvas_layer("Hud", 1).with_children([
-                        Node::rect("Panel", vec2(200.0, 44.0), Color::rgba(0.0, 0.0, 0.0, 0.35))
+                        Node::rect("Panel", vec2(200.0, 70.0), Color::rgba(0.0, 0.0, 0.0, 0.35))
                             .with_position(vec2(12.0, 12.0)),
                         Node::label("Coins", "", 24.0, Color::WHITE)
                             .with_position(vec2(24.0, 18.0)),
+                        // Godot's ProgressBar: how many coins are collected.
+                        Node::progress_bar("Progress", 0.0, 100.0, 0.0, vec2(176.0, 16.0))
+                            .with_show_percentage(false)
+                            .with_position(vec2(24.0, 54.0)),
                         // Anchored to the bottom center of the window.
                         Node::label("Message", "", 30.0, Color::WHITE)
                             .with_align(HAlign::Center)
@@ -779,7 +828,10 @@ pub fn main() {
                                     Color::hex(0x1f776c),
                                 ),
                                 Node::button("Quit", "Quit", vec2(260.0, 52.0)),
-                                Node::button("Music", "Music: on", vec2(260.0, 44.0)),
+                                Node::check_button("Music", "Music", vec2(260.0, 40.0))
+                                    .with_button_pressed(true),
+                                Node::line_edit("Name", "Your name", vec2(260.0, 40.0))
+                                    .with_max_length(16),
                                 Node::hbox("Volume").with_separation(12.0).with_children([
                                     Node::label("Label", "Volume", 20.0, Color::hex(0xc9d6df)),
                                     Node::hslider("Slider", 0.0, 1.0, 0.5, 170.0).with_step(0.05),

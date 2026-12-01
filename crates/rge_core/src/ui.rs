@@ -121,17 +121,7 @@ impl Slider {
 
     /// `value` clamped to the range and snapped to `step`.
     pub fn snap(&self, value: f64) -> f64 {
-        let (lo, hi) = (
-            self.min_value.min(self.max_value),
-            self.max_value.max(self.min_value),
-        );
-        let mut v = value.clamp(lo, hi);
-        if self.step > 0.0 {
-            v = lo + ((v - lo) / self.step).round() * self.step;
-            // Drop float noise such as 0.30000000000000004.
-            v = ((v * 1e9).round() / 1e9).clamp(lo, hi);
-        }
-        v
+        snap_range(self.min_value, self.max_value, self.step, value)
     }
 
     /// Position of the value along the track, 0..1.
@@ -174,6 +164,8 @@ fn control_size(tree: &mut SceneTree, id: NodeId) -> Option<Vec2> {
         NodeKind::ColorRect { size, .. } => *size,
         NodeKind::Sprite2D { size, .. } => *size,
         NodeKind::Slider(s) => s.size,
+        NodeKind::LineEdit(e) => e.size,
+        NodeKind::ProgressBar(p) => p.size,
         NodeKind::TouchScreenButton(b) => b.bounds().1,
         NodeKind::Container(c) => c.size,
         NodeKind::Label {
@@ -195,6 +187,8 @@ fn fills(kind: &NodeKind) -> bool {
         kind,
         NodeKind::Button(_)
             | NodeKind::Slider(_)
+            | NodeKind::LineEdit(_)
+            | NodeKind::ProgressBar(_)
             | NodeKind::Container(_)
             | NodeKind::ColorRect { .. }
             // Labels get the whole row so that their alignment applies to it.
@@ -335,6 +329,8 @@ impl SceneTree {
         match &mut node.kind {
             NodeKind::Button(b) => b.size = size,
             NodeKind::Slider(s) => s.size = size,
+            NodeKind::LineEdit(e) => e.size = size,
+            NodeKind::ProgressBar(p) => p.size = size,
             NodeKind::ColorRect { size: s, .. } => *s = size,
             NodeKind::Container(c) => {
                 // Its own pivot shifts its rect; compensate so it lands on `top_left`.
@@ -387,6 +383,7 @@ impl SceneTree {
         let enabled = match &n.kind {
             NodeKind::Button(b) => !b.disabled,
             NodeKind::Slider(s) => s.editable,
+            NodeKind::LineEdit(e) => e.editable,
             _ => false,
         };
         enabled && self.is_visible_in_tree(id)
@@ -397,6 +394,7 @@ impl SceneTree {
         let size = match &self.node(id)?.kind {
             NodeKind::Button(b) => b.size,
             NodeKind::Slider(s) => s.size,
+            NodeKind::LineEdit(e) => e.size,
             _ => return None,
         };
         let g = self.global_transform(id);
@@ -457,6 +455,14 @@ impl SceneTree {
         }
         let pressed =
             |tree: &Self, a: &str| tree.input.has_action(a) && tree.input.is_action_just_pressed(a);
+        // A field being edited takes the arrow keys and Enter itself.
+        if self.is_editing_text() {
+            return;
+        }
+        if pressed(self, "ui_accept") && self.line_edit(id).is_some() {
+            self.edit_line(id);
+            return;
+        }
         let is_slider = matches!(self.node(id).map(|n| &n.kind), Some(NodeKind::Slider(_)));
         let (left, right) = (pressed(self, "ui_left"), pressed(self, "ui_right"));
         if is_slider && (left || right) {
@@ -489,7 +495,7 @@ impl SceneTree {
         if pressed(self, "ui_accept")
             && matches!(self.node(id).map(|n| &n.kind), Some(NodeKind::Button(_)))
         {
-            self.emit_signal(id, "pressed", []);
+            self.activate_button(id);
         }
     }
 
@@ -561,5 +567,545 @@ impl SceneTree {
                 self.emit_signal(id, "drag_ended", []);
             }
         }
+    }
+}
+
+// ----------------------------------------------------------------------
+// LineEdit
+// ----------------------------------------------------------------------
+
+/// Inner padding of a `LineEdit` (left and right).
+pub(crate) const LINE_EDIT_PAD: f32 = 8.0;
+
+/// State of a one-line text field (Godot's `LineEdit`).
+///
+/// Click it (or focus it and press `ui_accept`) to edit; type, use
+/// Backspace/Delete, Left/Right and Home/End; Enter submits and Escape stops
+/// editing. While editing, keyboard keys don't trigger input actions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineEdit {
+    pub size: Vec2,
+    pub(crate) text: String,
+    /// Shown dimmed while the text is empty.
+    pub placeholder: String,
+    /// Most characters accepted; 0 means no limit.
+    pub max_length: usize,
+    pub editable: bool,
+    /// Draw every character as `secret_character` (for passwords).
+    pub secret: bool,
+    pub secret_character: char,
+    /// Keep editing after Enter (Godot's `keep_editing_on_text_submit`).
+    pub keep_editing_on_text_submit: bool,
+    pub font: crate::FontId,
+    pub font_size: f32,
+    pub text_color: Color,
+    pub placeholder_color: Color,
+    pub color: Color,
+    pub caret_color: Color,
+    /// Caret position in characters.
+    pub(crate) caret: usize,
+    pub(crate) editing: bool,
+    /// First visible character when the text is wider than the field.
+    pub(crate) scroll: usize,
+}
+
+impl LineEdit {
+    pub(crate) fn new(size: Vec2) -> Self {
+        Self {
+            size,
+            text: String::new(),
+            placeholder: String::new(),
+            max_length: 0,
+            editable: true,
+            secret: false,
+            secret_character: '•',
+            keep_editing_on_text_submit: false,
+            font: crate::FontId::DEFAULT,
+            font_size: (size.y * 0.5).clamp(12.0, 40.0),
+            text_color: Color::WHITE,
+            placeholder_color: Color::rgba(1.0, 1.0, 1.0, 0.4),
+            color: Color::hex(0x1d2033),
+            caret_color: Color::hex(0xe9f5f3),
+            caret: 0,
+            editing: false,
+            scroll: 0,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Caret position in characters (Godot's `caret_column`).
+    pub fn caret_column(&self) -> usize {
+        self.caret
+    }
+
+    pub fn is_editing(&self) -> bool {
+        self.editing
+    }
+
+    /// The text as drawn (secret characters replace it when `secret`).
+    pub(crate) fn display(&self) -> Vec<char> {
+        if self.secret {
+            vec![self.secret_character; self.text.chars().count()]
+        } else {
+            self.text.chars().collect()
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// ProgressBar
+// ----------------------------------------------------------------------
+
+/// Which way a [`ProgressBar`] fills.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "scene", derive(serde::Serialize, serde::Deserialize))]
+pub enum FillMode {
+    #[default]
+    BeginToEnd,
+    EndToBegin,
+    TopToBottom,
+    BottomToTop,
+}
+
+/// A bar showing a value between a minimum and a maximum (Godot's `ProgressBar`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProgressBar {
+    pub size: Vec2,
+    pub min_value: f64,
+    pub max_value: f64,
+    /// Values snap to multiples of this (Godot's Range default is 0.01).
+    pub step: f64,
+    pub(crate) value: f64,
+    /// Print the percentage in the middle (Godot's default: on).
+    pub show_percentage: bool,
+    pub fill_mode: FillMode,
+    pub color: Color,
+    pub fill_color: Color,
+    pub font: crate::FontId,
+    pub font_size: f32,
+    pub text_color: Color,
+}
+
+impl ProgressBar {
+    pub(crate) fn new(min_value: f64, max_value: f64, value: f64, size: Vec2) -> Self {
+        let mut p = Self {
+            size,
+            min_value,
+            max_value,
+            step: 0.01,
+            value: min_value,
+            show_percentage: true,
+            fill_mode: FillMode::BeginToEnd,
+            color: Color::hex(0x2b2f45),
+            fill_color: Color::hex(0x2a9d8f),
+            font: crate::FontId::DEFAULT,
+            font_size: (size.y * 0.6).clamp(10.0, 32.0),
+            text_color: Color::WHITE,
+        };
+        p.value = p.snap(value);
+        p
+    }
+
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    /// `value` clamped to the range and snapped to `step`.
+    pub fn snap(&self, value: f64) -> f64 {
+        snap_range(self.min_value, self.max_value, self.step, value)
+    }
+
+    /// How full the bar is, 0..1 (Godot's `get_as_ratio`).
+    pub fn ratio(&self) -> f32 {
+        let span = self.max_value - self.min_value;
+        if span.abs() < f64::EPSILON {
+            0.0
+        } else {
+            ((self.value - self.min_value) / span).clamp(0.0, 1.0) as f32
+        }
+    }
+
+    /// The percentage text, truncated like Godot's (`"42%"`).
+    pub fn percentage_text(&self) -> String {
+        format!("{}%", (self.ratio() as f64 * 100.0 + 1e-6).floor() as i64)
+    }
+
+    /// The filled part as (offset, size) inside the bar.
+    pub(crate) fn fill_rect(&self) -> (Vec2, Vec2) {
+        let r = self.ratio();
+        let s = self.size;
+        match self.fill_mode {
+            FillMode::BeginToEnd => (Vec2::ZERO, Vec2::new(s.x * r, s.y)),
+            FillMode::EndToBegin => (Vec2::new(s.x * (1.0 - r), 0.0), Vec2::new(s.x * r, s.y)),
+            FillMode::TopToBottom => (Vec2::ZERO, Vec2::new(s.x, s.y * r)),
+            FillMode::BottomToTop => (Vec2::new(0.0, s.y * (1.0 - r)), Vec2::new(s.x, s.y * r)),
+        }
+    }
+}
+
+/// Range clamping and snapping shared by sliders and progress bars.
+pub(crate) fn snap_range(min: f64, max: f64, step: f64, value: f64) -> f64 {
+    let (lo, hi) = (min.min(max), max.max(min));
+    let mut v = value.clamp(lo, hi);
+    if step > 0.0 {
+        v = lo + ((v - lo) / step).round() * step;
+        // Drop float noise such as 0.30000000000000004.
+        v = ((v * 1e9).round() / 1e9).clamp(lo, hi);
+    }
+    v
+}
+
+impl SceneTree {
+    // ------------------------------------------------------------------
+    // Toggle buttons
+    // ------------------------------------------------------------------
+
+    /// Whether a toggle button (or check box) is on.
+    pub fn button_pressed(&self, id: NodeId) -> bool {
+        matches!(self.node(id).map(|n| &n.kind), Some(NodeKind::Button(b)) if b.button_pressed)
+    }
+
+    /// Turns a toggle button on or off like Godot's `set_pressed`: emits
+    /// `toggled` if it changed, and turning it on releases the rest of its group.
+    pub fn set_button_pressed(&mut self, id: NodeId, on: bool) {
+        let Some(NodeKind::Button(b)) = self.node_mut(id).map(|n| &mut n.kind) else {
+            return;
+        };
+        if !b.toggle_mode || b.button_pressed == on {
+            return;
+        }
+        b.button_pressed = on;
+        let group = b.button_group.clone();
+        if on {
+            self.unpress_group(id, group.as_deref());
+        }
+        self.emit_signal(id, "toggled", [Variant::Bool(on)]);
+    }
+
+    /// Releases the other pressed buttons of `group`.
+    fn unpress_group(&mut self, except: NodeId, group: Option<&str>) {
+        let Some(group) = group else { return };
+        for other in self.tree_order() {
+            if other == except {
+                continue;
+            }
+            if let Some(NodeKind::Button(b)) = self.node_mut(other).map(|n| &mut n.kind)
+                && b.button_group.as_deref() == Some(group)
+                && b.button_pressed
+            {
+                b.button_pressed = false;
+                self.emit_signal(other, "toggled", [Variant::Bool(false)]);
+            }
+        }
+    }
+
+    /// The button was clicked or accepted: toggles it if it is a toggle
+    /// button, then emits `pressed` (Godot's order: `toggled`, then `pressed`).
+    pub(crate) fn activate_button(&mut self, id: NodeId) {
+        if let Some(NodeKind::Button(b)) = self.node_mut(id).map(|n| &mut n.kind)
+            && b.toggle_mode
+        {
+            let group = b.button_group.clone();
+            // In a group, clicking the pressed button keeps it pressed.
+            let on = !b.button_pressed || group.is_some();
+            b.button_pressed = on;
+            if on {
+                self.unpress_group(id, group.as_deref());
+            }
+            self.emit_signal(id, "toggled", [Variant::Bool(on)]);
+        }
+        self.emit_signal(id, "pressed", []);
+    }
+
+    // ------------------------------------------------------------------
+    // Progress bars
+    // ------------------------------------------------------------------
+
+    pub fn progress_value(&self, id: NodeId) -> Option<f64> {
+        match &self.node(id)?.kind {
+            NodeKind::ProgressBar(p) => Some(p.value),
+            _ => None,
+        }
+    }
+
+    /// Sets a progress bar's value (clamped, snapped); emits `value_changed`.
+    pub fn set_progress_value(&mut self, id: NodeId, value: f64) {
+        let Some(NodeKind::ProgressBar(p)) = self.node_mut(id).map(|n| &mut n.kind) else {
+            return;
+        };
+        let v = p.snap(value);
+        if (v - p.value).abs() > f64::EPSILON {
+            p.value = v;
+            self.emit_signal(id, "value_changed", [Variant::Float(v)]);
+        }
+    }
+
+    pub fn progress_bar_mut(&mut self, id: NodeId) -> Option<&mut ProgressBar> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::ProgressBar(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Line edits
+    // ------------------------------------------------------------------
+
+    pub fn line_edit(&self, id: NodeId) -> Option<&LineEdit> {
+        match &self.node(id)?.kind {
+            NodeKind::LineEdit(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Settings of a `LineEdit` (placeholder, max length, colors…). Use
+    /// [`SceneTree::set_line_edit_text`] to change the text.
+    pub fn line_edit_mut(&mut self, id: NodeId) -> Option<&mut LineEdit> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::LineEdit(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The text of a `LineEdit`.
+    pub fn line_edit_text(&self, id: NodeId) -> Option<&str> {
+        self.line_edit(id).map(LineEdit::text)
+    }
+
+    /// Replaces a `LineEdit`'s text and puts the caret at the end. Like Godot's
+    /// `set_text`, this does not emit `text_changed`.
+    pub fn set_line_edit_text(&mut self, id: NodeId, text: &str) {
+        if let Some(e) = self.line_edit_mut(id) {
+            e.text = if e.max_length > 0 {
+                text.chars().take(e.max_length).collect()
+            } else {
+                text.to_owned()
+            };
+            e.caret = e.text.chars().count();
+            e.scroll = 0;
+        }
+    }
+
+    /// Moves the caret (clamped to the text).
+    pub fn set_caret_column(&mut self, id: NodeId, column: usize) {
+        if let Some(e) = self.line_edit_mut(id) {
+            e.caret = column.min(e.text.chars().count());
+        }
+    }
+
+    /// Starts editing a `LineEdit` (and focuses it), like Godot's `edit()`.
+    pub fn edit_line(&mut self, id: NodeId) {
+        let Some(e) = self.line_edit_mut(id) else {
+            return;
+        };
+        if !e.editable || e.editing {
+            return;
+        }
+        e.editing = true;
+        self.focused = Some(id);
+        self.input.keyboard_captured = true;
+        self.emit_signal(id, "editing_toggled", [Variant::Bool(true)]);
+    }
+
+    /// Stops editing a `LineEdit`, keeping its focus (Godot's `unedit()`).
+    pub fn unedit_line(&mut self, id: NodeId) {
+        if let Some(e) = self.line_edit_mut(id)
+            && e.editing
+        {
+            e.editing = false;
+            self.emit_signal(id, "editing_toggled", [Variant::Bool(false)]);
+        }
+    }
+
+    /// True while a `LineEdit` is being edited (the platform shows the
+    /// on-screen keyboard on Android; keys don't trigger actions).
+    pub fn is_editing_text(&self) -> bool {
+        self.focused
+            .and_then(|id| self.line_edit(id))
+            .is_some_and(|e| e.editing)
+    }
+
+    /// Width of `chars[from..to]` in a line edit's font.
+    fn chars_width(&mut self, e: &LineEdit, chars: &[char], from: usize, to: usize) -> f32 {
+        let s: String = chars[from.min(chars.len())..to.min(chars.len())]
+            .iter()
+            .collect();
+        self.fonts.measure(e.font, &s, e.font_size).x
+    }
+
+    /// The visible characters and the caret's x (from the inner left edge).
+    pub(crate) fn line_edit_view(&mut self, id: NodeId) -> Option<(String, f32)> {
+        let e = self.line_edit(id)?.clone();
+        let chars = e.display();
+        let inner = (e.size.x - 2.0 * LINE_EDIT_PAD).max(1.0);
+        let mut end = e.scroll;
+        while end < chars.len() && self.chars_width(&e, &chars, e.scroll, end + 1) <= inner {
+            end += 1;
+        }
+        let caret_x = self.chars_width(&e, &chars, e.scroll, e.caret.max(e.scroll));
+        Some((
+            chars[e.scroll.min(chars.len())..end].iter().collect(),
+            caret_x,
+        ))
+    }
+
+    /// Keeps the caret inside the visible part of the field.
+    fn scroll_to_caret(&mut self, id: NodeId) {
+        let Some(e) = self.line_edit(id).cloned() else {
+            return;
+        };
+        let chars = e.display();
+        let inner = (e.size.x - 2.0 * LINE_EDIT_PAD).max(1.0);
+        let mut scroll = e.scroll.min(e.caret);
+        while scroll < e.caret && self.chars_width(&e, &chars, scroll, e.caret) > inner {
+            scroll += 1;
+        }
+        // Show as much text as fits when the text got shorter.
+        while scroll > 0 && self.chars_width(&e, &chars, scroll - 1, chars.len()) <= inner {
+            scroll -= 1;
+        }
+        if let Some(e) = self.line_edit_mut(id) {
+            e.scroll = scroll;
+        }
+    }
+
+    /// The character boundary closest to `x` (from the inner left edge).
+    fn caret_from_x(&mut self, id: NodeId, x: f32) -> usize {
+        let Some(e) = self.line_edit(id).cloned() else {
+            return 0;
+        };
+        let chars = e.display();
+        let mut best = (f32::MAX, e.scroll);
+        for i in e.scroll..=chars.len() {
+            let w = self.chars_width(&e, &chars, e.scroll, i);
+            let d = (w - x).abs();
+            if d < best.0 {
+                best = (d, i);
+            }
+            if w > x {
+                break;
+            }
+        }
+        best.1
+    }
+
+    /// Clicks and typing for line edits (once per frame, before focus handling).
+    pub(crate) fn update_line_edits(&mut self) {
+        use crate::{MouseButton, TextEvent};
+        // Keys stay captured for the frame editing ends in, so the Enter that
+        // submits does not also trigger `ui_accept`.
+        self.input.keyboard_captured = self.is_editing_text();
+        let down = self.input.is_mouse_button_just_pressed(MouseButton::Left);
+        if down {
+            let screen = self.input.mouse_position();
+            let world = self.screen_to_world(screen);
+            let mut clicked = None;
+            for id in self.tree_order() {
+                let Some(e) = self.line_edit(id) else {
+                    continue;
+                };
+                let size = e.size;
+                if !self.is_visible_in_tree(id) {
+                    continue;
+                }
+                let mouse = if self.is_in_canvas_layer(id) {
+                    screen
+                } else {
+                    world
+                };
+                let local = self.global_transform(id).inverse().transform_point2(mouse);
+                if local.cmpge(Vec2::ZERO).all() && local.cmple(size).all() {
+                    clicked = Some((id, local.x - LINE_EDIT_PAD));
+                }
+            }
+            // Clicking anywhere else stops editing (and hides a soft keyboard).
+            if let Some(editing) = self.focused.filter(|_| self.is_editing_text())
+                && clicked.is_none_or(|(id, _)| id != editing)
+            {
+                self.unedit_line(editing);
+            }
+            if let Some((id, x)) = clicked {
+                self.focused = Some(id);
+                let caret = self.caret_from_x(id, x);
+                self.set_caret_column(id, caret);
+                self.edit_line(id);
+            }
+        }
+
+        let Some(id) = self.focused.filter(|_| self.is_editing_text()) else {
+            return;
+        };
+        let events: Vec<TextEvent> = self.input.text_events().to_vec();
+        for event in events {
+            let Some(e) = self.line_edit_mut(id) else {
+                return;
+            };
+            let mut chars: Vec<char> = e.text.chars().collect();
+            let mut changed = false;
+            let mut rejected = String::new();
+            match event {
+                TextEvent::Text(t) if e.editable => {
+                    let mut insert: Vec<char> = t.chars().collect();
+                    if e.max_length > 0 {
+                        let room = e.max_length.saturating_sub(chars.len());
+                        if insert.len() > room {
+                            rejected = insert.split_off(room).into_iter().collect();
+                        }
+                    }
+                    if !insert.is_empty() {
+                        let at = e.caret.min(chars.len());
+                        let n = insert.len();
+                        chars.splice(at..at, insert);
+                        e.caret = at + n;
+                        changed = true;
+                    }
+                }
+                TextEvent::Backspace if e.editable && e.caret > 0 => {
+                    chars.remove(e.caret - 1);
+                    e.caret -= 1;
+                    changed = true;
+                }
+                TextEvent::Delete if e.editable && e.caret < chars.len() => {
+                    chars.remove(e.caret);
+                    changed = true;
+                }
+                TextEvent::Left => e.caret = e.caret.saturating_sub(1),
+                TextEvent::Right => e.caret = (e.caret + 1).min(chars.len()),
+                TextEvent::Home => e.caret = 0,
+                TextEvent::End => e.caret = chars.len(),
+                TextEvent::Enter => {
+                    let text = e.text.clone();
+                    let keep = e.keep_editing_on_text_submit;
+                    self.emit_signal(id, "text_submitted", [Variant::from(text.as_str())]);
+                    if !keep {
+                        self.unedit_line(id);
+                        break;
+                    }
+                    continue;
+                }
+                TextEvent::Escape => {
+                    self.unedit_line(id);
+                    break;
+                }
+                _ => {}
+            }
+            if changed {
+                e.text = chars.into_iter().collect();
+                let text = e.text.clone();
+                self.emit_signal(id, "text_changed", [Variant::from(text.as_str())]);
+            }
+            if !rejected.is_empty() {
+                self.emit_signal(
+                    id,
+                    "text_change_rejected",
+                    [Variant::from(rejected.as_str())],
+                );
+            }
+        }
+        self.scroll_to_caret(id);
+        self.input.keyboard_captured |= self.is_editing_text();
     }
 }
