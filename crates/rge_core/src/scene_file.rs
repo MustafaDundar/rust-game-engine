@@ -656,6 +656,23 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_reselect: Option<bool>,
 
+    // ItemList (`items`, `allow_reselect` and `size` too)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select_mode: Option<crate::SelectMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_columns: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_height: Option<bool>,
+
+    // TabContainer
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_tab: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tabs_visible: Option<bool>,
+    /// Tab titles by index, replacing the page names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tab_titles: BTreeMap<usize, String>,
+
     // ScrollContainer
     #[serde(skip_serializing_if = "Option::is_none")]
     pub horizontal_scroll_mode: Option<crate::ScrollMode>,
@@ -1314,9 +1331,10 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             NodeKind::Button(b)
         }
         "VBoxContainer" | "HBoxContainer" | "MarginContainer" | "CenterContainer"
-        | "PanelContainer" | "ScrollContainer" => {
+        | "PanelContainer" | "ScrollContainer" | "TabContainer" => {
             use crate::ContainerKind as K;
             let k = match type_name {
+                "TabContainer" => K::Tabs,
                 "VBoxContainer" => K::VBox,
                 "HBoxContainer" => K::HBox,
                 "MarginContainer" => K::Margin,
@@ -1354,6 +1372,10 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             c.vertical_scroll_mode = d.vertical_scroll_mode.unwrap_or_default();
             c.follow_focus = d.follow_focus.unwrap_or(false);
             c.scroll_deadzone = d.scroll_deadzone.unwrap_or(0.0);
+            c.current_tab = d.current_tab.unwrap_or(-1);
+            c.tabs_visible = d.tabs_visible.unwrap_or(true);
+            c.tab_titles = d.tab_titles.clone();
+            c.tab_font_size = d.font_size.unwrap_or(c.tab_font_size);
             NodeKind::Container(Box::new(c))
         }
         "HSlider" => {
@@ -1495,6 +1517,26 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             o.color = color(&d.color, o.color)?;
             o.text_color = color(&d.text_color, o.text_color)?;
             NodeKind::OptionButton(Box::new(o))
+        }
+        "ItemList" => {
+            let mut l = crate::ItemList::new(
+                d.items.clone(),
+                d.size.map(v2).unwrap_or(Vec2::new(240.0, 160.0)),
+            );
+            l.select_mode = d.select_mode.unwrap_or_default();
+            l.allow_reselect = d.allow_reselect.unwrap_or(false);
+            l.max_columns = d.max_columns.unwrap_or(1);
+            l.auto_height = d.auto_height.unwrap_or(false);
+            l.font = load_font(tree, base, &d.font)?;
+            l.font_size = d.font_size.unwrap_or(l.font_size);
+            l.color = color(&d.color, l.color)?;
+            l.text_color = color(&d.text_color, l.text_color)?;
+            if let Some(sel) = d.selected
+                && sel >= 0
+            {
+                l.select(sel as usize, true);
+            }
+            NodeKind::ItemList(Box::new(l))
         }
         "LineEdit" => {
             let mut e = crate::LineEdit::new(d.size.map(v2).unwrap_or(Vec2::new(200.0, 36.0)));
@@ -2180,6 +2222,27 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.color = (c.color != def.color)
                 .then(|| c.color.map(ColorValue::from_color))
                 .flatten();
+            if c.kind == crate::ContainerKind::Tabs {
+                d.current_tab = (c.current_tab > 0).then_some(c.current_tab);
+                d.tabs_visible = (!c.tabs_visible).then_some(false);
+                d.tab_titles = c.tab_titles.clone();
+                d.font_size = (c.tab_font_size != def.tab_font_size).then_some(c.tab_font_size);
+            }
+        }
+        NodeKind::ItemList(l) => {
+            let def = crate::ItemList::new(Vec::<String>::new(), l.size);
+            d.items = l.items.iter().map(|i| i.text.clone()).collect();
+            d.size = Some(t2(l.size));
+            d.select_mode = (l.select_mode != def.select_mode).then_some(l.select_mode);
+            d.allow_reselect = l.allow_reselect.then_some(true);
+            d.max_columns = (l.max_columns != 1).then_some(l.max_columns);
+            d.auto_height = l.auto_height.then_some(true);
+            d.font = relative_asset(tree.fonts.path_of(l.font), base);
+            d.font_size = (l.font_size != def.font_size).then_some(l.font_size);
+            d.color = (l.color != def.color).then(|| ColorValue::from_color(l.color));
+            d.text_color =
+                (l.text_color != def.text_color).then(|| ColorValue::from_color(l.text_color));
+            d.selected = l.selected_items().first().map(|&i| i as i32);
         }
         NodeKind::Slider(s) => {
             d.min_value = Some(s.min_value);

@@ -329,6 +329,8 @@ pub enum NodeKind {
     LineEdit(Box<crate::LineEdit>),
     /// A drop-down list (see [`crate::OptionButton`]).
     OptionButton(Box<crate::OptionButton>),
+    /// A scrollable list of selectable items (see [`crate::ItemList`]).
+    ItemList(Box<crate::ItemList>),
     /// A filled polygon (see [`crate::Polygon2D`]).
     Polygon2D(Box<crate::Polygon2D>),
     /// Tints everything in the world (not in canvas layers), Godot's
@@ -411,10 +413,12 @@ impl NodeKind {
                 crate::ContainerKind::Center => "CenterContainer",
                 crate::ContainerKind::Panel => "PanelContainer",
                 crate::ContainerKind::Scroll => "ScrollContainer",
+                crate::ContainerKind::Tabs => "TabContainer",
             },
             NodeKind::Slider(_) => "HSlider",
             NodeKind::LineEdit(_) => "LineEdit",
             NodeKind::OptionButton(_) => "OptionButton",
+            NodeKind::ItemList(_) => "ItemList",
             NodeKind::Polygon2D(_) => "Polygon2D",
             NodeKind::CanvasModulate { .. } => "CanvasModulate",
             NodeKind::PointLight2D(_) => "PointLight2D",
@@ -1211,6 +1215,34 @@ impl Node {
             name,
             NodeKind::CollisionPolygon2D(Box::new(crate::CollisionPolygon::new(points))),
         )
+    }
+
+    /// A list of selectable text items, scrolling when they don't fit
+    /// (Godot's `ItemList`). Emits `item_selected`, `multi_selected`,
+    /// `item_clicked`, `item_activated` and `empty_clicked`.
+    pub fn item_list<S: Into<String>>(
+        name: impl Into<String>,
+        items: impl IntoIterator<Item = S>,
+        size: Vec2,
+    ) -> Self {
+        Self::new(
+            name,
+            NodeKind::ItemList(Box::new(crate::ItemList::new(items, size))),
+        )
+    }
+
+    /// Runs `f` on an `ItemList` (select mode, columns, colors...).
+    pub fn with_item_list(mut self, f: impl FnOnce(&mut crate::ItemList)) -> Self {
+        if let NodeKind::ItemList(l) = &mut self.kind {
+            f(l);
+        }
+        self
+    }
+
+    /// Shows one child at a time, chosen with a row of tabs named after the
+    /// children (Godot's `TabContainer`). `size` is its minimum size.
+    pub fn tab_container(name: impl Into<String>, size: Vec2) -> Self {
+        Self::container(name, crate::ContainerKind::Tabs).with_min_size(size)
     }
 
     /// A drop-down list of `items` (Godot's `OptionButton`); the first item is

@@ -29,6 +29,7 @@ mod draw2d;
 pub mod fs;
 mod geometry;
 mod input;
+mod item_list;
 mod joints;
 mod lights;
 mod math;
@@ -71,6 +72,7 @@ pub use glam::{Affine2, Vec2, vec2};
 pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
 };
+pub use item_list::{ItemList, ListItem, SelectMode};
 pub use joints::{Joint, JointKind};
 pub use lights::{CullMode, LightOccluder, PointLight};
 pub use math::{Color, Transform2D};

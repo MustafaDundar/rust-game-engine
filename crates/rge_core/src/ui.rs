@@ -1,6 +1,6 @@
 //! UI layout and widgets: containers (like Godot's `VBoxContainer`,
-//! `HBoxContainer`, `MarginContainer`, `CenterContainer` and `PanelContainer`),
-//! `HSlider`, and keyboard/gamepad focus.
+//! `HBoxContainer`, `MarginContainer`, `CenterContainer`, `PanelContainer`,
+//! `ScrollContainer` and `TabContainer`), `HSlider`, and keyboard/gamepad focus.
 //!
 //! Containers arrange their *control* children (buttons, labels, sliders,
 //! color rects, sprites, touch buttons and other containers) every frame;
@@ -35,6 +35,10 @@ pub enum ContainerKind {
     /// mouse wheel, dragging (touch or mouse) and scroll bars. It clips what
     /// is outside.
     Scroll,
+    /// Shows one child at a time, picked from a row of tabs titled with the
+    /// children's names (Godot's `TabContainer`). Emits `tab_selected(tab)`,
+    /// `tab_changed(tab)`, `tab_clicked(tab)` and `tab_hovered(tab)`.
+    Tabs,
 }
 
 /// When a [`ContainerKind::Scroll`] container scrolls and shows a bar along
@@ -96,7 +100,23 @@ pub struct Container {
     pub(crate) content: Vec2,
     pub(crate) drag: Option<ScrollDrag>,
     pub(crate) fling: Vec2,
+    // TabContainer
+    pub(crate) current_tab: i32,
+    /// Show the row of tabs (Godot's `tabs_visible`).
+    pub tabs_visible: bool,
+    pub tab_font_size: f32,
+    /// Titles that replace a page's node name (Godot's `set_tab_title`).
+    pub tab_titles: std::collections::BTreeMap<usize, String>,
+    pub tab_color: Color,
+    pub tab_hover_color: Color,
+    pub tab_selected_color: Color,
+    pub(crate) tab_hovered: i32,
+    /// Each tab's x offset and width, from the last layout.
+    pub(crate) tab_rects: Vec<(f32, f32)>,
 }
+
+/// Padding around a tab's title.
+const TAB_PAD: f32 = 14.0;
 
 /// A press on a scroll container being followed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,8 +137,13 @@ impl Container {
             min_size: Vec2::ZERO,
             separation: 4.0,
             alignment: BoxAlignment::Begin,
-            margins: [0.0; 4],
-            color: (kind == ContainerKind::Panel).then(|| Color::rgba(0.08, 0.1, 0.16, 0.85)),
+            margins: if kind == ContainerKind::Tabs {
+                [8.0; 4]
+            } else {
+                [0.0; 4]
+            },
+            color: matches!(kind, ContainerKind::Panel | ContainerKind::Tabs)
+                .then(|| Color::rgba(0.08, 0.1, 0.16, 0.85)),
             pivot: Vec2::ZERO,
             size: Vec2::ZERO,
             horizontal_scroll_mode: ScrollMode::Auto,
@@ -129,7 +154,39 @@ impl Container {
             content: Vec2::ZERO,
             drag: None,
             fling: Vec2::ZERO,
+            current_tab: -1,
+            tabs_visible: true,
+            tab_font_size: 18.0,
+            tab_titles: std::collections::BTreeMap::new(),
+            tab_color: Color::hex(0x2b2f45),
+            tab_hover_color: Color::hex(0x3a3f5c),
+            tab_selected_color: Color::hex(0x2a9d8f),
+            tab_hovered: -1,
+            tab_rects: Vec::new(),
         }
+    }
+
+    /// The shown page of a `Tabs` container (-1: none), Godot's `current_tab`.
+    pub fn current_tab(&self) -> i32 {
+        self.current_tab
+    }
+
+    /// Height of the row of tabs (0 when hidden or not a `Tabs` container).
+    pub fn tab_bar_height(&self) -> f32 {
+        if self.kind == ContainerKind::Tabs && self.tabs_visible {
+            (self.tab_font_size + 16.0).round()
+        } else {
+            0.0
+        }
+    }
+
+    /// Tab `i`'s rectangle (offset, size) relative to the node.
+    pub fn tab_rect(&self, i: usize) -> Option<(Vec2, Vec2)> {
+        let &(x, w) = self.tab_rects.get(i)?;
+        Some((
+            self.top_left() + Vec2::new(x, 0.0),
+            Vec2::new(w, self.tab_bar_height()),
+        ))
     }
 
     /// How far it is scrolled (Godot's `scroll_horizontal` / `scroll_vertical`).
@@ -238,9 +295,10 @@ impl Container {
 
     fn insets(&self) -> (Vec2, Vec2) {
         match self.kind {
-            ContainerKind::Margin | ContainerKind::Panel => {
+            ContainerKind::Margin | ContainerKind::Panel | ContainerKind::Tabs => {
                 let [l, t, r, b] = self.margins;
-                (Vec2::new(l, t), Vec2::new(l + r, t + b))
+                let bar = self.tab_bar_height();
+                (Vec2::new(l, t + bar), Vec2::new(l + r, t + b + bar))
             }
             _ => (Vec2::ZERO, Vec2::ZERO),
         }
@@ -317,6 +375,7 @@ fn control_size(tree: &mut SceneTree, id: NodeId) -> Option<Vec2> {
         NodeKind::LineEdit(e) => e.size,
         NodeKind::ProgressBar(p) => p.size,
         NodeKind::OptionButton(o) => o.size,
+        NodeKind::ItemList(l) => l.min_size(),
         NodeKind::TouchScreenButton(b) => b.bounds().1,
         NodeKind::Container(c) => c.size,
         NodeKind::Label {
@@ -341,6 +400,7 @@ fn fills(kind: &NodeKind) -> bool {
             | NodeKind::LineEdit(_)
             | NodeKind::ProgressBar(_)
             | NodeKind::OptionButton(_)
+            | NodeKind::ItemList(_)
             | NodeKind::Container(_)
             | NodeKind::ColorRect { .. }
             // Labels get the whole row so that their alignment applies to it.
@@ -356,6 +416,11 @@ impl SceneTree {
             .into_iter()
             .filter(|&id| matches!(self.node(id).map(|n| &n.kind), Some(NodeKind::Container(_))))
             .collect();
+        for &id in &containers {
+            if self.tab_container(id).is_some() {
+                self.sync_tab_pages(id);
+            }
+        }
         // Outermost containers first; nested ones are arranged by their parent.
         for id in containers {
             let parent_is_container = self
@@ -405,6 +470,28 @@ impl SceneTree {
             ),
             _ => sizes.iter().fold(Vec2::ZERO, |a, s| a.max(*s)),
         };
+        if c.kind == ContainerKind::Tabs {
+            // The row of tabs needs room for every title.
+            let (font, size) = (crate::FontId::DEFAULT, c.tab_font_size);
+            let titles = self.tab_titles(id);
+            let mut rects = Vec::new();
+            let mut x = 0.0;
+            for t in titles {
+                let w = (self.fonts.measure(font, &t, size).x + TAB_PAD * 2.0).round();
+                rects.push((x, w));
+                x += w + 2.0;
+            }
+            let Some(NodeKind::Container(c)) = self.node_mut(id).map(|n| &mut n.kind) else {
+                return Vec2::ZERO;
+            };
+            c.tab_rects = rects;
+            let (_, extra) = c.insets();
+            let mut min = (content + extra).max(c.min_size);
+            if c.tabs_visible {
+                min.x = min.x.max(x);
+            }
+            return min;
+        }
         if c.kind == ContainerKind::Scroll {
             // Like Godot: a scrolling axis needs no room for the content, a
             // disabled one takes the content's size.
@@ -480,7 +567,7 @@ impl SceneTree {
                     (p, Vec2::new(min.x, h))
                 }
                 ContainerKind::Center => (((inner - min) * 0.5).floor(), min),
-                ContainerKind::Margin | ContainerKind::Panel => {
+                ContainerKind::Margin | ContainerKind::Panel | ContainerKind::Tabs => {
                     (Vec2::ZERO, if fill { inner } else { min })
                 }
                 ContainerKind::Scroll => unreachable!("arranged above"),
@@ -502,6 +589,10 @@ impl SceneTree {
             NodeKind::LineEdit(e) => e.size = size,
             NodeKind::ProgressBar(p) => p.size = size,
             NodeKind::OptionButton(o) => o.size = size,
+            NodeKind::ItemList(l) => {
+                l.size = size;
+                l.scroll = l.scroll.clamp(0.0, l.max_scroll());
+            }
             NodeKind::ColorRect { size: s, .. } => *s = size,
             NodeKind::Container(c) => {
                 // Its own pivot shifts its rect; compensate so it lands on `top_left`.
@@ -556,6 +647,8 @@ impl SceneTree {
             NodeKind::Slider(s) => s.editable,
             NodeKind::LineEdit(e) => e.editable,
             NodeKind::OptionButton(o) => !o.disabled,
+            NodeKind::ItemList(l) => !l.items.is_empty(),
+            NodeKind::Container(c) => c.kind == ContainerKind::Tabs && c.tabs_visible,
             _ => false,
         };
         enabled && self.is_visible_in_tree(id)
@@ -568,6 +661,15 @@ impl SceneTree {
             NodeKind::Slider(s) => s.size,
             NodeKind::LineEdit(e) => e.size,
             NodeKind::OptionButton(o) => o.size,
+            NodeKind::ItemList(l) => l.size,
+            // The row of tabs.
+            NodeKind::Container(c) if c.kind == ContainerKind::Tabs => {
+                let g = self.global_transform(id);
+                let tl = c.top_left();
+                let a = g.transform_point2(tl);
+                let b = g.transform_point2(tl + Vec2::new(c.size.x, c.tab_bar_height()));
+                return Some((a.min(b), a.max(b)));
+            }
             _ => return None,
         };
         let g = self.global_transform(id);
@@ -630,7 +732,11 @@ impl SceneTree {
             |tree: &Self, a: &str| tree.input.has_action(a) && tree.input.is_action_just_pressed(a);
         // A field being edited takes the arrow keys and Enter itself, and so
         // does an option button (opening it, or moving through its list).
-        if self.is_editing_text() || self.option_button_keys(id) {
+        if self.is_editing_text()
+            || self.option_button_keys(id)
+            || self.item_list_keys(id)
+            || self.tab_keys(id)
+        {
             return;
         }
         if pressed(self, "ui_accept") && self.line_edit(id).is_some() {
@@ -1410,7 +1516,7 @@ impl SceneTree {
 
         // Wheel: the innermost container under the mouse that can scroll.
         let (wheel, pixels) = (self.input.wheel_delta(), self.input.wheel_pixel_delta());
-        if wheel != Vec2::ZERO || pixels != Vec2::ZERO {
+        if (wheel != Vec2::ZERO || pixels != Vec2::ZERO) && !self.wheel_consumed {
             for &id in ids.iter().rev() {
                 let local = self.local_mouse(id, screen, world);
                 let mouse = if self.is_in_canvas_layer(id) {
@@ -1851,6 +1957,200 @@ impl SceneTree {
         if h != o.highlighted {
             self.option_button_mut(id).expect("checked").highlighted = h;
             self.emit_signal(id, "item_focused", [Variant::Int(h as i64)]);
+        }
+        true
+    }
+}
+
+// ----------------------------------------------------------------------
+// TabContainer
+// ----------------------------------------------------------------------
+
+/// Whether a node kind is a control (can be a container's child or a tab page).
+fn is_control(kind: &NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Button(_)
+            | NodeKind::ColorRect { .. }
+            | NodeKind::Sprite2D { .. }
+            | NodeKind::Slider(_)
+            | NodeKind::LineEdit(_)
+            | NodeKind::ProgressBar(_)
+            | NodeKind::OptionButton(_)
+            | NodeKind::ItemList(_)
+            | NodeKind::TouchScreenButton(_)
+            | NodeKind::Container(_)
+            | NodeKind::Label { .. }
+    )
+}
+
+impl SceneTree {
+    /// A `Tabs` container (Godot's `TabContainer`).
+    pub fn tab_container(&self, id: NodeId) -> Option<&Container> {
+        match &self.node(id)?.kind {
+            NodeKind::Container(c) if c.kind == ContainerKind::Tabs => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn tab_container_mut(&mut self, id: NodeId) -> Option<&mut Container> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::Container(c) if c.kind == ContainerKind::Tabs => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The pages of a tab container: its control children, in order.
+    pub fn tab_pages(&self, id: NodeId) -> Vec<NodeId> {
+        let Some(n) = self.node(id) else {
+            return Vec::new();
+        };
+        n.children
+            .iter()
+            .copied()
+            .filter(|&c| self.node(c).is_some_and(|n| is_control(&n.kind)))
+            .collect()
+    }
+
+    pub fn tab_count(&self, id: NodeId) -> usize {
+        self.tab_pages(id).len()
+    }
+
+    /// Tab titles: `tab_titles` overrides, else each page's name.
+    pub fn tab_titles(&self, id: NodeId) -> Vec<String> {
+        let Some(c) = self.tab_container(id) else {
+            return Vec::new();
+        };
+        self.tab_pages(id)
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                c.tab_titles
+                    .get(&i)
+                    .cloned()
+                    .unwrap_or_else(|| self.node(p).map(|n| n.name.clone()).unwrap_or_default())
+            })
+            .collect()
+    }
+
+    /// Sets a tab's title (Godot's `set_tab_title`); an empty title goes back to the page name.
+    pub fn set_tab_title(&mut self, id: NodeId, tab: usize, title: &str) {
+        if let Some(c) = self.tab_container_mut(id) {
+            if title.is_empty() {
+                c.tab_titles.remove(&tab);
+            } else {
+                c.tab_titles.insert(tab, title.to_owned());
+            }
+        }
+    }
+
+    /// The shown page (-1: none).
+    pub fn current_tab(&self, id: NodeId) -> i32 {
+        self.tab_container(id).map_or(-1, |c| c.current_tab)
+    }
+
+    /// Shows page `tab`, emitting `tab_selected` and, if it changed,
+    /// `tab_changed` (Godot's `set_current_tab`).
+    pub fn set_current_tab(&mut self, id: NodeId, tab: i32) {
+        let count = self.tab_count(id) as i32;
+        let Some(c) = self.tab_container_mut(id) else {
+            return;
+        };
+        if !(0..count).contains(&tab) {
+            return;
+        }
+        let changed = c.current_tab != tab;
+        c.current_tab = tab;
+        self.sync_tab_pages(id);
+        self.emit_signal(id, "tab_selected", [Variant::Int(tab as i64)]);
+        if changed {
+            self.emit_signal(id, "tab_changed", [Variant::Int(tab as i64)]);
+        }
+    }
+
+    /// Shows the current page and hides the others (a first page becomes current).
+    pub(crate) fn sync_tab_pages(&mut self, id: NodeId) {
+        let pages = self.tab_pages(id);
+        let Some(c) = self.tab_container_mut(id) else {
+            return;
+        };
+        let n = pages.len() as i32;
+        c.current_tab = if n == 0 {
+            -1
+        } else {
+            c.current_tab.clamp(0, n - 1)
+        };
+        let current = c.current_tab;
+        for (i, p) in pages.into_iter().enumerate() {
+            if let Some(node) = self.node_mut(p) {
+                node.visible = i as i32 == current;
+            }
+        }
+    }
+
+    /// Hovering and clicking tabs (once per frame, before buttons).
+    pub(crate) fn update_tab_containers(&mut self) {
+        use crate::MouseButton;
+        let screen = self.input.mouse_position();
+        let world = self.screen_to_world(screen);
+        let down = self.input.is_mouse_button_just_pressed(MouseButton::Left);
+        let ids: Vec<NodeId> = self
+            .tree_order()
+            .into_iter()
+            .filter(|&id| self.tab_container(id).is_some() && self.is_visible_in_tree(id))
+            .collect();
+        for id in ids {
+            let mouse = if self.is_in_canvas_layer(id) {
+                screen
+            } else {
+                world
+            };
+            let local = self.local_mouse(id, screen, world);
+            let c = self.tab_container(id).expect("filtered");
+            let hit = if c.tabs_visible && self.visible_at(id, mouse) {
+                (0..c.tab_rects.len()).find(|&i| {
+                    let (p, s) = c.tab_rect(i).expect("in range");
+                    local.cmpge(p).all() && local.cmplt(p + s).all()
+                })
+            } else {
+                None
+            };
+            let hovered = hit.map_or(-1, |i| i as i32);
+            if hovered != c.tab_hovered {
+                self.tab_container_mut(id).expect("filtered").tab_hovered = hovered;
+                if hovered >= 0 {
+                    self.emit_signal(id, "tab_hovered", [Variant::Int(hovered as i64)]);
+                }
+            }
+            if let Some(i) = hit
+                && down
+                && !self.press_consumed
+            {
+                self.press_consumed = true;
+                self.focused = Some(id);
+                self.set_current_tab(id, i as i32);
+                self.emit_signal(id, "tab_clicked", [Variant::Int(i as i64)]);
+            }
+        }
+    }
+
+    /// Left and right switch tabs of a focused tab container.
+    pub(crate) fn tab_keys(&mut self, id: NodeId) -> bool {
+        let pressed =
+            |tree: &Self, a: &str| tree.input.has_action(a) && tree.input.is_action_just_pressed(a);
+        let Some(c) = self.tab_container(id) else {
+            return false;
+        };
+        let step = if pressed(self, "ui_right") {
+            1
+        } else if pressed(self, "ui_left") {
+            -1
+        } else {
+            return false;
+        };
+        let to = c.current_tab + step;
+        if (0..self.tab_count(id) as i32).contains(&to) {
+            self.set_current_tab(id, to);
         }
         true
     }

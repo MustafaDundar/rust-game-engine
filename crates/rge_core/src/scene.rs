@@ -117,6 +117,10 @@ pub struct SceneTree {
     pub(crate) scroll_dragging: bool,
     /// This frame's mouse press went to an option button's popup.
     pub(crate) press_consumed: bool,
+    /// An item list scrolled with this frame's wheel (scroll containers don't).
+    pub(crate) wheel_consumed: bool,
+    /// The item list whose scroll bar is being dragged.
+    pub(crate) dragged_list: Option<NodeId>,
     /// The control with keyboard/gamepad focus.
     pub(crate) focused: Option<NodeId>,
     /// Gravity, damping and solver settings for rigid bodies.
@@ -193,6 +197,8 @@ impl SceneTree {
             body_motion: HashMap::new(),
             scroll_dragging: false,
             press_consumed: false,
+            wheel_consumed: false,
+            dragged_list: None,
             focused: None,
             physics: crate::PhysicsSettings::default(),
             rigid_cache: HashMap::new(),
@@ -755,6 +761,8 @@ impl SceneTree {
         self.update_animations(delta);
         self.update_particles(delta);
         self.update_option_buttons();
+        self.update_tab_containers();
+        self.update_item_lists();
         self.update_scroll_containers(delta);
         self.update_line_edits();
         self.update_buttons();
@@ -1506,6 +1514,72 @@ impl SceneTree {
                         ))
                     }
                 }
+                NodeKind::Container(c) if c.kind == crate::ContainerKind::Tabs => {
+                    let key = (ctx.layer, ctx.z, order);
+                    let bar = c.tab_bar_height();
+                    let rect = |size: Vec2, offset: Vec2, color: Color| {
+                        item(
+                            quad(size, offset),
+                            color,
+                            crate::TextureId::WHITE,
+                            DrawShape::Rect,
+                            [0.0, 0.0, 1.0, 1.0],
+                        )
+                    };
+                    if let Some(color) = c.color {
+                        let tl = c.top_left() + Vec2::new(0.0, bar);
+                        items.push((key, rect(c.size() - Vec2::new(0.0, bar), tl, color)));
+                    }
+                    if c.tabs_visible {
+                        let titles = self.tab_titles(id);
+                        for (i, title) in titles.into_iter().enumerate() {
+                            let Some((pos, size)) = c.tab_rect(i) else {
+                                continue;
+                            };
+                            let current = i as i32 == c.current_tab;
+                            let color = if current {
+                                c.tab_selected_color
+                            } else if i as i32 == c.tab_hovered {
+                                c.tab_hover_color
+                            } else {
+                                c.tab_color
+                            };
+                            items.push((key, rect(size, pos, color)));
+                            if current && self.focused == Some(id) {
+                                let mut push = |s: Vec2, off: Vec2, col: Color, sh: DrawShape| {
+                                    items.push((
+                                        key,
+                                        item(
+                                            quad(s, off + pos),
+                                            col,
+                                            crate::TextureId::WHITE,
+                                            sh,
+                                            [0.0, 0.0, 1.0, 1.0],
+                                        ),
+                                    ));
+                                };
+                                outline(&mut push, size, 2.0, FOCUS_COLOR);
+                            }
+                            texts.push(TextJob {
+                                order,
+                                global: n.global * Affine2::from_translation(pos),
+                                ctx: Ctx2 { ..ctx },
+                                text: title,
+                                font: crate::FontId::DEFAULT,
+                                size: c.tab_font_size,
+                                color: if current {
+                                    Color::WHITE
+                                } else {
+                                    Color::rgba(1.0, 1.0, 1.0, 0.75)
+                                },
+                                align: crate::HAlign::Center,
+                                center_in: Some(size),
+                                inset: 0.0,
+                            });
+                        }
+                    }
+                    None
+                }
                 NodeKind::Container(c) => c.color.map(|color| {
                     item(
                         quad(c.size(), c.top_left()),
@@ -1515,6 +1589,89 @@ impl SceneTree {
                         [0.0, 0.0, 1.0, 1.0],
                     )
                 }),
+                NodeKind::ItemList(l) => {
+                    let key = (ctx.layer, ctx.z, order);
+                    // Items and their text are clipped to the list.
+                    let a = to_viewport(n.global.transform_point2(Vec2::ZERO), ctx.screen);
+                    let b = to_viewport(n.global.transform_point2(l.size), ctx.screen);
+                    let mut r = [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)];
+                    if let Some(p) = ctx.clip {
+                        r = [
+                            r[0].max(p[0]),
+                            r[1].max(p[1]),
+                            r[2].min(p[2]),
+                            r[3].min(p[3]),
+                        ];
+                    }
+                    let inner = Ctx2 {
+                        clip: Some(r),
+                        ..ctx
+                    };
+                    let clipped = |size: Vec2, offset: Vec2, color: Color| DrawItem {
+                        clip: inner.clip,
+                        ..item(
+                            quad(size, offset),
+                            color,
+                            crate::TextureId::WHITE,
+                            DrawShape::Rect,
+                            [0.0, 0.0, 1.0, 1.0],
+                        )
+                    };
+                    items.push((key, clipped(l.size, Vec2::ZERO, l.color)));
+                    let h = l.item_height();
+                    for (i, it) in l.items.iter().enumerate() {
+                        let (pos, size) = l.item_rect(i);
+                        if pos.y + h < 0.0 || pos.y > l.size.y {
+                            continue;
+                        }
+                        if it.selected {
+                            items.push((key, clipped(size, pos, l.selected_color)));
+                        } else if i as i32 == l.hovered && !it.disabled {
+                            items.push((key, clipped(size, pos, l.hover_color)));
+                        }
+                        if i as i32 == l.current && self.focused == Some(id) {
+                            let mut push = |s: Vec2, off: Vec2, col: Color, _sh: DrawShape| {
+                                items.push((key, clipped(s, off + pos, col)));
+                            };
+                            outline(&mut push, size, 2.0, FOCUS_COLOR);
+                        }
+                        texts.push(TextJob {
+                            order,
+                            global: n.global * Affine2::from_translation(pos),
+                            ctx: inner,
+                            text: it.text.clone(),
+                            font: l.font,
+                            size: l.font_size,
+                            color: if it.disabled {
+                                l.text_color * Color::rgba(1.0, 1.0, 1.0, 0.4)
+                            } else {
+                                l.text_color
+                            },
+                            align: crate::HAlign::Left,
+                            center_in: Some(size),
+                            inset: 10.0,
+                        });
+                    }
+                    if let Some(((tp, ts), (gp, gs))) = l.bar_rects() {
+                        items.push((key, clipped(ts, tp, Color::rgba(1.0, 1.0, 1.0, 0.08))));
+                        let inset = Vec2::new(2.0, 0.0);
+                        items.push((
+                            key,
+                            clipped(
+                                gs - inset * 2.0,
+                                gp + inset,
+                                Color::rgba(1.0, 1.0, 1.0, 0.45),
+                            ),
+                        ));
+                    }
+                    if self.focused == Some(id) && l.current < 0 {
+                        let mut push = |s: Vec2, off: Vec2, col: Color, _sh: DrawShape| {
+                            items.push((key, clipped(s, off, col)));
+                        };
+                        outline(&mut push, l.size, 2.0, FOCUS_COLOR);
+                    }
+                    None
+                }
                 NodeKind::Slider(s) => {
                     let key = (ctx.layer, ctx.z, order);
                     let h = s.size.y;

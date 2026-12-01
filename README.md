@@ -524,6 +524,25 @@ distance. `shadow_color` (transparent by default) sets what shadowed areas get i
 makes an open line, and `cull_mode` decides whether the occluder's own area is shaded. Soft
 shadow filters (PCF) and normal maps are not supported yet.
 
+### Tabs and item lists
+
+```rust
+Node::tab_container("Tabs", vec2(476.0, 470.0)).with_children([   // Godot's TabContainer
+    settings_page,                                  // each child is a page, its name the tab title
+    Node::item_list("Slots", ["Slot 1", "Slot 2", "Slot 3"], vec2(460.0, 230.0))
+        .with_item_list(|l| l.select_mode = SelectMode::Multi),     // Godot's ItemList
+]),
+// tree.set_current_tab(tabs, 1); tree.set_tab_title(tabs, 0, "Options");
+```
+
+A `TabContainer` shows one child at a time and hides the others, like Godot's; clicking a tab or
+pressing left / right on the focused row of tabs switches pages (`tab_selected`, `tab_changed`,
+`tab_clicked`, `tab_hovered`). An `ItemList` scrolls with the wheel or its bar, selects in
+`Single`, `Multi` (Ctrl+click, Shift+click ranges) or `Toggle` mode, can lay items out in
+`max_columns`, and emits Godot's `item_selected`, `multi_selected`, `item_clicked`,
+`item_activated` (double-click or Enter) and `empty_clicked`. The arrow keys move through it and
+leave it at either end. The `ui` example has a settings page and a list of save slots.
+
 ### Check boxes, text fields and progress bars
 
 ```rust
@@ -745,6 +764,7 @@ handler never runs while another script is mutably borrowed.
 - [x] UI containers, `HSlider`, keyboard/gamepad focus
 - [x] `CheckBox`, `CheckButton`, button groups, `LineEdit`, `ProgressBar`
 - [x] `ScrollContainer` (wheel, drag, fling, bars, clipping) and `OptionButton`
+- [x] `TabContainer` and `ItemList` (single, multi and toggle selection)
 - [x] `RigidBody2D` (boxes and circles)
 - [x] Rotated obstacles and slopes for `CharacterBody2D`
 - [x] `Polygon2D`, `Line2D`, `CollisionPolygon2D` and convex polygon shapes
@@ -754,7 +774,7 @@ handler never runs while another script is mutably borrowed.
 - [x] `AnimationPlayer` with value and method tracks
 - [x] 2D lighting: `CanvasModulate`, `PointLight2D` and `LightOccluder2D` shadows
 - [ ] Soft shadows (PCF), normal maps, `DirectionalLight2D`, tile occlusion
-- [ ] More UI widgets (`TabContainer`, `ItemList`, text selection), themes
+- [ ] More UI widgets (text selection and clipboard, `Tree`, `RichTextLabel`), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
@@ -797,7 +817,7 @@ Desteklenenler:
 - Fizik eklemleri: pim (PinJoint2D, motor ve dönüş sınırı), yay (DampedSpringJoint2D), ray (GrooveJoint2D) — zincirler, sarkaçlar, yıkım topu
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
-- Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
+- Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
 - 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile keskin gölgeler (kasalar, platformlar duvara gölge düşürür)
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır

@@ -1,11 +1,14 @@
 //! UI — a game settings screen built from Godot-style controls: a
-//! ScrollContainer with a VBox of sections, LineEdit, OptionButton, HSlider,
-//! ProgressBar, CheckBox, CheckButton, a radio group and buttons. Settings are
-//! saved to `user://settings.cfg` (ConfigFile) and loaded on start.
+//! TabContainer whose "Settings" page is a ScrollContainer with a VBox of
+//! sections (LineEdit, OptionButton, HSlider, ProgressBar, CheckBox,
+//! CheckButton, a radio group and buttons) and whose "Saves" page is an
+//! ItemList of save slots. Settings are saved to `user://settings.cfg`
+//! (ConfigFile) and loaded on start.
 //!
 //! Run with: `cargo run --example ui`
 //! Controls: mouse (wheel or drag to scroll), touch, or keyboard / gamepad
-//! (arrows move the focus and the list follows it, Enter / Space presses).
+//! (arrows move the focus and the list follows it, Enter / Space presses;
+//! on the row of tabs, left / right switch pages).
 
 use rge::prelude::*;
 use rge::rge_core::ScrollMode;
@@ -14,6 +17,18 @@ const W: f32 = 960.0;
 const H: f32 = 640.0;
 const SAVE: &str = "user://settings.cfg";
 const ROW: Vec2 = Vec2::new(420.0, 40.0);
+/// Where the settings controls live.
+const LIST: &str = "Ui/Tabs/Settings/List";
+const SLOTS: [&str; 8] = [
+    "Slot 1 · Forest · 2h 14m",
+    "Slot 2 · Caves · 5h 02m",
+    "Slot 3 · Castle · 9h 47m",
+    "Slot 4 · (empty)",
+    "Slot 5 · (empty)",
+    "Slot 6 · Desert · 0h 31m",
+    "Slot 7 · (empty)",
+    "Slot 8 · Peak · 12h 05m",
+];
 
 fn heading(name: &str, text: &str) -> Node {
     Node::label(name, text, 22.0, Color::hex(0xffd166))
@@ -42,7 +57,7 @@ impl Settings {
 
     fn load(&mut self, ctx: &mut Ctx) {
         let cfg = ConfigFile::load(SAVE).unwrap_or_default();
-        let get = |ctx: &Ctx, path: &str| ctx.get_node(&format!("Ui/Panel/Scroll/List/{path}"));
+        let get = |ctx: &Ctx, path: &str| ctx.get_node(&format!("{LIST}/{path}"));
         if let Some(id) = get(ctx, "Name")
             && let Some(name) = cfg
                 .get_value("player", "name")
@@ -81,7 +96,7 @@ impl Settings {
     }
 
     fn save(&mut self, ctx: &mut Ctx) {
-        let get = |ctx: &Ctx, path: &str| ctx.get_node(&format!("Ui/Panel/Scroll/List/{path}"));
+        let get = |ctx: &Ctx, path: &str| ctx.get_node(&format!("{LIST}/{path}"));
         let mut cfg = ConfigFile::default();
         if let Some(id) = get(ctx, "Name") {
             cfg.set_value(
@@ -125,7 +140,7 @@ impl Settings {
 
 impl Script for Settings {
     fn ready(&mut self, ctx: &mut Ctx) {
-        let list = "Ui/Panel/Scroll/List";
+        let list = LIST;
         let wire = [
             ("Name", "text_changed", "changed"),
             ("Class/Pick", "item_selected", "class"),
@@ -147,6 +162,13 @@ impl Script for Settings {
                 .unwrap_or_else(|| panic!("{path} exists"));
             ctx.connect(id, signal, method);
         }
+        if let Some(slots) = ctx.get_node("Ui/Tabs/Saves/Slots") {
+            ctx.connect(slots, "item_selected", "slot");
+            ctx.connect(slots, "item_activated", "load_slot");
+        }
+        if let Some(tabs) = ctx.get_node("Ui/Tabs") {
+            ctx.connect(tabs, "tab_changed", "tab");
+        }
         self.load(ctx);
         if let Some(name) = ctx.get_node(&format!("{list}/Name")) {
             ctx.tree.grab_focus(name);
@@ -157,9 +179,9 @@ impl Script for Settings {
     fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
         // The music bar mirrors the slider; Esc quits unless typing.
         if let Some(v) = ctx
-            .get_node("Ui/Panel/Scroll/List/Music/Slider")
+            .get_node(&format!("{LIST}/Music/Slider"))
             .and_then(|id| ctx.tree.slider_value(id))
-            && let Some(bar) = ctx.get_node("Ui/Panel/Scroll/List/Meter")
+            && let Some(bar) = ctx.get_node(&format!("{LIST}/Meter"))
         {
             ctx.tree.set_progress_value(bar, v * 100.0);
         }
@@ -171,6 +193,29 @@ impl Script for Settings {
     fn on_signal(&mut self, ctx: &mut Ctx, method: &str, args: &[Variant]) {
         match method {
             "save" => self.save(ctx),
+            "tab" => {
+                let page = args.first().and_then(Variant::as_int).unwrap_or(0);
+                let text = if page == 1 {
+                    "Double-click a slot (or Enter) to load it"
+                } else {
+                    "Wheel, drag or arrow keys to scroll"
+                };
+                self.status(ctx, text);
+                return;
+            }
+            "slot" | "load_slot" => {
+                let i = args.first().and_then(Variant::as_int).unwrap_or(0) as usize;
+                let slot = SLOTS[i.min(SLOTS.len() - 1)];
+                let text = if slot.contains("(empty)") {
+                    format!("{} is empty", &slot[..6])
+                } else if method == "slot" {
+                    format!("Selected {slot}")
+                } else {
+                    format!("Loading {slot}…")
+                };
+                self.status(ctx, &text);
+                return;
+            }
             "reset" => {
                 // Defaults: write an empty file and load it back.
                 let _ = ConfigFile::default().save(SAVE);
@@ -181,7 +226,7 @@ impl Script for Settings {
                 let i = args.first().and_then(Variant::as_int).unwrap_or(0);
                 let text = ["A sturdy knight.", "A clever mage.", "A quick rogue."]
                     [i.clamp(0, 2) as usize];
-                ctx.set_text("Ui/Panel/Scroll/List/ClassHint", text);
+                ctx.set_text(&format!("{LIST}/ClassHint"), text);
                 self.dirty = true;
             }
             _ => self.dirty = true,
@@ -253,18 +298,24 @@ fn main() {
                             .with_align(HAlign::Center)
                             .with_anchor(vec2(0.5, 0.0))
                             .with_position(vec2(0.0, 24.0)),
-                        Node::panel("Panel")
+                        // Each child is a page; the tabs are titled with their names.
+                        Node::tab_container("Tabs", vec2(476.0, 470.0))
                             .with_anchor(vec2(0.5, 0.5))
                             .with_pivot(vec2(0.5, 0.5))
-                            .with_position(vec2(0.0, 20.0))
-                            .with_child(
+                            .with_position(vec2(0.0, 24.0))
+                            .with_children([
                                 // A vertical list: no horizontal scrolling, so the
                                 // content is fitted to the width.
-                                Node::scroll_container("Scroll", vec2(460.0, 440.0))
+                                Node::scroll_container("Settings", vec2(460.0, 400.0))
                                     .with_scroll_modes(ScrollMode::Disabled, ScrollMode::Auto)
                                     .with_follow_focus(true)
                                     .with_child(list),
-                            ),
+                                Node::vbox("Saves").with_separation(10.0).with_children([
+                                    heading("SavesHead", "Save slots"),
+                                    Node::item_list("Slots", SLOTS, vec2(460.0, 230.0)),
+                                    hint("SavesHint", "Click to select, double-click or Enter to load.\nThe wheel scrolls the list."),
+                                ]),
+                            ]),
                         Node::label("Status", "", 18.0, Color::hex(0x9cff9c))
                             .with_align(HAlign::Center)
                             .with_anchor(vec2(0.5, 1.0))

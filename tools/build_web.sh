@@ -40,7 +40,7 @@ hint_of() {
     scene_file) echo "A/D to move · Space to jump · Down+Space to drop through · L lights" ;;
     stretch) echo "1 mode · 2 aspect · 3 integer scaling · Q/E factor · resize the browser window" ;;
     physics) echo "click/tap: box · right click: ball · E: rock · Space: blast · R: reset · F4: shapes" ;;
-    ui) echo "wheel, drag or arrows to scroll · type a name · pick from the lists · Save" ;;
+    ui) echo "wheel, drag or arrows to scroll · switch tabs · pick a save slot · Save" ;;
     *) echo "" ;;
   esac
 }
@@ -53,7 +53,7 @@ blurb_of() {
     scene_file) echo "A level loaded from RON scene files, sub-scenes and CPU particles." ;;
     stretch) echo "One 320×180 pixel-art design filling any window: Godot's stretch modes." ;;
     physics) echo "RigidBody2D boxes, balls and rocks; polygons, joints, a wrecking ball." ;;
-    ui) echo "A settings screen: ScrollContainer, LineEdit, OptionButton, CheckBox, sliders." ;;
+    ui) echo "A settings screen: TabContainer, ItemList, ScrollContainer, LineEdit, OptionButton, sliders." ;;
     *) echo "" ;;
   esac
 }
