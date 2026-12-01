@@ -281,7 +281,23 @@ impl Fonts {
         size: f32,
         align: HAlign,
     ) -> Vec<PlacedGlyph> {
-        let px = size.round().max(1.0) as u32;
+        self.layout_scaled(font, text, size, align, 1.0)
+    }
+
+    /// Like [`Self::layout`], but rasterizes the glyphs `oversample` times
+    /// larger. Used when the game is stretched (or on HiDPI screens) so text
+    /// stays sharp instead of being scaled up from small glyphs. Positions and
+    /// sizes are still in game units.
+    pub fn layout_scaled(
+        &mut self,
+        font: FontId,
+        text: &str,
+        size: f32,
+        align: HAlign,
+        oversample: f32,
+    ) -> Vec<PlacedGlyph> {
+        let k = oversample.clamp(0.25, 8.0);
+        let px = (size.round() * k).round().max(1.0) as u32;
         let ascent = self.ascent(font, px as f32);
         let line_height = self.line_height(font, px as f32);
         let mut out = Vec::with_capacity(text.len());
@@ -301,9 +317,9 @@ impl Fonts {
                 let g = self.glyph(font, ch, px);
                 if g.size != Vec2::ZERO {
                     out.push(PlacedGlyph {
-                        // Snap to whole pixels so unscaled text stays crisp.
-                        position: (Vec2::new(x, baseline) + g.offset).round(),
-                        size: g.size,
+                        // Snap to whole (screen) pixels so text stays crisp.
+                        position: (Vec2::new(x, baseline) + g.offset).round() / k,
+                        size: g.size / k,
                         uv: g.uv,
                     });
                 }
@@ -362,6 +378,21 @@ mod tests {
         assert!(left[0].position.x >= 0.0);
         assert!(center[0].position.x < 0.0 && center.last().unwrap().position.x > 0.0);
         assert!(right.last().unwrap().position.x < 0.0);
+    }
+
+    #[test]
+    fn oversampled_text_keeps_its_size_with_sharper_glyphs() {
+        let mut fonts = Fonts::default();
+        let one = fonts.layout(FontId::DEFAULT, "Ag", 20.0, HAlign::Left);
+        let two = fonts.layout_scaled(FontId::DEFAULT, "Ag", 20.0, HAlign::Left, 2.0);
+        assert_eq!(one.len(), two.len());
+        for (a, b) in one.iter().zip(&two) {
+            assert!((a.size - b.size).abs().max_element() <= 1.0, "{a:?} {b:?}");
+            assert!((a.position - b.position).abs().max_element() <= 1.0);
+            // Twice the texels in the atlas.
+            let texels = |g: &PlacedGlyph| (g.uv[2] - g.uv[0]) * ATLAS_SIZE as f32;
+            assert!((texels(b) - 2.0 * texels(a)).abs() <= 2.0);
+        }
     }
 
     #[test]

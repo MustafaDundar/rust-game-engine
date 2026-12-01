@@ -33,6 +33,7 @@ mod scene;
 #[cfg(feature = "scene")]
 pub mod scene_file;
 mod script;
+mod stretch;
 mod text;
 mod texture;
 mod tilemap;
@@ -54,6 +55,7 @@ pub use scene::{NodeId, SceneTree};
 #[cfg(feature = "scene")]
 pub use scene_file::{PackedScene, SceneError};
 pub use script::{Ctx, Script, ScriptRegistry};
+pub use stretch::{ContentScale, ScaleMode, Stretch, StretchAspect, StretchMode};
 pub use text::{FontId, Fonts, HAlign, PlacedGlyph};
 pub use texture::{TextureId, TextureUpload, Textures};
 pub use tilemap::{
@@ -66,8 +68,8 @@ pub use watch::FileWatcher;
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Camera, Color, Ctx, Ease, FontId, GamepadAxis, GamepadButton, HAlign, Input, Key,
-        MouseButton, Node, NodeId, NodeKind, SceneTree, Script, Shape2D, SoundId, TextureId, Trans,
-        Transform2D, Variant, Vec2, synth, vec2,
+        Camera, Color, ContentScale, Ctx, Ease, FontId, GamepadAxis, GamepadButton, HAlign, Input,
+        Key, MouseButton, Node, NodeId, NodeKind, ScaleMode, SceneTree, Script, Shape2D, SoundId,
+        StretchAspect, StretchMode, TextureId, Trans, Transform2D, Variant, Vec2, synth, vec2,
     };
 }

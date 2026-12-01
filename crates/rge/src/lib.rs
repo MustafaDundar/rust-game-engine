@@ -69,6 +69,8 @@ pub struct AppConfig {
     pub resizable: bool,
     /// Rate of `physics_process` calls per second.
     pub physics_fps: u32,
+    /// How the game fills the window (Godot's stretch settings). Disabled by default.
+    pub content_scale: ContentScale,
 }
 
 impl AppConfig {
@@ -84,6 +86,14 @@ impl AppConfig {
         self.height = height;
         self
     }
+
+    /// Designs the game for a fixed base resolution that is scaled to any
+    /// window, e.g. `ContentScale::canvas_items(1280.0, 720.0)` or
+    /// `ContentScale::pixel_art(320.0, 180.0)`.
+    pub fn with_stretch(mut self, content_scale: ContentScale) -> Self {
+        self.content_scale = content_scale;
+        self
+    }
 }
 
 impl Default for AppConfig {
@@ -94,6 +104,7 @@ impl Default for AppConfig {
             height: 720,
             resizable: true,
             physics_fps: 60,
+            content_scale: ContentScale::default(),
         }
     }
 }
@@ -224,10 +235,17 @@ impl App {
 
     /// Creates the window and starts creating the renderer.
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<(), RunError> {
-        let attributes = Window::default_attributes()
+        let mut attributes = Window::default_attributes()
             .with_title(&self.config.title)
-            .with_inner_size(LogicalSize::new(self.config.width, self.config.height))
             .with_resizable(self.config.resizable);
+        // In the browser a stretched game takes the canvas size from the page's
+        // CSS (e.g. the whole browser window) instead of a fixed size.
+        let fixed_size = !cfg!(target_arch = "wasm32")
+            || self.config.content_scale.mode == StretchMode::Disabled;
+        if fixed_size {
+            attributes =
+                attributes.with_inner_size(LogicalSize::new(self.config.width, self.config.height));
+        }
         #[cfg(target_arch = "wasm32")]
         let attributes = web_attributes(attributes);
         let window = Arc::new(
@@ -278,9 +296,11 @@ impl App {
         // being created (those `Resized` events arrived before it existed).
         let size = window.inner_size();
         renderer.resize(size.width, size.height);
-        let logical = size.to_logical::<f32>(window.scale_factor());
-        self.tree
-            .set_viewport_size(vec2(logical.width, logical.height));
+        self.tree.set_content_scale(self.config.content_scale);
+        self.tree.set_window_size(
+            vec2(size.width as f32, size.height as f32),
+            window.scale_factor() as f32,
+        );
 
         // Browsers only allow audio after a user gesture, so start silent there
         // and open the real device on the first key or mouse press.
@@ -365,9 +385,10 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
                 gfx.renderer.resize(size.width, size.height);
-                let logical = size.to_logical::<f32>(gfx.window.scale_factor());
-                self.tree
-                    .set_viewport_size(vec2(logical.width, logical.height));
+                self.tree.set_window_size(
+                    vec2(size.width as f32, size.height as f32),
+                    gfx.window.scale_factor() as f32,
+                );
             }
             WindowEvent::Focused(false) => self.tree.input.release_all(),
             WindowEvent::KeyboardInput { event, .. } => {
@@ -385,10 +406,8 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let logical = position.to_logical::<f32>(gfx.window.scale_factor());
                 self.tree
-                    .input
-                    .set_mouse_position(vec2(logical.x, logical.y));
+                    .set_mouse_window_position(vec2(position.x as f32, position.y as f32));
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if let Some(button) = keymap::map_mouse(button) {

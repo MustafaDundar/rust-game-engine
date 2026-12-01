@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 
 OUT=${OUT:-dist/web}
 PROFILE=web
-ALL=(platformer tilemap scene_file coin_collector showcase)
+ALL=(platformer tilemap scene_file stretch coin_collector showcase)
 if [ "$#" -gt 0 ]; then EXAMPLES=("$@"); else EXAMPLES=("${ALL[@]}"); fi
 
 title_of() {
@@ -25,6 +25,7 @@ title_of() {
     showcase) echo "Showcase" ;;
     tilemap) echo "Tilemap" ;;
     scene_file) echo "Scene Files" ;;
+    stretch) echo "Stretch Modes" ;;
     *) echo "$1" ;;
   esac
 }
@@ -35,6 +36,7 @@ hint_of() {
     showcase) echo "A/D to walk · Space to jump · click to drop a ball · Q/E to zoom" ;;
     tilemap) echo "A/D to run · Space to jump · click to paint tiles · F3/F4 debug" ;;
     scene_file) echo "A/D to move · Space to jump · Down+Space to drop through" ;;
+    stretch) echo "1 mode · 2 aspect · 3 integer scaling · Q/E factor · resize the browser window" ;;
     *) echo "" ;;
   esac
 }
@@ -45,6 +47,7 @@ blurb_of() {
     showcase) echo "Text, AnimatedSprite2D, mouse input and camera zoom." ;;
     tilemap) echo "TileMapLayer with terrain auto-tiling, camera limits and shake, tile painting." ;;
     scene_file) echo "A level loaded from RON scene files, sub-scenes and CPU particles." ;;
+    stretch) echo "One 320×180 pixel-art design filling any window: Godot's stretch modes." ;;
     *) echo "" ;;
   esac
 }
@@ -67,7 +70,11 @@ for ex in "${EXAMPLES[@]}"; do
     wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int \
       "$OUT/$ex/game_bg.wasm" -o "$OUT/$ex/game_bg.wasm"
   fi
+  # Demos with a stretch mode fill the whole browser window.
+  body_class=""
+  case "$ex" in stretch) body_class="fill" ;; esac
   sed -e "s|{{TITLE}}|$(title_of "$ex")|g" -e "s|{{HINT}}|$(hint_of "$ex")|g" \
+    -e "s|{{BODY_CLASS}}|$body_class|g" \
     web/index.html > "$OUT/$ex/index.html"
   echo "    $(du -h "$OUT/$ex/game_bg.wasm" | cut -f1) $OUT/$ex/game_bg.wasm"
 done

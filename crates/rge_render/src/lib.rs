@@ -98,6 +98,13 @@ struct Globals {
     view_proj: [[f32; 4]; 4],
 }
 
+/// Render target for [`rge_core::StretchMode::Viewport`].
+struct Offscreen {
+    size: (u32, u32),
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
 struct GpuTexture {
     _texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
@@ -140,6 +147,10 @@ pub struct Renderer {
     world_globals: (wgpu::Buffer, wgpu::BindGroup),
     /// Window-pixel projection for `CanvasLayer` items.
     screen_globals: (wgpu::Buffer, wgpu::BindGroup),
+    /// Projection for copying the offscreen image to the window (viewport stretch mode).
+    blit_globals: (wgpu::Buffer, wgpu::BindGroup),
+    /// Viewport stretch mode: the game is drawn here, then scaled to the window.
+    offscreen: Option<Offscreen>,
     texture_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
@@ -266,6 +277,7 @@ impl Renderer {
         };
         let world_globals = make_globals("rge world globals");
         let screen_globals = make_globals("rge screen globals");
+        let blit_globals = make_globals("rge blit globals");
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rge pipeline layout"),
@@ -324,6 +336,8 @@ impl Renderer {
             pipeline,
             world_globals,
             screen_globals,
+            blit_globals,
+            offscreen: None,
             texture_layout,
             linear_sampler,
             nearest_sampler,
@@ -340,6 +354,93 @@ impl Renderer {
             pixelated: false,
         });
         Ok(renderer)
+    }
+
+    fn begin_pass<'a>(
+        encoder: &'a mut wgpu::CommandEncoder,
+        view: &'a wgpu::TextureView,
+        clear: wgpu::Color,
+    ) -> wgpu::RenderPass<'a> {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rge pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    }
+
+    fn draw_batches(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[((TextureId, bool), u32, u32)],
+    ) {
+        if batches.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+        for &((texture, screen_space), start, end) in batches {
+            let globals = if screen_space {
+                &self.screen_globals.1
+            } else {
+                &self.world_globals.1
+            };
+            pass.set_bind_group(0, globals, &[]);
+            pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
+            pass.draw(0..6, start..end);
+        }
+    }
+
+    /// (Re)creates the offscreen target used by the viewport stretch mode.
+    fn ensure_offscreen(&mut self, size: (u32, u32)) {
+        if self.offscreen.as_ref().is_some_and(|o| o.size == size) {
+            return;
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rge offscreen"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // Nearest filtering keeps low-resolution pixels square when scaled up.
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rge offscreen bind group"),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
+                },
+            ],
+        });
+        self.offscreen = Some(Offscreen {
+            size,
+            view,
+            bind_group,
+        });
     }
 
     fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -450,10 +551,14 @@ impl Renderer {
         });
 
         // Camera: world units are logical pixels, +y points down (like Godot).
+        let stretch = list.stretch;
         let (min, max) = list.view_bounds();
+        let render_size = stretch.render_size.map(|s| (s.x.max(1), s.y.max(1)));
+        let blit_size = render_size.map_or(Vec2::ONE, |(w, h)| Vec2::new(w as f32, h as f32));
         for (globals, (min, max)) in [
             (&self.world_globals.0, (min, max)),
             (&self.screen_globals.0, (Vec2::ZERO, list.viewport)),
+            (&self.blit_globals.0, (Vec2::ZERO, blit_size)),
         ] {
             self.queue.write_buffer(
                 globals,
@@ -491,62 +596,87 @@ impl Renderer {
                 _ => batches.push((key, index, index + 1)),
             }
         }
+        // One extra quad: the background behind black bars (canvas_items mode)
+        // or the scaled offscreen image (viewport mode).
+        let extra = self.instances.len() as u32;
+        let (extra_size, extra_color) = match render_size {
+            Some(_) => (blit_size, [1.0; 4]),
+            None => (list.viewport, list.clear_color.to_linear()),
+        };
+        self.instances.push(Instance {
+            basis: [extra_size.x, 0.0, 0.0, extra_size.y],
+            translation: [0.0, 0.0],
+            shape: 0,
+            _pad: 0,
+            color: extra_color,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
 
         if self.instances.len() > self.instance_capacity {
             self.instance_capacity = self.instances.len().next_power_of_two();
             self.instance_buffer =
                 Self::create_instance_buffer(&self.device, self.instance_capacity);
         }
-        if !self.instances.is_empty() {
-            self.queue.write_buffer(
-                &self.instance_buffer,
-                0,
-                bytemuck::cast_slice(&self.instances),
-            );
-        }
+        self.queue.write_buffer(
+            &self.instance_buffer,
+            0,
+            bytemuck::cast_slice(&self.instances),
+        );
 
-        let [r, g, b, a] = list.clear_color.to_linear();
+        // Where the game lands in the window, in surface pixels.
+        let surface = Vec2::new(self.config.width as f32, self.config.height as f32);
+        let to_surface = surface / stretch.window.max(Vec2::ONE);
+        let rect_min = (stretch.screen_offset * to_surface).clamp(Vec2::ZERO, surface - 1.0);
+        let rect_size = (stretch.screen_size * to_surface).clamp(Vec2::ONE, surface - rect_min);
+        let bars = stretch.has_bars();
+
+        let clear = |c: [f32; 4]| wgpu::Color {
+            r: c[0] as f64,
+            g: c[1] as f64,
+            b: c[2] as f64,
+            a: c[3] as f64,
+        };
+        let black = wgpu::Color::BLACK;
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("rge frame"),
             });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("rge main pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: r as f64,
-                            g: g as f64,
-                            b: b as f64,
-                            a: a as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            if !self.instances.is_empty() {
+
+        if let Some(size) = render_size {
+            self.ensure_offscreen(size);
+            let offscreen = self.offscreen.as_ref().expect("created above");
+            let mut pass = Self::begin_pass(
+                &mut encoder,
+                &offscreen.view,
+                clear(list.clear_color.to_linear()),
+            );
+            self.draw_batches(&mut pass, &batches);
+            drop(pass);
+
+            let mut pass = Self::begin_pass(&mut encoder, &view, black);
+            pass.set_viewport(rect_min.x, rect_min.y, rect_size.x, rect_size.y, 0.0, 1.0);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+            pass.set_bind_group(0, &self.blit_globals.1, &[]);
+            pass.set_bind_group(1, &offscreen.bind_group, &[]);
+            pass.draw(0..6, extra..extra + 1);
+        } else {
+            let background = if bars {
+                black
+            } else {
+                clear(list.clear_color.to_linear())
+            };
+            let mut pass = Self::begin_pass(&mut encoder, &view, background);
+            pass.set_viewport(rect_min.x, rect_min.y, rect_size.x, rect_size.y, 0.0, 1.0);
+            if bars {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-                for ((texture, screen_space), start, end) in batches {
-                    let globals = if screen_space {
-                        &self.screen_globals.1
-                    } else {
-                        &self.world_globals.1
-                    };
-                    pass.set_bind_group(0, globals, &[]);
-                    pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
-                    pass.draw(0..6, start..end);
-                }
+                pass.set_bind_group(0, &self.screen_globals.1, &[]);
+                pass.set_bind_group(1, &self.textures[&TextureId::WHITE].bind_group, &[]);
+                pass.draw(0..6, extra..extra + 1);
             }
+            self.draw_batches(&mut pass, &batches);
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);

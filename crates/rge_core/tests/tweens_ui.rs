@@ -268,3 +268,60 @@ fn camera_nodes_follow_with_limits_after_process() {
         "shaking"
     );
 }
+
+#[test]
+fn stretched_viewport_keeps_layout_and_maps_the_mouse() {
+    let log: Log = Default::default();
+    let mut tree = SceneTree::new();
+    // Designed for 640x360 with black bars; shown in an 800x600 window on a 2x screen.
+    tree.set_content_scale(
+        ContentScale::canvas_items(640.0, 360.0).with_aspect(StretchAspect::Keep),
+    );
+    tree.set_window_size(vec2(1600.0, 1200.0), 2.0);
+    assert_eq!(tree.viewport_size(), vec2(640.0, 360.0));
+    let s = tree.stretch();
+    assert_eq!(
+        (s.screen_offset, s.screen_size),
+        (vec2(0.0, 150.0), vec2(1600.0, 900.0))
+    );
+
+    let hud = tree.add_child(
+        tree.root(),
+        Node::canvas_layer("Hud", 1)
+            .with_child(
+                Node::rect("Corner", vec2(10.0, 10.0), Color::WHITE)
+                    .with_anchor(vec2(1.0, 1.0))
+                    .with_position(vec2(-20.0, -20.0)),
+            )
+            .with_child(
+                Node::button("Play", "Play", vec2(100.0, 40.0))
+                    .with_position(vec2(270.0, 160.0))
+                    .with_script(Recorder(log.clone()))
+                    .with_connection(".", "pressed", "pressed"),
+            ),
+    );
+    let corner = tree.get_node_from(hud, "Corner").unwrap();
+    tree.process_step(0.016);
+    assert_eq!(
+        tree.global_transform(corner).translation,
+        vec2(620.0, 340.0)
+    );
+
+    // The button's center (320, 180) is the window's center in physical pixels.
+    let at = tree.window_to_viewport(vec2(800.0, 600.0));
+    assert_eq!(at, vec2(320.0, 180.0));
+    tree.input.set_mouse_position(at);
+    tree.input.press(MouseButton::Left);
+    tree.process_step(0.016);
+    tree.input.end_frame();
+    tree.input.release(MouseButton::Left);
+    tree.process_step(0.016);
+    assert_eq!(*log.borrow(), ["pressed"]);
+
+    // Turning stretching off again gives one unit per logical pixel, and the
+    // mouse (reported by the OS in window pixels) is re-mapped.
+    tree.set_mouse_window_position(vec2(800.0, 600.0));
+    tree.set_content_scale(ContentScale::default());
+    assert_eq!(tree.viewport_size(), vec2(800.0, 600.0));
+    assert_eq!(tree.input.mouse_position(), vec2(400.0, 300.0));
+}

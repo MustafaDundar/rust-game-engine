@@ -68,6 +68,12 @@ pub struct SceneTree {
     /// Background color of the window.
     pub clear_color: Color,
     viewport_size: Vec2,
+    content_scale: crate::ContentScale,
+    stretch: crate::Stretch,
+    window_px: Vec2,
+    dpi_scale: f32,
+    /// Last mouse position reported by the OS, in physical window pixels.
+    window_mouse: Option<Vec2>,
     last_camera: Option<NodeId>,
     time: f64,
     quit_requested: bool,
@@ -126,6 +132,11 @@ impl SceneTree {
             next_tween_id: 0,
             clear_color: Color::hex(0x1e1e24),
             viewport_size: Vec2::new(1280.0, 720.0),
+            content_scale: crate::ContentScale::default(),
+            stretch: crate::ContentScale::default().compute(Vec2::new(1280.0, 720.0), 1.0),
+            window_px: Vec2::new(1280.0, 720.0),
+            dpi_scale: 1.0,
+            window_mouse: None,
             last_camera: None,
             time: 0.0,
             quit_requested: false,
@@ -1263,6 +1274,7 @@ impl SceneTree {
 
         if !texts.is_empty() {
             let atlas = self.fonts.atlas_texture(&mut self.textures);
+            let oversample = self.text_oversampling();
             for job in texts {
                 let offset = match job.center_in {
                     Some(size) => {
@@ -1271,7 +1283,10 @@ impl SceneTree {
                     }
                     None => Vec2::ZERO,
                 };
-                for g in self.fonts.layout(job.font, &job.text, job.size, job.align) {
+                for g in self
+                    .fonts
+                    .layout_scaled(job.font, &job.text, job.size, job.align, oversample)
+                {
                     items.push((
                         (job.ctx.layer, job.ctx.z, job.order),
                         DrawItem {
@@ -1305,6 +1320,7 @@ impl SceneTree {
             camera_center,
             camera_zoom,
             viewport: self.viewport_size,
+            stretch: self.stretch,
             items,
         }
     }
@@ -1525,9 +1541,71 @@ impl SceneTree {
         self.viewport_size
     }
 
-    /// Set by the platform layer when the window is resized.
+    /// Sets the window size in logical pixels (with an OS scale factor of 1).
+    /// Handy in headless tests; the app calls [`Self::set_window_size`].
     pub fn set_viewport_size(&mut self, size: Vec2) {
-        self.viewport_size = size;
+        self.set_window_size(size, 1.0);
+    }
+
+    /// Called by the platform layer: window size in physical pixels and the OS
+    /// scale factor (2.0 on most HiDPI screens).
+    pub fn set_window_size(&mut self, physical: Vec2, dpi_scale: f32) {
+        if physical.x < 1.0 || physical.y < 1.0 {
+            return; // minimized
+        }
+        self.window_px = physical;
+        self.dpi_scale = dpi_scale;
+        self.update_stretch();
+    }
+
+    /// The stretch settings (Godot's `display/window/stretch/*`).
+    pub fn content_scale(&self) -> crate::ContentScale {
+        self.content_scale
+    }
+
+    /// Changes how the game fills the window; see [`crate::ContentScale`].
+    pub fn set_content_scale(&mut self, content_scale: crate::ContentScale) {
+        self.content_scale = content_scale;
+        self.update_stretch();
+    }
+
+    /// Where the viewport currently sits in the window.
+    pub fn stretch(&self) -> crate::Stretch {
+        self.stretch
+    }
+
+    /// Converts a window position in physical pixels (e.g. from the OS) into
+    /// viewport coordinates, accounting for stretching and black bars.
+    pub fn window_to_viewport(&self, physical: Vec2) -> Vec2 {
+        self.stretch.window_to_viewport(physical)
+    }
+
+    /// How many screen pixels one game unit covers, rounded to quarter steps so
+    /// that resizing the window does not rasterize every size in between.
+    pub(crate) fn text_oversampling(&self) -> f32 {
+        if self.stretch.render_size.is_some() {
+            return 1.0; // viewport mode renders at the base size
+        }
+        let scale = self.stretch.screen_size / self.stretch.viewport.max(Vec2::ONE);
+        ((scale.x.min(scale.y) * 4.0).round() / 4.0).clamp(0.5, 4.0)
+    }
+
+    /// Called by the platform layer with the mouse position in physical window
+    /// pixels; updates [`Input::mouse_position`](crate::Input::mouse_position)
+    /// in viewport coordinates (and keeps it right when the stretch changes).
+    pub fn set_mouse_window_position(&mut self, physical: Vec2) {
+        self.window_mouse = Some(physical);
+        self.input
+            .set_mouse_position(self.stretch.window_to_viewport(physical));
+    }
+
+    fn update_stretch(&mut self) {
+        self.stretch = self.content_scale.compute(self.window_px, self.dpi_scale);
+        self.viewport_size = self.stretch.viewport;
+        if let Some(mouse) = self.window_mouse {
+            self.input
+                .set_mouse_position(self.stretch.window_to_viewport(mouse));
+        }
     }
 
     /// Asks the app to close at the end of the frame.

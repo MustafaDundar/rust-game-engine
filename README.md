@@ -14,8 +14,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 | ![Platformer demo](docs/platformer.png) | ![Platformer menu](docs/platformer_menu.png) |
 | **Scene file** (level, particles and one-way platforms from `.ron`) | |
 | ![Scene file demo](docs/scene_file.png) | |
-| **In the browser** (WebAssembly, WebGL2 fallback) | |
-| ![Tilemap demo running in Chrome](docs/web.png) | |
+| **In the browser** (WebAssembly, WebGL2 fallback) | **Stretch modes**: one 320×180 design, 4:3 with bars and ultra-wide with `Expand` |
+| ![Tilemap demo running in Chrome](docs/web.png) | ![Stretch demo](docs/stretch.png) |
 | **Coin Collector** | **Showcase** |
 | ![Coin Collector demo](docs/screenshot.png) | ![Showcase demo](docs/showcase.png) |
 
@@ -87,6 +87,11 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   edges or the center when the window is resized
 - **Instanced wgpu renderer** that batches by texture and draws anti-aliased circles, z-index
   ordering, tiling sprites and pixel-art filtering
+- **Stretch modes** like Godot's *Display → Window → Stretch*: design for one base resolution and
+  let the engine fit any window or phone screen. `canvas_items` (sharp, text is re-rasterized at
+  the screen's resolution) or `viewport` (true low-res pixel art), aspect `keep` / `expand` /
+  `keep_width` / `keep_height` / `ignore`, integer scaling, a scale factor, and correct mouse
+  coordinates through the black bars
 - **Runs in the browser**: the same game code compiles to WebAssembly and renders with WebGPU,
   falling back to WebGL2 where WebGPU is missing. Files can be embedded into the binary
   (`embed_files!`, like Godot's exported `.pck`), so scene files and textures work on the web too
@@ -100,6 +105,7 @@ cd rust-game-engine
 cargo run --example tilemap          # tile level, auto-tiling, paint with the mouse, hot reload
 cargo run --example scene_file       # level loaded from .ron, particles, save/reload
 cargo run --example platformer       # menu, physics, tweens, moving platform
+cargo run --example stretch          # one 320x180 design in any window size; resize it
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
 ```
@@ -207,6 +213,20 @@ let level = tree.load_scene(tree.root(), "level.ron")?;
 // ...later, write the live tree back to disk:
 PackedScene::pack(&tree, level, "scenes").unwrap().save("saved.ron")?;
 ```
+
+### Stretch modes (multiple resolutions)
+
+```rust
+// Godot's recommendation for most 2D games: sharp at any size, no black bars.
+let config = AppConfig::new("My game").with_stretch(ContentScale::canvas_items(1280.0, 720.0));
+// Pixel art: render at 320x180, scale by whole numbers, black bars around.
+let config = AppConfig::new("My game").with_stretch(ContentScale::pixel_art(320.0, 180.0));
+```
+
+Scripts keep working in viewport units: `tree.viewport_size()` is the stretched size, anchors
+stick to its edges and the mouse position is already converted. `tree.set_content_scale(..)`
+changes it at runtime (the `stretch` example cycles through every mode with the 1/2/3 keys).
+In the browser a stretched game fills the page.
 
 ### Tilemaps
 
@@ -332,7 +352,8 @@ handler never runs while another script is mutably borrowed.
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [ ] Android and iOS
-- [ ] Stretch modes for fixed-resolution games (Godot's `canvas_items` / `viewport`)
+- [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
+- [ ] Touch input (phones and tablets)
 - [ ] An editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -358,6 +379,8 @@ Desteklenenler:
 - F3/F4 hata ayıklama katmanı
 - Alttan geçilebilen platformlar
 - `.ron` sahne dosyaları: Godot'daki `.tscn` gibi; seviyeler kod yazmadan düzenlenebilir
+- Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
+  telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Web tarayıcısında çalışma (WebAssembly): WebGPU, yoksa WebGL2. `tools/build_web.sh` ile
   derlenir; sahne ve resim dosyaları `embed_files!` ile oyunun içine gömülür
 
@@ -367,6 +390,7 @@ Desteklenenler:
 cargo run --example tilemap
 cargo run --example scene_file
 cargo run --example platformer
+cargo run --example stretch
 cargo run --example coin_collector
 cargo run --example showcase
 ```

@@ -10,6 +10,9 @@
     body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
     canvas#rge { display: block; outline: none; max-width: 100vw; max-height: 100vh;
                  background: #000; touch-action: none; }
+    /* Games with a stretch mode fill the browser window. */
+    body.fill canvas#rge { width: 100vw; height: 100vh; }
+    body.fill #hint { background: rgba(0, 0, 0, .5); color: #fff; padding: 4px 0; bottom: 0; }
     #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
               pointer-events: none; }
     #status.error { color: #ff8a80; white-space: pre-wrap; padding: 2em; text-align: center; }
@@ -17,7 +20,7 @@
     a { color: #80cbc4; }
   </style>
 </head>
-<body>
+<body class="{{BODY_CLASS}}">
   <canvas id="rge" tabindex="0"></canvas>
   <div id="status">Loading…</div>
   <div id="hint">{{HINT}} · <a href="../">all demos</a></div>

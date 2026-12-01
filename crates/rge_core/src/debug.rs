@@ -208,7 +208,11 @@ impl SceneTree {
                 true,
             ));
             let atlas = self.fonts.atlas_texture(&mut self.textures);
-            for g in self.fonts.layout(font, &text, size, HAlign::Left) {
+            let oversample = self.text_oversampling();
+            for g in self
+                .fonts
+                .layout_scaled(font, &text, size, HAlign::Left, oversample)
+            {
                 items.push(DrawItem {
                     transform: Affine2::from_scale_angle_translation(
                         g.size,

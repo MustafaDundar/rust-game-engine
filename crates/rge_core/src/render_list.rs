@@ -32,8 +32,10 @@ pub struct DrawList {
     /// World position shown at the center of the window.
     pub camera_center: Vec2,
     pub camera_zoom: Vec2,
-    /// Window size in logical pixels.
+    /// Size of the game's viewport (see [`crate::ContentScale`]).
     pub viewport: Vec2,
+    /// Where the viewport is drawn inside the window.
+    pub stretch: crate::Stretch,
     /// Items in back-to-front order.
     pub items: Vec<DrawItem>,
 }
