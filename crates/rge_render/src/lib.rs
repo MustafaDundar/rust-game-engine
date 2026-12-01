@@ -136,7 +136,9 @@ impl std::error::Error for RendererError {}
 
 /// Renders [`DrawList`]s into a window surface.
 pub struct Renderer {
-    surface: wgpu::Surface<'static>,
+    instance: wgpu::Instance,
+    /// `None` while the app is suspended (Android destroys the window surface).
+    surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -328,7 +330,8 @@ impl Renderer {
         let instance_buffer = Self::create_instance_buffer(&device, instance_capacity);
 
         let mut renderer = Self {
-            surface,
+            instance,
+            surface: Some(surface),
             device,
             queue,
             config,
@@ -459,7 +462,39 @@ impl Renderer {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        if let Some(surface) = &self.surface {
+            surface.configure(&self.device, &self.config);
+        }
+    }
+
+    /// Drops the window surface. Call when the app is suspended: Android
+    /// destroys the native window then. GPU resources (textures) are kept.
+    pub fn suspend(&mut self) {
+        self.surface = None;
+    }
+
+    /// Creates a new surface for `window` after [`Self::suspend`].
+    pub fn resume<W>(
+        &mut self,
+        window: Arc<W>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RendererError>
+    where
+        W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
+    {
+        let surface = self
+            .instance
+            .create_surface(window)
+            .map_err(RendererError::Surface)?;
+        self.surface = Some(surface);
+        self.resize(width.max(1), height.max(1));
+        Ok(())
+    }
+
+    /// Whether there is a surface to draw into.
+    pub fn is_suspended(&self) -> bool {
+        self.surface.is_none()
     }
 
     /// Uploads RGBA pixel data for a texture handle (replacing any previous data).
@@ -529,14 +564,17 @@ impl Renderer {
             self.upload_texture(upload);
         }
 
-        let frame = match self.surface.get_current_texture() {
+        let Some(surface) = &self.surface else {
+            return;
+        };
+        let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                self.surface.configure(&self.device, &self.config);
+                surface.configure(&self.device, &self.config);
                 frame
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
+                surface.configure(&self.device, &self.config);
                 return;
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return,

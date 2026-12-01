@@ -98,6 +98,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   phones, like Godot's `emulate_mouse_from_touch`), `TouchScreenButton` (holds an input action,
   pass-by press for d-pads, shown only on touch screens if you like) and a `TouchJoystick` that
   gives analog `get_vector` input. Keyboard, gamepad and touch all drive the same actions
+- **Runs on Android**: the same game code builds into an APK (NativeActivity, so no Java,
+  Kotlin or Gradle). `tools/build_android.sh` builds, aligns (16 KB pages) and signs it
 - **Runs in the browser**: the same game code compiles to WebAssembly and renders with WebGPU,
   falling back to WebGL2 where WebGPU is missing. Files can be embedded into the binary
   (`embed_files!`, like Godot's exported `.pck`), so scene files and textures work on the web too
@@ -141,6 +143,32 @@ rge::embed_files!("examples/scenes/tile_level.ron", "examples/assets/tileset.png
 
 Loaders (`PackedScene::load`, `Textures::load`, `Fonts::load_file`) read embedded files first and
 fall back to the disk, so the native build still hot reloads the real files.
+
+### On Android
+
+```bash
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-ndk
+# Android SDK with: ndk;30.0.16248370  build-tools;37.0.0  platforms;android-37.0, plus a JDK
+ANDROID_HOME=~/Android/Sdk tools/build_android.sh   # -> dist/android/rge-platformer.apk
+adb install -r dist/android/rge-platformer.apk
+```
+
+The APK is the platformer example with its touch controls. Every CI run also builds it (the
+`rge-platformer-apk` artifact). An Android app is a library with an `android_main` entry point;
+`crates/rge_android_demo` shows the whole pattern: it hands the app to RGE and calls the example's
+normal `main`:
+
+```rust
+#[unsafe(no_mangle)]
+fn android_main(app: rge::android::AndroidApp) {
+    rge::android::init(app);
+    my_game::main(); // calls rge::run(...) as on desktop
+}
+```
+
+The window surface is recreated when the app comes back from the background, and the back button
+acts as Escape (`ui_cancel`). Gamepads are not supported on Android yet.
 
 ## A minimal game
 
@@ -376,7 +404,8 @@ handler never runs while another script is mutably borrowed.
 - [ ] More UI (`Panel`, containers, keyboard focus)
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
-- [ ] Android and iOS
+- [x] Android (APK, touch, back button, suspend/resume)
+- [ ] iOS
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [ ] An editor
@@ -407,6 +436,7 @@ Desteklenenler:
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
+- Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)
 - Web tarayıcısında çalışma (WebAssembly): WebGPU, yoksa WebGL2. `tools/build_web.sh` ile
   derlenir; sahne ve resim dosyaları `embed_files!` ile oyunun içine gömülür
 

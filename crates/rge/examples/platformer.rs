@@ -439,7 +439,7 @@ fn arpeggio() -> Vec<f32> {
         .collect()
 }
 
-fn main() {
+pub fn main() {
     // Designed for 1024x640; on other screens (phones, browser windows) it is
     // scaled and shows more of the level instead of adding black bars.
     let config = AppConfig::new("RGE Platformer")

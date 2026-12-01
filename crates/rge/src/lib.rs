@@ -33,6 +33,8 @@
 //! The same game code runs natively and in the browser (`wasm32-unknown-unknown`,
 //! WebGPU with a WebGL2 fallback); see `tools/build_web.sh`.
 
+#[cfg(target_os = "android")]
+pub mod android;
 mod audio;
 mod gamepad;
 mod keymap;
@@ -50,7 +52,9 @@ pub use rge_render::{Renderer, RendererError};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+#[cfg(not(target_os = "android"))]
+use winit::event_loop::EventLoop;
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::{Window, WindowId};
 
 /// Everything a game usually needs, in one import.
@@ -165,6 +169,9 @@ pub fn run(
     setup: impl FnOnce(&mut SceneTree) + 'static,
 ) -> Result<(), RunError> {
     init_logging();
+    #[cfg(target_os = "android")]
+    let event_loop = android::event_loop()?;
+    #[cfg(not(target_os = "android"))]
     let event_loop = EventLoop::new().map_err(RunError::EventLoop)?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let app = App {
@@ -198,7 +205,16 @@ pub fn run(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "android")]
+fn init_logging() {
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("rge"),
+    );
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn init_logging() {
     let _ = env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"),
@@ -375,12 +391,39 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if self.window.is_none() {
+            if let Err(e) = self.start(event_loop) {
+                self.fail(event_loop, e);
+            }
             return;
         }
-        if let Err(e) = self.start(event_loop) {
-            self.fail(event_loop, e);
+        // Coming back from `suspended` (Android): the native window was
+        // destroyed, so give the renderer a new surface.
+        let Some(gfx) = &mut self.gfx else { return };
+        if gfx.renderer.is_suspended() {
+            let size = gfx.window.inner_size();
+            if let Err(e) = gfx
+                .renderer
+                .resume(gfx.window.clone(), size.width, size.height)
+            {
+                self.fail(event_loop, RunError::Renderer(e));
+                return;
+            }
+            self.tree.set_window_size(
+                vec2(size.width as f32, size.height as f32),
+                gfx.window.scale_factor() as f32,
+            );
+            // Do not simulate the time spent in the background.
+            self.last_frame = None;
+            gfx.window.request_redraw();
         }
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.suspend();
+        }
+        self.tree.input.release_all();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -401,7 +444,11 @@ impl ApplicationHandler for App {
                 if event.repeat {
                     return;
                 }
-                if let Some(key) = keymap::map_key(event.physical_key) {
+                // Android's back button arrives as a logical key only.
+                let back = event.logical_key
+                    == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack);
+                let key = keymap::map_key(event.physical_key).or(back.then_some(Key::Escape));
+                if let Some(key) = key {
                     match event.state {
                         ElementState::Pressed => self.tree.input.press(key),
                         ElementState::Released => self.tree.input.release(key),

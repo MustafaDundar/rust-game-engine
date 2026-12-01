@@ -58,3 +58,38 @@ jobs:
         with:
           name: web-demos
           path: dist/web
+
+  android:
+    name: android (APK)
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 30.0.16248370
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+      - name: Install NDK, build-tools and platform
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;$NDK_VERSION" "build-tools;37.0.0" "platforms;android-37.0" > /dev/null
+      - name: Clippy for Android
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          cargo ndk -t arm64-v8a -P 26 clippy -p rge_android_demo -p rge -- -D warnings
+      - name: Build the APK
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export BUILD_TOOLS="$ANDROID_HOME/build-tools/37.0.0"
+          export ANDROID_PLATFORM="$ANDROID_HOME/platforms/android-37.0"
+          tools/build_android.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rge-platformer-apk
+          path: dist/android/rge-platformer.apk

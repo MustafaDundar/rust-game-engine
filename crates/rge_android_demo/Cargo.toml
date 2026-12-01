@@ -1,0 +1,19 @@
+[package]
+name = "rge_android_demo"
+description = "The RGE platformer example packaged as an Android app (see tools/build_android.sh)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+# Android loads the game as a shared library (`librge_demo.so`).
+name = "rge_demo"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+rge.workspace = true
