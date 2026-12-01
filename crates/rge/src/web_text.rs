@@ -3,7 +3,8 @@
 //! events miss text from input methods, dead keys and soft keyboards; a real
 //! input element gets all of them. While a `LineEdit` is being edited the
 //! hidden input has the focus, and what is typed into it is passed on as
-//! [`TextEvent`]s.
+//! [`TextEvent`]s. Copy, cut and paste use the browser's clipboard events,
+//! the only synchronous way to reach the clipboard from a page.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,6 +16,8 @@ use wasm_bindgen::closure::Closure;
 pub(crate) struct WebText {
     input: web_sys::HtmlInputElement,
     queue: Rc<RefCell<Vec<TextEvent>>>,
+    /// The selected text, for copy and cut events.
+    selection: Rc<RefCell<String>>,
     active: bool,
     _listeners: Vec<Closure<dyn FnMut(web_sys::Event)>>,
 }
@@ -65,15 +68,39 @@ impl WebText {
                 let Some(e) = e.dyn_ref::<web_sys::KeyboardEvent>() else {
                     return;
                 };
+                // Cmd on macOS, Ctrl elsewhere; Option / Ctrl jump words.
+                let mac = web_sys::window()
+                    .and_then(|w| w.navigator().platform().ok())
+                    .is_some_and(|p| p.starts_with("Mac"));
+                let (command, word) = if mac {
+                    (e.meta_key(), e.alt_key())
+                } else {
+                    (e.ctrl_key(), e.ctrl_key())
+                };
+                let shift = e.shift_key();
                 let event = match e.key().as_str() {
                     "Backspace" => TextEvent::Backspace,
                     "Delete" => TextEvent::Delete,
-                    "ArrowLeft" => TextEvent::Left,
-                    "ArrowRight" => TextEvent::Right,
+                    "ArrowLeft" => match (shift, word) {
+                        (false, false) => TextEvent::Left,
+                        (true, false) => TextEvent::SelectLeft,
+                        (false, true) => TextEvent::WordLeft,
+                        (true, true) => TextEvent::SelectWordLeft,
+                    },
+                    "ArrowRight" => match (shift, word) {
+                        (false, false) => TextEvent::Right,
+                        (true, false) => TextEvent::SelectRight,
+                        (false, true) => TextEvent::WordRight,
+                        (true, true) => TextEvent::SelectWordRight,
+                    },
+                    "Home" if shift => TextEvent::SelectHome,
+                    "End" if shift => TextEvent::SelectEnd,
                     "Home" => TextEvent::Home,
                     "End" => TextEvent::End,
                     "Enter" => TextEvent::Enter,
                     "Escape" => TextEvent::Escape,
+                    "a" | "A" if command => TextEvent::SelectAll,
+                    // Copy, cut and paste come as clipboard events.
                     _ => return,
                 };
                 e.prevent_default();
@@ -126,9 +153,51 @@ impl WebText {
             }),
         )?;
 
+        // The browser asks what to copy; the selection is kept up to date.
+        let selection: Rc<RefCell<String>> = Rc::default();
+        for (name, cut) in [("copy", false), ("cut", true)] {
+            let (q, sel) = (queue.clone(), selection.clone());
+            listen(
+                name,
+                Box::new(move |e: web_sys::Event| {
+                    let Some(e) = e.dyn_ref::<web_sys::ClipboardEvent>() else {
+                        return;
+                    };
+                    let text = sel.borrow().clone();
+                    if text.is_empty() {
+                        return;
+                    }
+                    if let Some(data) = e.clipboard_data() {
+                        let _ = data.set_data("text/plain", &text);
+                    }
+                    e.prevent_default();
+                    q.borrow_mut()
+                        .push(if cut { TextEvent::Cut } else { TextEvent::Copy });
+                }),
+            )?;
+        }
+        let q = queue.clone();
+        listen(
+            "paste",
+            Box::new(move |e: web_sys::Event| {
+                let Some(e) = e.dyn_ref::<web_sys::ClipboardEvent>() else {
+                    return;
+                };
+                e.prevent_default();
+                if let Some(text) = e
+                    .clipboard_data()
+                    .and_then(|d| d.get_data("text/plain").ok())
+                    .filter(|t| !t.is_empty())
+                {
+                    q.borrow_mut().push(TextEvent::Paste(text));
+                }
+            }),
+        )?;
+
         Some(Self {
             input,
             queue,
+            selection,
             active: false,
             _listeners: listeners,
         })
@@ -156,6 +225,11 @@ impl WebText {
             }
         }
         self.active = editing;
+    }
+
+    /// The text a copy or cut takes (the line edit's selection).
+    pub(crate) fn set_selection(&self, text: String) {
+        *self.selection.borrow_mut() = text;
     }
 
     /// Moves what was typed since the last frame into the engine's input.

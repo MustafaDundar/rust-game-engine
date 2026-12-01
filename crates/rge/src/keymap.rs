@@ -36,18 +36,50 @@ pub(crate) fn map_key(key: PhysicalKey) -> Option<Key> {
 }
 
 /// Typed text or a text-editing key from a key press (repeats included).
-pub(crate) fn text_event(event: &winit::event::KeyEvent) -> Option<rge_core::TextEvent> {
+/// `paste` reads the clipboard, only when the key asks for it.
+pub(crate) fn text_event(
+    event: &winit::event::KeyEvent,
+    mods: winit::keyboard::ModifiersState,
+    paste: impl FnOnce() -> String,
+) -> Option<rge_core::TextEvent> {
     use rge_core::TextEvent as T;
     use winit::keyboard::{Key as L, NamedKey as N};
+    // Command keys are Cmd on macOS and Ctrl elsewhere; word jumps are
+    // Option+arrow on macOS and Ctrl+arrow elsewhere.
+    let (command, word) = if cfg!(target_os = "macos") {
+        (mods.super_key(), mods.alt_key())
+    } else {
+        (mods.control_key(), mods.control_key())
+    };
+    let shift = mods.shift_key();
     Some(match &event.logical_key {
         L::Named(N::Backspace) => T::Backspace,
         L::Named(N::Delete) => T::Delete,
-        L::Named(N::ArrowLeft) => T::Left,
-        L::Named(N::ArrowRight) => T::Right,
+        L::Named(N::ArrowLeft) => match (shift, word) {
+            (false, false) => T::Left,
+            (true, false) => T::SelectLeft,
+            (false, true) => T::WordLeft,
+            (true, true) => T::SelectWordLeft,
+        },
+        L::Named(N::ArrowRight) => match (shift, word) {
+            (false, false) => T::Right,
+            (true, false) => T::SelectRight,
+            (false, true) => T::WordRight,
+            (true, true) => T::SelectWordRight,
+        },
+        L::Named(N::Home) if shift => T::SelectHome,
+        L::Named(N::End) if shift => T::SelectEnd,
         L::Named(N::Home) => T::Home,
         L::Named(N::End) => T::End,
         L::Named(N::Enter) => T::Enter,
         L::Named(N::Escape) => T::Escape,
+        L::Character(c) if command => match c.to_lowercase().as_str() {
+            "a" => T::SelectAll,
+            "c" => T::Copy,
+            "x" => T::Cut,
+            "v" => T::Paste(paste()),
+            _ => return None,
+        },
         _ => {
             let text = event.text.as_ref()?;
             if text.chars().all(char::is_control) {

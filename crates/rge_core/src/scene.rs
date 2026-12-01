@@ -117,6 +117,8 @@ pub struct SceneTree {
     pub(crate) scroll_dragging: bool,
     /// This frame's mouse press went to an option button's popup.
     pub(crate) press_consumed: bool,
+    pub(crate) clipboard: String,
+    pub(crate) clipboard_changed: bool,
     /// An item list scrolled with this frame's wheel (scroll containers don't).
     pub(crate) wheel_consumed: bool,
     /// The item list whose scroll bar is being dragged.
@@ -197,6 +199,8 @@ impl SceneTree {
             body_motion: HashMap::new(),
             scroll_dragging: false,
             press_consumed: false,
+            clipboard: String::new(),
+            clipboard_changed: false,
             wheel_consumed: false,
             dragged_list: None,
             focused: None,
@@ -1213,7 +1217,7 @@ impl SceneTree {
             }
         }
         // Line edits need the font to find their visible text and caret.
-        let line_views: std::collections::HashMap<NodeId, (String, f32)> = self
+        let line_views: std::collections::HashMap<NodeId, crate::ui::LineView> = self
             .tree_order()
             .into_iter()
             .filter_map(|id| Some((id, self.line_edit_view(id)?)))
@@ -1995,7 +1999,16 @@ impl SceneTree {
                     } else {
                         frame(e.size, 1.0, Color::hex(0x3a3f5c));
                     }
-                    let (visible, caret_x) = line_views.get(&id).cloned().unwrap_or_default();
+                    let (visible, caret_x, selection) =
+                        line_views.get(&id).cloned().unwrap_or_default();
+                    if let Some((a, b)) = selection.filter(|_| e.editing) {
+                        let h = (e.font_size * 1.25).min(e.size.y - 4.0);
+                        rect(
+                            Vec2::new(b - a, h),
+                            Vec2::new(crate::ui::LINE_EDIT_PAD + a, ((e.size.y - h) * 0.5).round()),
+                            e.selection_color,
+                        );
+                    }
                     let (text, color) = if e.text.is_empty() {
                         (e.placeholder.clone(), e.placeholder_color)
                     } else {

@@ -28,6 +28,25 @@ pub enum TextEvent {
     End,
     Enter,
     Escape,
+    /// Ctrl+Left / Ctrl+Right: to the previous / next word.
+    WordLeft,
+    WordRight,
+    /// Shift+arrows, Shift+Home / End and Ctrl+Shift+arrows: move the caret
+    /// and extend the selection.
+    SelectLeft,
+    SelectRight,
+    SelectHome,
+    SelectEnd,
+    SelectWordLeft,
+    SelectWordRight,
+    /// Ctrl+A.
+    SelectAll,
+    /// Ctrl+C: the selection goes to the clipboard.
+    Copy,
+    /// Ctrl+X.
+    Cut,
+    /// Ctrl+V with the clipboard's text (the platform reads the clipboard).
+    Paste(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

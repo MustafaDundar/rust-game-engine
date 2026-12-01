@@ -577,8 +577,16 @@ While a `LineEdit` is being edited, keyboard keys type text instead of triggerin
 (so typing a space does not make the player jump; check `tree.is_editing_text()` before reading
 raw keys). Text comes from the keyboard layout, including letters like ş and ğ. Android shows
 its on-screen keyboard. In browsers a hidden `<input>` takes the text, as Godot's web export
-does, so phone keyboards and input methods work too. Selection and the clipboard are not done
-yet. The platformer's menu has a music switch and a saved player name, and its HUD shows coins
+does, so phone keyboards and input methods work too.
+
+Text can be selected and copied like in Godot's `LineEdit`: Shift+arrows, Shift+Home / End,
+Ctrl+Shift+arrows (Option on macOS) by word, Ctrl+A, dragging with the mouse and double-clicking
+a word. Typing replaces the selection. Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS) use the system
+clipboard: [arboard](https://crates.io/crates/arboard) on Windows, macOS and Linux (X11 and
+Wayland), and the browser's own copy / cut / paste events on the web. Secret fields are never
+copied. Scripts can use `tree.clipboard_set(text)` / `clipboard_get()` (Godot's
+`DisplayServer.clipboard_*`) and `line_edit.selected_text()`; on Android the clipboard stays
+inside the game for now. The platformer's menu has a music switch and a saved player name, and its HUD shows coins
 on a progress bar.
 
 ### Music and audio buses
@@ -790,7 +798,8 @@ handler never runs while another script is mutably borrowed.
 - [x] 2D lighting: `CanvasModulate`, `PointLight2D` and `LightOccluder2D` shadows
 - [x] Soft shadows (PCF5 / PCF13) and tiles that block light
 - [ ] Normal maps, `DirectionalLight2D`
-- [ ] More UI widgets (text selection and clipboard, `Tree`, `RichTextLabel`), themes
+- [x] Text selection and the clipboard in `LineEdit`
+- [ ] More UI widgets (`Tree`, `RichTextLabel`, `TextEdit`), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
@@ -833,7 +842,7 @@ Desteklenenler:
 - Fizik eklemleri: pim (PinJoint2D, motor ve dönüş sınırı), yay (DampedSpringJoint2D), ray (GrooveJoint2D) — zincirler, sarkaçlar, yıkım topu
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
-- Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
+- Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi, metin seçme, kopyala/kes/yapıştır), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
 - 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile gölgeler (kasalar, platformlar duvara gölge düşürür), Godot'daki gibi yumuşak gölge kenarları (PCF) ve ışığı engelleyen tile'lar (tilemap örneğinde N ile gece modu)
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır

@@ -396,3 +396,122 @@ fn widgets_load_and_save_in_scene_files() {
         "check boxes toggle by default: {saved}"
     );
 }
+
+/// A field holding `text`, clicked into (so it is being edited).
+fn editing(text: &str) -> (SceneTree, NodeId, Log) {
+    let (mut tree, ui, log) = ui(vec![
+        Node::line_edit("Field", "", vec2(300.0, 36.0)).with_position(vec2(10.0, 10.0)),
+    ]);
+    let field = tree.get_node_from(ui, "Field").unwrap();
+    listen(&mut tree, field, ui, &["text_changed"]);
+    tree.set_line_edit_text(field, text);
+    click(&mut tree, vec2(300.0, 20.0)); // past the text: the caret goes to the end
+    take(&log);
+    (tree, field, log)
+}
+
+fn keys(tree: &mut SceneTree, events: impl IntoIterator<Item = TextEvent>) {
+    for e in events {
+        tree.input.push_text_event(e);
+    }
+    frame(tree);
+}
+
+#[test]
+fn line_edit_selection_with_keys() {
+    let (mut tree, field, log) = editing("hello brave world");
+    let e = |tree: &SceneTree| tree.line_edit(field).unwrap().clone();
+    assert_eq!(e(&tree).caret_column(), 17);
+
+    keys(&mut tree, [TextEvent::SelectWordLeft]);
+    assert_eq!(e(&tree).selected_text(), "world");
+    keys(&mut tree, [TextEvent::SelectLeft]);
+    assert_eq!(e(&tree).selected_text(), " world");
+    // Typing replaces the selection.
+    tree.input.type_text("!");
+    frame(&mut tree);
+    assert_eq!(tree.line_edit_text(field), Some("hello brave!"));
+    assert!(!e(&tree).has_selection());
+    assert_eq!(take(&log), ["Field.text_changed(hello brave!)"]);
+
+    // Word jumps skip spaces and punctuation, then a word.
+    keys(&mut tree, [TextEvent::WordLeft]);
+    assert_eq!(e(&tree).caret_column(), 6);
+    keys(&mut tree, [TextEvent::SelectHome]);
+    assert_eq!(e(&tree).selection(), Some((0, 6)));
+    // An arrow without Shift collapses the selection to that side.
+    keys(&mut tree, [TextEvent::Right]);
+    assert_eq!(
+        (e(&tree).caret_column(), e(&tree).has_selection()),
+        (6, false)
+    );
+
+    keys(&mut tree, [TextEvent::SelectAll, TextEvent::Backspace]);
+    assert_eq!(tree.line_edit_text(field), Some(""));
+}
+
+#[test]
+fn copy_cut_and_paste() {
+    let (mut tree, field, _log) = editing("copy me");
+    keys(&mut tree, [TextEvent::SelectWordLeft, TextEvent::Copy]);
+    assert_eq!(tree.clipboard_get(), "me");
+    assert_eq!(
+        tree.take_clipboard_update().as_deref(),
+        Some("me"),
+        "for the system clipboard"
+    );
+    assert_eq!(tree.take_clipboard_update(), None);
+
+    keys(
+        &mut tree,
+        [TextEvent::Home, TextEvent::SelectWordRight, TextEvent::Cut],
+    );
+    assert_eq!(tree.line_edit_text(field), Some(" me"));
+    assert_eq!(tree.clipboard_get(), "copy");
+    // Pasted line breaks become spaces; max_length still applies.
+    tree.line_edit_mut(field).unwrap().max_length = 8;
+    keys(
+        &mut tree,
+        [TextEvent::End, TextEvent::Paste("\ntoo much".into())],
+    );
+    assert_eq!(tree.line_edit_text(field), Some(" me too "));
+
+    // Passwords are never copied.
+    tree.line_edit_mut(field).unwrap().secret = true;
+    keys(&mut tree, [TextEvent::SelectAll, TextEvent::Copy]);
+    assert_eq!(tree.clipboard_get(), "copy");
+    assert_eq!(
+        tree.selected_text(),
+        "",
+        "nothing for the browser to copy either"
+    );
+}
+
+#[test]
+fn mouse_drag_and_double_click_select() {
+    let (mut tree, field, _log) = editing("alpha beta gamma");
+    let caret_x = |tree: &mut SceneTree, col: usize| {
+        // The x of column `col` inside the field (8 px padding, field at x 10).
+        let text: String = "alpha beta gamma".chars().take(col).collect();
+        10.0 + 8.0 + tree.fonts.measure(rge_core::FontId::DEFAULT, &text, 18.0).x
+    };
+    let (from, to) = (caret_x(&mut tree, 6), caret_x(&mut tree, 10));
+    tree.process_step(1.0); // well after the first click: no double click
+    tree.input.set_mouse_position(vec2(from, 20.0));
+    tree.input.press(MouseButton::Left);
+    frame(&mut tree);
+    tree.input.set_mouse_position(vec2(to, 20.0));
+    frame(&mut tree);
+    tree.input.release(MouseButton::Left);
+    frame(&mut tree);
+    assert_eq!(tree.line_edit(field).unwrap().selected_text(), "beta");
+
+    // A double click selects the word under it.
+    let at = caret_x(&mut tree, 13);
+    click(&mut tree, vec2(at, 20.0));
+    click(&mut tree, vec2(at, 20.0));
+    assert_eq!(tree.line_edit(field).unwrap().selected_text(), "gamma");
+    // Clicking elsewhere stops editing and drops the selection.
+    click(&mut tree, vec2(600.0, 300.0));
+    assert!(!tree.line_edit(field).unwrap().has_selection());
+}

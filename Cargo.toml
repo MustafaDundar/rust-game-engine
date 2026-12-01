@@ -20,6 +20,7 @@ winit = "0.30.13"
 pollster = "1.0.3"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 log = "0.4.35"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 env_logger = "0.11.12"
 fontdue = "0.9.5"
 gilrs = "0.11.2"

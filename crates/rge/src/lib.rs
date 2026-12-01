@@ -194,7 +194,27 @@ struct App {
     /// Whether the Android on-screen keyboard is shown.
     #[cfg(target_os = "android")]
     soft_keyboard: bool,
+    /// Shift, Ctrl, Alt and Super, for text editing keys.
+    modifiers: winit::keyboard::ModifiersState,
+    /// The system clipboard (created on first use).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    clipboard: Option<arboard::Clipboard>,
     error: Option<RunError>,
+}
+
+/// The system clipboard, opened on first use (`None` if there is none).
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn system_clipboard(slot: &mut Option<arboard::Clipboard>) -> Option<&mut arboard::Clipboard> {
+    if slot.is_none() {
+        match arboard::Clipboard::new() {
+            Ok(c) => *slot = Some(c),
+            Err(e) => {
+                log::warn!("no system clipboard: {e}");
+                return None;
+            }
+        }
+    }
+    slot.as_mut()
 }
 
 /// Opens a window, calls `setup` once to build the scene, then runs the game loop.
@@ -229,6 +249,9 @@ pub fn run(
         web_text: None,
         #[cfg(target_os = "android")]
         soft_keyboard: false,
+        modifiers: Default::default(),
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        clipboard: None,
         error: None,
     };
     #[cfg(target_arch = "wasm32")]
@@ -446,8 +469,19 @@ impl App {
             self.accumulator -= fixed;
         }
         self.tree.process_step(delta);
+        // Text the game copied goes to the system clipboard.
+        if let Some(_text) = self.tree.take_clipboard_update() {
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            if let Some(c) = system_clipboard(&mut self.clipboard)
+                && let Err(e) = c.set_text(_text)
+            {
+                log::warn!("could not copy to the clipboard: {e}");
+            }
+        }
         #[cfg(target_arch = "wasm32")]
         if let Some(web_text) = &mut self.web_text {
+            // What a browser copy or cut event takes.
+            web_text.set_selection(self.tree.selected_text());
             use winit::platform::web::WindowExtWebSys;
             let canvas = self.window.as_ref().and_then(|w| w.canvas());
             web_text.set_active(self.tree.is_editing_text(), canvas.as_ref());
@@ -533,11 +567,25 @@ impl ApplicationHandler for App {
                 );
             }
             WindowEvent::Focused(false) => self.tree.input.release_all(),
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == ElementState::Pressed
-                    && let Some(text) = keymap::text_event(&event)
-                {
-                    self.tree.input.push_text_event(text);
+                if event.state == ElementState::Pressed {
+                    let (mods, tree) = (self.modifiers, &self.tree);
+                    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                    let clipboard = &mut self.clipboard;
+                    let paste = || {
+                        // The system clipboard, else what the game copied.
+                        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                        if let Some(text) =
+                            system_clipboard(clipboard).and_then(|c| c.get_text().ok())
+                        {
+                            return text;
+                        }
+                        tree.clipboard_get().to_owned()
+                    };
+                    if let Some(text) = keymap::text_event(&event, mods, paste) {
+                        self.tree.input.push_text_event(text);
+                    }
                 }
                 if event.repeat {
                     return;
