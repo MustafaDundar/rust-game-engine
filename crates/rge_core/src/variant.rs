@@ -13,6 +13,8 @@ pub enum Variant {
     Str(String),
     Vec2(Vec2),
     Node(NodeId),
+    /// A list of values (e.g. high scores in a `ConfigFile`).
+    Array(Vec<Variant>),
 }
 
 impl Variant {
@@ -53,6 +55,13 @@ impl Variant {
         }
     }
 
+    pub fn as_array(&self) -> Option<&[Variant]> {
+        match self {
+            Variant::Array(v) => Some(v),
+            _ => None,
+        }
+    }
+
     pub fn as_node(&self) -> Option<NodeId> {
         match self {
             Variant::Node(v) => Some(*v),
@@ -80,6 +89,12 @@ impl_from!(
     Vec2 => Vec2,
     NodeId => Node,
 );
+
+impl<T: Into<Variant>> From<Vec<T>> for Variant {
+    fn from(v: Vec<T>) -> Self {
+        Variant::Array(v.into_iter().map(Into::into).collect())
+    }
+}
 
 impl From<&str> for Variant {
     fn from(v: &str) -> Self {

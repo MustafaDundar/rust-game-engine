@@ -36,8 +36,11 @@
 #[cfg(target_os = "android")]
 pub mod android;
 mod audio;
+mod base64;
 mod gamepad;
 mod keymap;
+#[cfg(target_arch = "wasm32")]
+mod web_storage;
 
 use std::sync::Arc;
 
@@ -46,6 +49,7 @@ use std::time::Instant;
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
 
+pub use log;
 pub use rge_core;
 pub use rge_core::*;
 pub use rge_render::{Renderer, RendererError};
@@ -75,6 +79,8 @@ pub struct AppConfig {
     pub physics_fps: u32,
     /// How the game fills the window (Godot's stretch settings). Disabled by default.
     pub content_scale: ContentScale,
+    /// Name of the save folder behind `user://` (defaults to the title).
+    pub app_name: Option<String>,
 }
 
 impl AppConfig {
@@ -89,6 +95,29 @@ impl AppConfig {
         self.width = width;
         self.height = height;
         self
+    }
+
+    /// Names the save folder (`user://`), e.g. `"My Studio/My Game"`.
+    pub fn with_app_name(mut self, name: impl Into<String>) -> Self {
+        self.app_name = Some(name.into());
+        self
+    }
+
+    /// The save folder name: `app_name`, or the title without characters that
+    /// are not allowed in folder names.
+    pub fn save_folder_name(&self) -> String {
+        if let Some(name) = &self.app_name {
+            return name.clone();
+        }
+        let name: String = self
+            .title
+            .chars()
+            .filter(|c| c.is_alphanumeric() || " -_.".contains(*c))
+            .collect();
+        match name.trim() {
+            "" => "rge_game".into(),
+            n => n.into(),
+        }
     }
 
     /// Designs the game for a fixed base resolution that is scaled to any
@@ -109,6 +138,7 @@ impl Default for AppConfig {
             resizable: true,
             physics_fps: 60,
             content_scale: ContentScale::default(),
+            app_name: None,
         }
     }
 }
@@ -169,6 +199,7 @@ pub fn run(
     setup: impl FnOnce(&mut SceneTree) + 'static,
 ) -> Result<(), RunError> {
     init_logging();
+    init_user_storage(&config);
     #[cfg(target_os = "android")]
     let event_loop = android::event_loop()?;
     #[cfg(not(target_os = "android"))]
@@ -202,6 +233,33 @@ pub fn run(
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+}
+
+/// Puts `user://` (save data) in the right place for this platform.
+fn init_user_storage(config: &AppConfig) {
+    let name = config.save_folder_name();
+    #[cfg(target_arch = "wasm32")]
+    let storage: Option<Box<dyn rge_core::fs::UserStorage>> =
+        Some(Box::new(web_storage::WebStorage::new(&name)));
+    #[cfg(target_os = "android")]
+    let storage: Option<Box<dyn rge_core::fs::UserStorage>> = {
+        let _ = &name; // the app's private folder is already per-app
+        android::app()
+            .and_then(|app| app.internal_data_path())
+            .map(|dir| Box::new(rge_core::fs::DirStorage::new(dir)) as _)
+    };
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    let storage: Option<Box<dyn rge_core::fs::UserStorage>> = rge_core::fs::default_user_dir(&name)
+        .map(|dir| Box::new(rge_core::fs::DirStorage::new(dir)) as _);
+    match storage {
+        Some(s) => {
+            if let Some(dir) = s.root() {
+                log::info!("user:// is {}", dir.display());
+            }
+            rge_core::fs::set_user_storage(s);
+        }
+        None => log::warn!("no save folder found; user:// is kept in memory only"),
     }
 }
 

@@ -98,6 +98,9 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   phones, like Godot's `emulate_mouse_from_touch`), `TouchScreenButton` (holds an input action,
   pass-by press for d-pads, shown only on touch screens if you like) and a `TouchJoystick` that
   gives analog `get_vector` input. Keyboard, gamepad and touch all drive the same actions
+- **Save data** like Godot's `user://`: a per-game folder on desktops, the app's private storage
+  on Android and `localStorage` in browsers, written atomically. `ConfigFile` reads and writes
+  Godot's settings format, and `fs::save_ron` / `load_ron` store any `serde` struct
 - **Runs on Android**: the same game code builds into an APK (NativeActivity, so no Java,
   Kotlin or Gradle). `tools/build_android.sh` builds, aligns (16 KB pages) and signs it
 - **Runs in the browser**: the same game code compiles to WebAssembly and renders with WebGPU,
@@ -262,6 +265,27 @@ stick to its edges and the mouse position is already converted. `tree.set_conten
 changes it at runtime (the `stretch` example cycles through every mode with the 1/2/3 keys).
 In the browser a stretched game fills the page.
 
+### Saving
+
+```rust
+// Settings and small saves: Godot's ConfigFile format.
+let mut cfg = ConfigFile::load("user://settings.cfg").unwrap_or_default();
+let volume = cfg.get_f32("audio", "volume", 0.8);
+cfg.set_value("audio", "volume", 0.5);
+cfg.save("user://settings.cfg")?;
+
+// Any serde type, as readable RON.
+#[derive(Serialize, Deserialize)]
+struct Save { level: u32, coins: Vec<u32> }
+rge::fs::save_ron("user://slot1.ron", &save)?;
+let save: Save = rge::fs::load_ron("user://slot1.ron")?;
+```
+
+`user://` is `~/.local/share/<game>` on Linux, `~/Library/Application Support/<game>` on macOS,
+`%APPDATA%\<game>` on Windows (the name comes from the window title or
+`AppConfig::with_app_name`). `PackedScene::save("user://level.ron")` works too, so a level editor
+can save into it. The platformer keeps its best time in `user://platformer.cfg`.
+
 ### Touch controls
 
 ```rust
@@ -405,6 +429,7 @@ handler never runs while another script is mutably borrowed.
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
+- [x] Save data (`user://`, `ConfigFile`, serde helpers)
 - [ ] iOS
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
@@ -436,6 +461,7 @@ Desteklenenler:
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
+- Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır
 - Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)
 - Web tarayıcısında çalışma (WebAssembly): WebGPU, yoksa WebGL2. `tools/build_web.sh` ile
   derlenir; sahne ve resim dosyaları `embed_files!` ile oyunun içine gömülür

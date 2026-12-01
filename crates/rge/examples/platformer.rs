@@ -217,9 +217,45 @@ struct Game {
     collected: u32,
     sounds: Sounds,
     playing: bool,
+    /// Seconds since Play, until the level is won.
+    run_time: f32,
+    won: bool,
 }
 
+/// Saved between sessions in the game's `user://` folder (see `ConfigFile`).
+const SAVE: &str = "user://platformer.cfg";
+
 impl Game {
+    fn show_record(&self, ctx: &mut Ctx) {
+        let stats = ConfigFile::load(SAVE).unwrap_or_default();
+        let text = match stats
+            .get_value("stats", "best_time")
+            .and_then(Variant::as_float)
+        {
+            Some(best) => format!(
+                "Best time: {best:.1} s · wins: {}",
+                stats.get_i64("stats", "wins", 0)
+            ),
+            None => "No record yet".to_owned(),
+        };
+        ctx.set_text("Menu/Record", text);
+    }
+
+    /// Stores the finishing time; returns true for a new record.
+    fn save_win(&self) -> bool {
+        let mut stats = ConfigFile::load(SAVE).unwrap_or_default();
+        let best = stats.get_f32("stats", "best_time", f32::INFINITY);
+        let record = self.run_time < best;
+        if record {
+            stats.set_value("stats", "best_time", (self.run_time * 10.0).round() / 10.0);
+        }
+        stats.set_value("stats", "wins", stats.get_i64("stats", "wins", 0) + 1);
+        if let Err(e) = stats.save(SAVE) {
+            rge::log::warn!("could not save {SAVE}: {e}");
+        }
+        record
+    }
+
     fn update_hud(&self, ctx: &mut Ctx) {
         ctx.set_text(
             "Hud/Coins",
@@ -285,10 +321,14 @@ impl Script for Game {
         }
         self.total = ctx.tree.get_nodes_in_group("coins").len() as u32;
         self.update_hud(ctx);
+        self.show_record(ctx);
         self.set_menu(ctx, true);
     }
 
-    fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
+    fn process(&mut self, ctx: &mut Ctx, delta: f32) {
+        if self.playing && !self.won {
+            self.run_time += delta;
+        }
         if self.playing && ctx.input().is_action_just_pressed("ui_cancel") {
             self.set_menu(ctx, true);
         }
@@ -303,6 +343,12 @@ impl Script for Game {
     fn on_signal(&mut self, ctx: &mut Ctx, method: &str, args: &[Variant]) {
         match method {
             "on_play" => {
+                // Count the games started (another value in the save file).
+                let mut stats = ConfigFile::load(SAVE).unwrap_or_default();
+                stats.set_value("stats", "plays", stats.get_i64("stats", "plays", 0) + 1);
+                if let Err(e) = stats.save(SAVE) {
+                    rge::log::warn!("could not save {SAVE}: {e}");
+                }
                 self.set_menu(ctx, false);
                 self.message(ctx, "Collect every coin, then reach the flag!");
             }
@@ -320,9 +366,16 @@ impl Script for Game {
                     .and_then(|b| ctx.tree.node(b))
                     .is_some_and(|n| n.is_in_group("player"));
                 if !is_player {
-                } else if self.collected == self.total {
+                } else if self.collected == self.total && !self.won {
+                    self.won = true;
                     ctx.play_sound(self.sounds.win);
-                    self.message(ctx, "You win!");
+                    let time = self.run_time;
+                    if self.save_win() {
+                        self.message(ctx, &format!("New record: {time:.1} s!"));
+                    } else {
+                        self.message(ctx, &format!("You win! {time:.1} s"));
+                    }
+                    self.show_record(ctx);
                 } else {
                     let left = self.total - self.collected;
                     self.message(ctx, &format!("{left} coin(s) left!"));
@@ -580,6 +633,8 @@ pub fn main() {
                     collected: 0,
                     sounds,
                     playing: false,
+                    run_time: 0.0,
+                    won: false,
                 })
                 .with_children([
                     Node::node2d("Level").with_children(level),
@@ -637,6 +692,10 @@ pub fn main() {
                         .with_align(HAlign::Center)
                         .with_anchor(vec2(0.5, 0.5))
                         .with_position(vec2(0.0, -60.0)),
+                        Node::label("Record", "", 20.0, Color::hex(0xffd166))
+                            .with_align(HAlign::Center)
+                            .with_anchor(vec2(0.5, 0.5))
+                            .with_position(vec2(0.0, 150.0)),
                         Node::button("Play", "Play", vec2(220.0, 56.0))
                             .with_button_colors(
                                 Color::hex(0x2a9d8f),
