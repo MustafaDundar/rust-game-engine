@@ -275,6 +275,8 @@ impl TweenProperty {
             | NodeKind::Label { color, .. } => Some(color),
             NodeKind::Button(b) => Some(&mut b.modulate),
             NodeKind::TileMapLayer(t) => Some(&mut t.modulate),
+            NodeKind::Polygon2D(p) => Some(&mut p.color),
+            NodeKind::Line2D(l) => Some(&mut l.default_color),
             _ => None,
         }
     }

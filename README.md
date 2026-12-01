@@ -140,7 +140,7 @@ cargo run --example tilemap          # tile level, slimes with RayCast2D, paint 
 cargo run --example scene_file       # level loaded from .ron, particles, save/reload
 cargo run --example platformer       # menu, physics, tweens, moving platform
 cargo run --example stretch          # one 320x180 design in any window size; resize it
-cargo run --example physics          # RigidBody2D playground: click to drop boxes, Space to blast
+cargo run --example physics          # RigidBody2D playground: boxes, balls, polygon rocks, a concave bowl
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
 ```
@@ -349,6 +349,33 @@ ctx.tree.animation_player_mut(anim).unwrap().queue("idle");
 
 Like Godot, the player emits `animation_started`, `animation_finished` (not for loops),
 `animation_changed` when the queue moves on, and `current_animation_changed`.
+
+### Polygons and lines
+
+```rust
+// Draw: a filled polygon (convex or concave) and a line with round joints.
+Node::polygon("Hill", outline.clone(), Color::hex(0x3d405b)),
+Node::line("Rim", top_edge, 6.0, Color::hex(0x81b29a)).with_line(|l| {
+    l.joint_mode = LineJoint::Round;      // Sharp (default), Bevel or Round
+    l.end_cap_mode = LineCap::Round;      // None (default), Box or Round
+}),
+
+// Collide: any simple outline on a static body or area, like Godot's CollisionPolygon2D.
+Node::static_body("Terrain", Shape2D::EMPTY)
+    .with_child(Node::collision_polygon("Shape", outline)),
+
+// A convex shape (3 to 8 points) for any body, rigid ones included.
+Node::rigid_body("Rock", Shape2D::convex(&points).unwrap()),
+```
+
+Concave outlines are split into convex pieces of at most 8 points, as Godot does. Characters
+walk on them, rigid bodies roll on them, and rays and areas see them. Rigid polygons get
+Box2D-style contacts (reference face and clipping) and inertia from their area. Polygons are
+triangulated once and drawn as triangles in the same batch as sprites. In scene files:
+`type: "Polygon2D"`, `"Line2D"` and `"CollisionPolygon2D"` take `points`, and shapes can be
+`Convex(points: [...])`. The physics example has a concave bowl and polygon rocks (press E).
+Not done yet: textured polygons, and polygon shapes for `CharacterBody2D` itself, which moves
+with the polygon's bounding box.
 
 ### Ray casts
 
@@ -593,10 +620,11 @@ handler never runs while another script is mutably borrowed.
 - [x] `CheckBox`, `CheckButton`, button groups, `LineEdit`, `ProgressBar`
 - [x] `RigidBody2D` (boxes and circles)
 - [x] Rotated obstacles and slopes for `CharacterBody2D`
+- [x] `Polygon2D`, `Line2D`, `CollisionPolygon2D` and convex polygon shapes
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
 - [x] `AnimationPlayer` with value and method tracks
-- [ ] Polygon collision shapes, joints
-- [ ] More UI widgets (`CheckBox`, `LineEdit`, `ScrollContainer`), themes
+- [ ] Physics joints (pin, spring, groove)
+- [ ] More UI widgets (`ScrollContainer`, `OptionButton`, text selection), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
@@ -635,7 +663,8 @@ Desteklenenler:
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
 - Godot'daki gibi `AnimationPlayer`: anahtar karelerle (keyframe) konum, dönüş, boyut ve renk animasyonu, belirli anlarda fonksiyon çağırma
 - Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
-- Gerçek fizik (RigidBody2D): kutular ve toplar düşer, üst üste durur, devrilir, yuvarlanır, seker
+- Gerçek fizik (RigidBody2D): kutular, toplar ve çokgen kayalar düşer, üst üste durur, devrilir, yuvarlanır, seker
+- Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
 - Arayüz: VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır

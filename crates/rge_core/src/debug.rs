@@ -93,6 +93,8 @@ impl SceneTree {
             match &n.kind {
                 // Turned static bodies are drawn with their rotation (below).
                 NodeKind::StaticBody2D { .. } if is_turned(&n.global) => {}
+                NodeKind::StaticBody2D { shape, .. } if shape.is_empty() => {}
+                NodeKind::Area2D { shape, .. } if shape.is_empty() => {}
                 NodeKind::StaticBody2D { shape, one_way, .. } => {
                     out.push((
                         WorldShape::new(*shape, &n.global),
@@ -105,6 +107,19 @@ impl SceneTree {
                 }
                 NodeKind::Area2D { shape, .. } => {
                     out.push((WorldShape::new(*shape, &n.global), AREA, false))
+                }
+                NodeKind::CollisionPolygon2D(c) if !c.disabled => {
+                    let in_area = n
+                        .parent
+                        .and_then(|p| self.node(p))
+                        .is_some_and(|p| matches!(p.kind, NodeKind::Area2D { .. }));
+                    for piece in c.pieces() {
+                        out.push((
+                            WorldShape::poly(piece.iter().map(|&q| n.global.transform_point2(q))),
+                            if in_area { AREA } else { BODY },
+                            false,
+                        ));
+                    }
                 }
                 NodeKind::TileMapLayer(t) if t.collision_enabled => {
                     for c in t.colliders() {
@@ -162,13 +177,32 @@ impl SceneTree {
                     crate::Shape2D::Circle { radius } => {
                         (Vec2::splat(radius * 2.0), DrawShape::Circle)
                     }
+                    crate::Shape2D::Convex(p) => {
+                        // A fan of triangles from the first corner.
+                        let pts: Vec<Vec2> = p
+                            .points()
+                            .iter()
+                            .map(|q| n.global.transform_point2(*q))
+                            .collect();
+                        for i in 1..pts.len().saturating_sub(1) {
+                            items.push(world(
+                                crate::DrawItem::triangle_transform(pts[0], pts[i], pts[i + 1]),
+                                color,
+                                DrawShape::Triangle,
+                                false,
+                            ));
+                        }
+                        (body_shape.bounds().0, DrawShape::Triangle)
+                    }
                 };
-                items.push(world(
-                    n.global * Affine2::from_scale_angle_translation(size, 0.0, -size * 0.5),
-                    color,
-                    shape,
-                    false,
-                ));
+                if shape != DrawShape::Triangle {
+                    items.push(world(
+                        n.global * Affine2::from_scale_angle_translation(size, 0.0, -size * 0.5),
+                        color,
+                        shape,
+                        false,
+                    ));
+                }
                 // A spoke shows how the body is turned.
                 let spoke = Vec2::new(size.x * 0.5, px * 2.0);
                 items.push(world(

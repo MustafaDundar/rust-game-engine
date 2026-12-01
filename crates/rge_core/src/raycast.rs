@@ -200,7 +200,16 @@ impl SceneTree {
                 _ => continue,
             };
             if layer & mask != 0 {
-                out.push((id, WorldShape::new(shape, &g)));
+                if !shape.is_empty() {
+                    out.push((id, WorldShape::new(shape, &g)));
+                }
+                // CollisionPolygon2D children of static bodies and areas.
+                if matches!(
+                    n.kind,
+                    NodeKind::StaticBody2D { .. } | NodeKind::Area2D { .. }
+                ) {
+                    out.extend(self.polygon_pieces(id).into_iter().map(|s| (id, s)));
+                }
             }
         }
         out

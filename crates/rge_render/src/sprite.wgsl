@@ -1,4 +1,5 @@
-// Instanced 2D quads: solid rectangles, textured sprites and anti-aliased circles.
+// Instanced 2D quads: solid rectangles, textured sprites, anti-aliased circles,
+// and triangles (polygons and lines are built from them).
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -30,7 +31,12 @@ fn vs_main(
         vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
         vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0),
     );
-    let c = corners[vi];
+    var c = corners[vi];
+    // A triangle is the quad's first half, (0,0) (1,0) (1,1): collapsing the
+    // second half lets the GPU rasterize it exactly, so neighbors never overlap.
+    if shape == 2u && vi >= 3u {
+        c = vec2(0.0, 0.0);
+    }
     let world = basis.xy * c.x + basis.zw * c.y + translation;
 
     var out: VsOut;

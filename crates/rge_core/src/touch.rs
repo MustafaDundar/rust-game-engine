@@ -63,6 +63,10 @@ impl TouchScreenButton {
                 local.x >= 0.0 && local.y >= 0.0 && local.x <= size.x && local.y <= size.y
             }
             Shape2D::Circle { radius } => local.length() <= radius,
+            Shape2D::Convex(_) => {
+                crate::physics::WorldShape::new(self.shape, &glam::Affine2::IDENTITY)
+                    .contains(local)
+            }
         }
     }
 
@@ -71,6 +75,10 @@ impl TouchScreenButton {
         match self.shape {
             Shape2D::Rect { size } => (Vec2::ZERO, size),
             Shape2D::Circle { radius } => (Vec2::splat(-radius), Vec2::splat(radius * 2.0)),
+            Shape2D::Convex(_) => {
+                let (size, center) = self.shape.bounds();
+                (center - size * 0.5, size)
+            }
         }
     }
 }

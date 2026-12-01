@@ -152,10 +152,18 @@ impl ColorValue {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ShapeDesc {
-    Circle { radius: f32 },
-    Rect { size: (f32, f32) },
+    Circle {
+        radius: f32,
+    },
+    Rect {
+        size: (f32, f32),
+    },
+    /// A convex polygon of 3 to 8 points (Godot's `ConvexPolygonShape2D`).
+    Convex {
+        points: Vec<(f32, f32)>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -549,6 +557,21 @@ pub struct NodeDesc {
     pub can_sleep: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_monitor: Option<bool>,
+
+    // Polygon2D, Line2D, CollisionPolygon2D
+    /// `polygon` of a Polygon2D / CollisionPolygon2D, `points` of a Line2D.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint_mode: Option<crate::LineJoint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub begin_cap_mode: Option<crate::LineCap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_cap_mode: Option<crate::LineCap>,
 
     // Toggle buttons
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1004,17 +1027,30 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
     let color = |c: &Option<ColorValue>, default: Color| {
         c.as_ref().map_or(Ok(default), |c| c.to_color(node))
     };
-    let need_shape = || {
-        d.shape
-            .map(|s| match s {
-                ShapeDesc::Circle { radius } => Shape2D::Circle { radius },
-                ShapeDesc::Rect { size } => Shape2D::Rect { size: v2(size) },
-            })
-            .ok_or(SceneError::MissingField {
-                node: node.to_owned(),
-                field: "shape",
-            })
+    let need_shape = || -> Result<Shape2D, SceneError> {
+        let s = d.shape.as_ref().ok_or(SceneError::MissingField {
+            node: node.to_owned(),
+            field: "shape",
+        })?;
+        Ok(match s {
+            ShapeDesc::Circle { radius } => Shape2D::Circle { radius: *radius },
+            ShapeDesc::Rect { size } => Shape2D::Rect { size: v2(*size) },
+            ShapeDesc::Convex { points } => {
+                let pts: Vec<Vec2> = points.iter().map(|p| v2(*p)).collect();
+                Shape2D::convex(&pts).ok_or_else(|| SceneError::Parse {
+                    path: PathBuf::from(node),
+                    message: "Convex shapes need 3 to 8 points forming a convex outline \
+                              (use a CollisionPolygon2D child for other outlines)"
+                        .to_owned(),
+                })?
+            }
+        })
     };
+    let optional_shape = || match d.shape {
+        None => Ok(Shape2D::EMPTY),
+        Some(_) => need_shape(),
+    };
+    let points = || -> Vec<Vec2> { d.points.iter().map(|p| v2(*p)).collect() };
     let mut texture = |path: &Option<String>| -> Result<Option<TextureId>, SceneError> {
         let Some(p) = path else { return Ok(None) };
         let full = base.join(p);
@@ -1185,6 +1221,27 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             s.fill_color = color(&d.color, s.fill_color)?;
             NodeKind::Slider(Box::new(s))
         }
+        "Polygon2D" => NodeKind::Polygon2D(Box::new(crate::Polygon2D::new(
+            points(),
+            color(&d.color, Color::WHITE)?,
+        ))),
+        "Line2D" => {
+            let mut l = crate::Line2D::new(
+                points(),
+                d.width.unwrap_or(10.0),
+                color(&d.color, Color::WHITE)?,
+            );
+            l.closed = d.closed.unwrap_or(false);
+            l.joint_mode = d.joint_mode.unwrap_or_default();
+            l.begin_cap_mode = d.begin_cap_mode.unwrap_or_default();
+            l.end_cap_mode = d.end_cap_mode.unwrap_or_default();
+            NodeKind::Line2D(Box::new(l))
+        }
+        "CollisionPolygon2D" => {
+            let mut c = crate::CollisionPolygon::new(points());
+            c.disabled = d.disabled.unwrap_or(false);
+            NodeKind::CollisionPolygon2D(Box::new(c))
+        }
         "LineEdit" => {
             let mut e = crate::LineEdit::new(d.size.map(v2).unwrap_or(Vec2::new(200.0, 36.0)));
             e.text = d.text.clone().unwrap_or_default();
@@ -1263,14 +1320,15 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
         "CanvasLayer" => NodeKind::CanvasLayer {
             layer: d.layer.unwrap_or(1),
         },
+        // Collision can come from CollisionPolygon2D children alone.
         "Area2D" => NodeKind::Area2D {
-            shape: need_shape()?,
+            shape: optional_shape()?,
             monitoring: d.monitoring.unwrap_or(true),
             collision_layer: d.collision_layer.unwrap_or(1),
             collision_mask: d.collision_mask.unwrap_or(1),
         },
         "StaticBody2D" => NodeKind::StaticBody2D {
-            shape: need_shape()?,
+            shape: optional_shape()?,
             collision_layer: d.collision_layer.unwrap_or(1),
             one_way: d.one_way.unwrap_or(false),
         },
@@ -1587,6 +1645,9 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
     let shape = |s: Shape2D| match s {
         Shape2D::Circle { radius } => ShapeDesc::Circle { radius },
         Shape2D::Rect { size } => ShapeDesc::Rect { size: t2(size) },
+        Shape2D::Convex(p) => ShapeDesc::Convex {
+            points: p.points().iter().map(|q| t2(*q)).collect(),
+        },
     };
     let col = |c: Color| Some(ColorValue::from_color(c));
     match &n.kind {
@@ -1673,6 +1734,24 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.toggle_mode = (b.toggle_mode != default_toggle).then_some(b.toggle_mode);
             d.button_pressed = b.button_pressed.then_some(true);
             d.button_group = b.button_group.clone();
+        }
+        NodeKind::Polygon2D(p) => {
+            d.points = p.polygon.iter().map(|q| t2(*q)).collect();
+            d.color = col(p.color);
+        }
+        NodeKind::Line2D(l) => {
+            d.points = l.points.iter().map(|q| t2(*q)).collect();
+            d.width = Some(l.width);
+            d.color = col(l.default_color);
+            d.closed = l.closed.then_some(true);
+            d.joint_mode = (l.joint_mode != crate::LineJoint::Sharp).then_some(l.joint_mode);
+            d.begin_cap_mode =
+                (l.begin_cap_mode != crate::LineCap::None).then_some(l.begin_cap_mode);
+            d.end_cap_mode = (l.end_cap_mode != crate::LineCap::None).then_some(l.end_cap_mode);
+        }
+        NodeKind::CollisionPolygon2D(c) => {
+            d.points = c.polygon().iter().map(|q| t2(*q)).collect();
+            d.disabled = c.disabled.then_some(true);
         }
         NodeKind::LineEdit(e) => {
             let def = crate::LineEdit::new(e.size);
@@ -1795,7 +1874,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             collision_layer,
             collision_mask,
         } => {
-            d.shape = Some(shape(*s));
+            d.shape = (!s.is_empty()).then(|| shape(*s));
             d.monitoring = (!monitoring).then_some(false);
             d.collision_layer = (*collision_layer != 1).then_some(*collision_layer);
             d.collision_mask = (*collision_mask != 1).then_some(*collision_mask);
@@ -1805,7 +1884,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             collision_layer,
             one_way,
         } => {
-            d.shape = Some(shape(*s));
+            d.shape = (!s.is_empty()).then(|| shape(*s));
             d.collision_layer = (*collision_layer != 1).then_some(*collision_layer);
             d.one_way = one_way.then_some(true);
         }

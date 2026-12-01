@@ -24,7 +24,9 @@ mod body;
 mod camera;
 mod config;
 mod debug;
+mod draw2d;
 pub mod fs;
+mod geometry;
 mod input;
 mod math;
 mod node;
@@ -59,6 +61,8 @@ pub use body::{CharacterBody, MotionMode, SlideCollision};
 pub use camera::{Camera, CameraState};
 pub use config::{ConfigError, ConfigFile};
 pub use debug::DebugOverlay;
+pub use draw2d::{Line2D, LineCap, LineJoint, Polygon2D};
+pub use geometry::{area_centroid_inertia, convex_decompose, is_convex, signed_area2, triangulate};
 pub use glam::{Affine2, Vec2, vec2};
 pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
@@ -68,6 +72,7 @@ pub use node::{
     AnimatedSprite, Button, ButtonStyle, Node, NodeData, NodeKind, Shape2D, SpriteAnimation,
 };
 pub use particles::{EmissionShape, Particles};
+pub use physics::CollisionPolygon;
 pub use raycast::{RayCast, RayHit, RayQuery};
 pub use render_list::{DrawItem, DrawList, DrawShape};
 pub use rigid::{PhysicsSettings, RigidBody};
@@ -91,9 +96,9 @@ pub use watch::FileWatcher;
 pub mod prelude {
     pub use crate::{
         Animation, AnimationPlayer, Camera, Color, ConfigFile, ContentScale, Ctx, Ease, FontId,
-        GamepadAxis, GamepadButton, HAlign, Input, Key, LoopMode, MouseButton, Node, NodeId,
-        NodeKind, RayHit, RayQuery, ScaleMode, SceneTree, Script, Shape2D, SoundId, StretchAspect,
-        StretchMode, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D, Variant, Vec2,
-        synth, vec2,
+        GamepadAxis, GamepadButton, HAlign, Input, Key, LineCap, LineJoint, LoopMode, MouseButton,
+        Node, NodeId, NodeKind, RayHit, RayQuery, ScaleMode, SceneTree, Script, Shape2D, SoundId,
+        StretchAspect, StretchMode, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D,
+        Variant, Vec2, synth, vec2,
     };
 }

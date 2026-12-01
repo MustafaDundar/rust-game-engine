@@ -877,6 +877,7 @@ impl SceneTree {
     // ------------------------------------------------------------------
 
     fn detect_overlaps(&mut self) {
+        #[derive(Clone, Copy)]
         enum Kind {
             Area { layer: u32, mask: u32 },
             Body { layer: u32 },
@@ -954,12 +955,31 @@ impl SceneTree {
                 Some((id, WorldShape::new(shape, &n.global), kind))
             })
             .collect();
-        shapes.extend(other);
+        // CollisionPolygon2D children add pieces to static bodies and areas.
+        let pieces: Vec<(NodeId, WorldShape, Kind)> = other
+            .iter()
+            .filter(|(id, ..)| {
+                matches!(
+                    self.node(*id).map(|n| &n.kind),
+                    Some(NodeKind::StaticBody2D { .. } | NodeKind::Area2D { .. })
+                )
+            })
+            .flat_map(|(id, _, kind)| {
+                self.polygon_pieces(*id)
+                    .into_iter()
+                    .map(move |s| (*id, s, *kind))
+            })
+            .collect();
+        shapes.extend(other.into_iter().filter(|(_, s, _)| !s.is_empty()));
+        shapes.extend(pieces);
 
         let mut areas_now = HashSet::new();
         let mut bodies_now = HashSet::new();
         for (i, (a, sa, ka)) in shapes.iter().enumerate() {
             for (b, sb, kb) in &shapes[i + 1..] {
+                if a == b {
+                    continue;
+                }
                 let wanted = match (ka, kb) {
                     (
                         Kind::Area {
@@ -1154,6 +1174,12 @@ impl SceneTree {
         }
 
         let (camera_center, camera_zoom) = self.camera_view();
+        // Polygons are triangulated once and again only when they change.
+        for id in self.tree_order() {
+            if let Some(NodeKind::Polygon2D(p)) = self.node_mut(id).map(|n| &mut n.kind) {
+                p.triangles();
+            }
+        }
         // Line edits need the font to find their visible text and caret.
         let line_views: std::collections::HashMap<NodeId, (String, f32)> = self
             .tree_order()
@@ -1624,6 +1650,39 @@ impl SceneTree {
                             ),
                             e.caret_color,
                         );
+                    }
+                    None
+                }
+                NodeKind::Polygon2D(p) => {
+                    if let Some((pts, tris)) = &p.cache {
+                        for t in tris {
+                            let [a, b, c] = t.map(|i| pts[i] + p.offset);
+                            items.push((
+                                (ctx.layer, ctx.z, order),
+                                item(
+                                    n.global * DrawItem::triangle_transform(a, b, c),
+                                    p.color,
+                                    crate::TextureId::WHITE,
+                                    DrawShape::Triangle,
+                                    [0.0, 0.0, 1.0, 1.0],
+                                ),
+                            ));
+                        }
+                    }
+                    None
+                }
+                NodeKind::Line2D(l) => {
+                    for (t, shape) in l.pieces() {
+                        items.push((
+                            (ctx.layer, ctx.z, order),
+                            item(
+                                n.global * t,
+                                l.default_color,
+                                crate::TextureId::WHITE,
+                                shape,
+                                [0.0, 0.0, 1.0, 1.0],
+                            ),
+                        ));
                     }
                     None
                 }

@@ -128,7 +128,9 @@ fn helpful_errors() {
     let err = unknown_script.instantiate(&mut tree).err().unwrap();
     assert!(err.to_string().contains("register"), "{err}");
 
-    let missing_shape = PackedScene::parse(r#"(name: "A", type: "Area2D")"#, ".").unwrap();
+    // Areas and static bodies may get their shapes from CollisionPolygon2D children;
+    // characters and rigid bodies need one.
+    let missing_shape = PackedScene::parse(r#"(name: "A", type: "CharacterBody2D")"#, ".").unwrap();
     assert!(matches!(
         missing_shape.instantiate(&mut tree),
         Err(SceneError::MissingField { field: "shape", .. })

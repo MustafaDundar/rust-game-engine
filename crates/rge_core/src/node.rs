@@ -8,8 +8,77 @@ use crate::{
 /// Collision shape of an [`NodeKind::Area2D`], centered on the node.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape2D {
-    Circle { radius: f32 },
-    Rect { size: Vec2 },
+    Circle {
+        radius: f32,
+    },
+    Rect {
+        size: Vec2,
+    },
+    /// A convex polygon of up to 8 points around the node's origin (Godot's
+    /// `ConvexPolygonShape2D`). Make one with [`Shape2D::convex`]. For
+    /// concave outlines, use `CollisionPolygon2D` children instead.
+    Convex(ConvexPolygon),
+}
+
+/// Points of a [`Shape2D::Convex`] (at most [`ConvexPolygon::MAX_POINTS`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConvexPolygon {
+    points: [Vec2; ConvexPolygon::MAX_POINTS],
+    len: u8,
+}
+
+impl ConvexPolygon {
+    pub const MAX_POINTS: usize = 8;
+
+    pub fn points(&self) -> &[Vec2] {
+        &self.points[..self.len as usize]
+    }
+}
+
+impl Shape2D {
+    /// A convex polygon shape. Returns `None` if the points are fewer than 3,
+    /// more than 8, or not convex.
+    pub fn convex(points: &[Vec2]) -> Option<Self> {
+        if points.len() > ConvexPolygon::MAX_POINTS || !crate::geometry::is_convex(points) {
+            return None;
+        }
+        let mut p = ConvexPolygon {
+            points: [Vec2::ZERO; ConvexPolygon::MAX_POINTS],
+            len: points.len() as u8,
+        };
+        p.points[..points.len()].copy_from_slice(points);
+        Some(Shape2D::Convex(p))
+    }
+
+    /// No shape of its own: for a `StaticBody2D` or `Area2D` whose collision
+    /// comes from `CollisionPolygon2D` children.
+    pub const EMPTY: Shape2D = Shape2D::Rect { size: Vec2::ZERO };
+
+    /// True for [`Shape2D::EMPTY`] (and other zero-sized shapes), which never collide.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Shape2D::Circle { radius } => *radius <= 0.0,
+            Shape2D::Rect { size } => size.x <= 0.0 || size.y <= 0.0,
+            Shape2D::Convex(_) => false,
+        }
+    }
+
+    /// Size of the shape's bounding box, and its center relative to the origin.
+    pub fn bounds(&self) -> (Vec2, Vec2) {
+        match self {
+            Shape2D::Circle { radius } => (Vec2::splat(radius * 2.0), Vec2::ZERO),
+            Shape2D::Rect { size } => (*size, Vec2::ZERO),
+            Shape2D::Convex(p) => {
+                let (lo, hi) = p
+                    .points()
+                    .iter()
+                    .fold((Vec2::MAX, Vec2::MIN), |(lo, hi), q| {
+                        (lo.min(*q), hi.max(*q))
+                    });
+                (hi - lo, (lo + hi) * 0.5)
+            }
+        }
+    }
 }
 
 /// A named frame sequence of an [`AnimatedSprite`].
@@ -258,6 +327,13 @@ pub enum NodeKind {
     Slider(Box<crate::Slider>),
     /// A one-line text field (see [`crate::LineEdit`]).
     LineEdit(Box<crate::LineEdit>),
+    /// A filled polygon (see [`crate::Polygon2D`]).
+    Polygon2D(Box<crate::Polygon2D>),
+    /// A polyline with joints and caps (see [`crate::Line2D`]).
+    Line2D(Box<crate::Line2D>),
+    /// Adds a polygon (split into convex pieces) to its parent `StaticBody2D`
+    /// or `Area2D` (Godot's `CollisionPolygon2D`).
+    CollisionPolygon2D(Box<crate::CollisionPolygon>),
     /// A bar filled from `min_value` to `value` (see [`crate::ProgressBar`]).
     ProgressBar(Box<crate::ProgressBar>),
     /// Plays a sound. Emits `finished` when playback ends.
@@ -320,6 +396,9 @@ impl NodeKind {
             },
             NodeKind::Slider(_) => "HSlider",
             NodeKind::LineEdit(_) => "LineEdit",
+            NodeKind::Polygon2D(_) => "Polygon2D",
+            NodeKind::Line2D(_) => "Line2D",
+            NodeKind::CollisionPolygon2D(_) => "CollisionPolygon2D",
             NodeKind::ProgressBar(_) => "ProgressBar",
         }
     }
@@ -926,6 +1005,40 @@ impl Node {
             e.max_length = max_length;
         }
         self
+    }
+
+    /// A filled polygon, convex or concave (Godot's `Polygon2D`).
+    pub fn polygon(name: impl Into<String>, points: Vec<Vec2>, color: Color) -> Self {
+        Self::new(
+            name,
+            NodeKind::Polygon2D(Box::new(crate::Polygon2D::new(points, color))),
+        )
+    }
+
+    /// A line through `points` (Godot's `Line2D`). Tune joints and caps with
+    /// [`Node::with_line`].
+    pub fn line(name: impl Into<String>, points: Vec<Vec2>, width: f32, color: Color) -> Self {
+        Self::new(
+            name,
+            NodeKind::Line2D(Box::new(crate::Line2D::new(points, width, color))),
+        )
+    }
+
+    /// Runs `f` on a `Line2D` (closed, joint and cap modes…).
+    pub fn with_line(mut self, f: impl FnOnce(&mut crate::Line2D)) -> Self {
+        if let NodeKind::Line2D(l) = &mut self.kind {
+            f(l);
+        }
+        self
+    }
+
+    /// A collision outline for its parent `StaticBody2D` or `Area2D` (Godot's
+    /// `CollisionPolygon2D`): any simple polygon, split into convex pieces.
+    pub fn collision_polygon(name: impl Into<String>, points: Vec<Vec2>) -> Self {
+        Self::new(
+            name,
+            NodeKind::CollisionPolygon2D(Box::new(crate::CollisionPolygon::new(points))),
+        )
     }
 
     /// A bar showing how far `value` is between `min` and `max`, with a

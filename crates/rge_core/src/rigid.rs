@@ -133,6 +133,16 @@ impl RigidBody {
                 let s = size * scale;
                 self.mass * (s.x * s.x + s.y * s.y) / 12.0
             }
+            // About the node's origin, where the body turns (keep the
+            // polygon centered on it for natural spinning).
+            Shape2D::Convex(p) => {
+                let pts: Vec<Vec2> = p.points().iter().map(|q| *q * scale).collect();
+                let (area, centroid, i_c) = crate::geometry::area_centroid_inertia(&pts);
+                if area <= 1e-6 {
+                    return 0.0;
+                }
+                self.mass / area * (i_c + area * centroid.length_squared())
+            }
         }
     }
 }
@@ -146,6 +156,8 @@ pub(crate) enum Geom {
     Circle(f32),
     /// Half extents of a rectangle.
     Box(Vec2),
+    /// A convex polygon, in the body's (unrotated, scaled) space.
+    Poly([Vec2; crate::physics::MAX_POLY], u8),
 }
 
 /// A collision shape placed in the world.
@@ -161,9 +173,31 @@ impl Placed {
         (self.rot.x_axis, self.rot.y_axis)
     }
 
+    /// Corners in world space (a box gives its four corners).
+    fn world_points(&self) -> Vec<Vec2> {
+        let local: Vec<Vec2> = match self.geom {
+            Geom::Poly(pts, n) => pts[..n as usize].to_vec(),
+            Geom::Box(h) => vec![
+                Vec2::new(-h.x, -h.y),
+                Vec2::new(h.x, -h.y),
+                Vec2::new(h.x, h.y),
+                Vec2::new(-h.x, h.y),
+            ],
+            Geom::Circle(_) => Vec::new(),
+        };
+        local.into_iter().map(|p| self.pos + self.rot * p).collect()
+    }
+
     pub(crate) fn aabb(&self) -> (Vec2, Vec2) {
         let ext = match self.geom {
             Geom::Circle(r) => Vec2::splat(r),
+            Geom::Poly(..) => {
+                let pts = self.world_points();
+                let (lo, hi) = pts.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| {
+                    (lo.min(*p), hi.max(*p))
+                });
+                return (lo, hi);
+            }
             Geom::Box(h) => {
                 let (u, v) = self.axes();
                 Vec2::new(
@@ -219,7 +253,159 @@ pub(crate) fn collide(a: &Placed, b: &Placed) -> Vec<ContactPoint> {
             .unwrap_or_default(),
         (Geom::Circle(r), Geom::Box(h)) => circle_box(a.pos, r, b, h).into_iter().collect(),
         (Geom::Box(ha), Geom::Box(hb)) => box_box(a, ha, b, hb),
+        (Geom::Circle(r), _) => circle_poly(a.pos, r, &b.world_points())
+            .into_iter()
+            .collect(),
+        (_, Geom::Circle(r)) => circle_poly(b.pos, r, &a.world_points())
+            .map(|mut c| {
+                c.normal = -c.normal;
+                vec![c]
+            })
+            .unwrap_or_default(),
+        _ => poly_poly(&a.world_points(), &b.world_points()),
     }
+}
+
+/// Outward unit normals of a convex polygon's edges, whatever its winding.
+fn outward_normals(pts: &[Vec2]) -> Vec<Vec2> {
+    let ccw = crate::geometry::signed_area2(pts) > 0.0;
+    (0..pts.len())
+        .map(|i| {
+            let e = pts[(i + 1) % pts.len()] - pts[i];
+            let n = if ccw {
+                Vec2::new(e.y, -e.x)
+            } else {
+                Vec2::new(-e.y, e.x)
+            };
+            n.normalize_or_zero()
+        })
+        .collect()
+}
+
+/// The edge of `a` that `b` is furthest outside of: (separation, edge).
+fn max_separation(a: &[Vec2], na: &[Vec2], b: &[Vec2]) -> (f32, usize) {
+    let mut best = (f32::MIN, 0);
+    for (i, n) in na.iter().enumerate() {
+        let sep = b.iter().map(|v| n.dot(*v - a[i])).fold(f32::MAX, f32::min);
+        if sep > best.0 {
+            best = (sep, i);
+        }
+    }
+    best
+}
+
+/// Convex polygon vs convex polygon (like Box2D's `b2CollidePolygons`): the
+/// reference face with the least penetration, the incident edge clipped
+/// against its sides. The normal points from A to B.
+fn poly_poly(a: &[Vec2], b: &[Vec2]) -> Vec<ContactPoint> {
+    if a.len() < 3 || b.len() < 3 {
+        return vec![];
+    }
+    let (na, nb) = (outward_normals(a), outward_normals(b));
+    let (sa, ea) = max_separation(a, &na, b);
+    if sa > 0.0 {
+        return vec![];
+    }
+    let (sb, eb) = max_separation(b, &nb, a);
+    if sb > 0.0 {
+        return vec![];
+    }
+    // Prefer A's faces unless B's are clearly better (stable features).
+    let ref_is_a = sb <= 0.98 * sa + 0.001;
+    let (rp, rn, re, ip, inn) = if ref_is_a {
+        (a, &na, ea, b, &nb)
+    } else {
+        (b, &nb, eb, a, &na)
+    };
+    let (v1, v2) = (rp[re], rp[(re + 1) % rp.len()]);
+    let n_ref = rn[re];
+    let ie = (0..ip.len())
+        .min_by(|&i, &j| inn[i].dot(n_ref).total_cmp(&inn[j].dot(n_ref)))
+        .expect("at least three edges");
+    let mut pts = [(ip[ie], 0u32), (ip[(ie + 1) % ip.len()], 1u32)];
+    let t = (v2 - v1).normalize_or_zero();
+    for (plane_n, offset) in [(-t, -t.dot(v1)), (t, t.dot(v2))] {
+        let d0 = plane_n.dot(pts[0].0) - offset;
+        let d1 = plane_n.dot(pts[1].0) - offset;
+        if d0 > 0.0 && d1 > 0.0 {
+            return vec![];
+        }
+        if d0 > 0.0 {
+            let k = d0 / (d0 - d1);
+            pts[0].0 = pts[0].0 + (pts[1].0 - pts[0].0) * k;
+        } else if d1 > 0.0 {
+            let k = d1 / (d1 - d0);
+            pts[1].0 = pts[1].0 + (pts[0].0 - pts[1].0) * k;
+        }
+    }
+    let normal = if ref_is_a { n_ref } else { -n_ref };
+    pts.iter()
+        .filter_map(|&(p, vertex)| {
+            let sep = n_ref.dot(p - v1);
+            (sep <= 0.0).then(|| ContactPoint {
+                point: p - n_ref * (sep * 0.5),
+                normal,
+                depth: -sep,
+                feature: u32::from(ref_is_a) << 12
+                    | (re as u32) << 8
+                    | (ie as u32) << 4
+                    | vertex
+                    | 1 << 15,
+            })
+        })
+        .collect()
+}
+
+/// Circle vs convex polygon; the normal points from the circle to the polygon.
+fn circle_poly(center: Vec2, r: f32, pts: &[Vec2]) -> Option<ContactPoint> {
+    if pts.len() < 3 {
+        return None;
+    }
+    let normals = outward_normals(pts);
+    let (mut best_sep, mut best_edge) = (f32::MIN, 0);
+    for (i, n) in normals.iter().enumerate() {
+        let sep = n.dot(center - pts[i]);
+        if sep > r {
+            return None;
+        }
+        if sep > best_sep {
+            best_sep = sep;
+            best_edge = i;
+        }
+    }
+    if best_sep <= 0.0 {
+        // The center is inside: push out through the nearest face.
+        let n = normals[best_edge];
+        return Some(ContactPoint {
+            point: center - n * r,
+            normal: -n,
+            depth: r - best_sep,
+            feature: 1 << 15 | best_edge as u32,
+        });
+    }
+    // Closest point on the boundary.
+    let (mut best, mut best_d2, mut feature) = (center, f32::MAX, 0u32);
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        let e = b - a;
+        let t = ((center - a).dot(e) / e.length_squared().max(1e-12)).clamp(0.0, 1.0);
+        let q = a + e * t;
+        let d2 = q.distance_squared(center);
+        if d2 < best_d2 {
+            (best, best_d2, feature) = (q, d2, i as u32);
+        }
+    }
+    let dist = best_d2.sqrt();
+    if dist >= r || dist < 1e-9 {
+        return None;
+    }
+    let n = (best - center) / dist;
+    Some(ContactPoint {
+        point: center + n * (r - (r - dist) * 0.5),
+        normal: n,
+        depth: r - dist,
+        feature: 1 << 15 | 1 << 14 | feature,
+    })
 }
 
 /// Circle vs rotated box; the normal points from the circle to the box.
@@ -406,6 +592,13 @@ fn geom(shape: Shape2D, scale: Vec2) -> Geom {
     match shape {
         Shape2D::Circle { radius } => Geom::Circle(radius * scale.max_element()),
         Shape2D::Rect { size } => Geom::Box(size * scale * 0.5),
+        Shape2D::Convex(p) => {
+            let mut pts = [Vec2::ZERO; crate::physics::MAX_POLY];
+            for (i, q) in p.points().iter().enumerate() {
+                pts[i] = *q * scale;
+            }
+            Geom::Poly(pts, p.points().len() as u8)
+        }
     }
 }
 
@@ -578,16 +771,36 @@ impl SceneTree {
                     shape,
                     collision_layer,
                     one_way: false,
-                } => push(
-                    (id, 0),
-                    Placed {
-                        geom: geom(*shape, scale_of(&g)),
-                        pos: g.translation,
-                        rot: Mat2::from_angle(rotation_of(&g)),
-                    },
-                    Vec2::ZERO,
-                    *collision_layer,
-                ),
+                } => {
+                    if !shape.is_empty() {
+                        push(
+                            (id, 0),
+                            Placed {
+                                geom: geom(*shape, scale_of(&g)),
+                                pos: g.translation,
+                                rot: Mat2::from_angle(rotation_of(&g)),
+                            },
+                            Vec2::ZERO,
+                            *collision_layer,
+                        );
+                    }
+                    // CollisionPolygon2D children, already in world space.
+                    for (k, piece) in self.polygon_pieces(id).into_iter().enumerate() {
+                        let crate::physics::WorldShape::Poly { pts, n } = piece else {
+                            continue;
+                        };
+                        push(
+                            (id, 1 + k as u32),
+                            Placed {
+                                geom: Geom::Poly(pts, n),
+                                pos: Vec2::ZERO,
+                                rot: Mat2::IDENTITY,
+                            },
+                            Vec2::ZERO,
+                            *collision_layer,
+                        );
+                    }
+                }
                 NodeKind::CharacterBody2D(c) => push(
                     (id, 0),
                     Placed {

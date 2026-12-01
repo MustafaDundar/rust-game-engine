@@ -198,11 +198,22 @@ impl SceneTree {
                     _ => return None,
                 };
                 (layer & mask != 0).then(|| {
-                    vec![(
-                        id,
-                        WorldShape::new(shape, &self.global_transform(id)),
-                        one_way,
-                    )]
+                    let mut v = Vec::new();
+                    if !shape.is_empty() {
+                        v.push((
+                            id,
+                            WorldShape::new(shape, &self.global_transform(id)),
+                            one_way,
+                        ));
+                    }
+                    if matches!(n.kind, NodeKind::StaticBody2D { .. }) {
+                        v.extend(
+                            self.polygon_pieces(id)
+                                .into_iter()
+                                .map(|s| (id, s, one_way)),
+                        );
+                    }
+                    v
                 })
             })
             .flatten()

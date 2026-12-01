@@ -1,10 +1,10 @@
-//! Physics — RigidBody2D boxes and balls: a pyramid, a ramp, a seesaw-free
-//! playground you can poke at.
+//! Physics — RigidBody2D boxes, balls and polygon rocks: a pyramid, a ramp and
+//! a concave bowl (a CollisionPolygon2D drawn with Polygon2D and Line2D).
 //!
 //! Run with: `cargo run --example physics`
-//! Controls: left click / tap drops a box, right click drops a ball,
-//! Space blasts everything away from the mouse, R resets, F4 shows the
-//! collision shapes (sleeping bodies turn grey), Esc quits.
+//! Controls: left click / tap drops a box, right click drops a ball, middle
+//! click (or E) drops a rock, Space blasts everything away from the mouse,
+//! R resets, F4 shows the collision shapes (sleeping bodies turn grey), Esc quits.
 
 use rge::prelude::*;
 use rge::rge_core::Shape2D;
@@ -46,6 +46,48 @@ fn ball_node(name: String, pos: Vec2, radius: f32, tint: Color) -> Node {
         )
 }
 
+/// A rigid convex rock: Shape2D::convex for physics, Polygon2D + Line2D to draw it.
+fn rock_node(name: String, pos: Vec2, sides: usize, radius: f32, tint: Color) -> Node {
+    let pts: Vec<Vec2> = (0..sides)
+        .map(|i| {
+            // Slightly uneven corners look more like a rock.
+            let wobble = 1.0 + 0.12 * ((i * 7 % 5) as f32 / 4.0 - 0.5);
+            Vec2::from_angle(i as f32 / sides as f32 * std::f32::consts::TAU) * radius * wobble
+        })
+        .collect();
+    let shape = Shape2D::convex(&pts).expect("a regular-ish polygon is convex");
+    Node::rigid_body(name, shape)
+        .with_position(pos)
+        .with_rigid(|b| b.friction = 0.9)
+        .with_child(Node::polygon("Look", pts.clone(), tint))
+        .with_child(Node::line("Edge", pts, 3.0, tint.darkened(0.3)).with_line(|l| l.closed = true))
+}
+
+/// A concave bowl: one CollisionPolygon2D (split into convex pieces by the
+/// engine), filled with a Polygon2D and edged with a Line2D.
+fn bowl() -> Node {
+    let mut top: Vec<Vec2> = vec![vec2(20.0, 560.0)];
+    for i in 0..=12 {
+        let t = i as f32 / 12.0;
+        let x = 70.0 + t * 330.0;
+        let y = 560.0 + (t * std::f32::consts::PI).sin() * 100.0;
+        top.push(vec2(x, y));
+    }
+    top.push(vec2(450.0, 560.0));
+    let mut outline = top.clone();
+    outline.extend([vec2(450.0, FLOOR_Y), vec2(20.0, FLOOR_Y)]);
+    Node::static_body("Bowl", Shape2D::EMPTY)
+        .with_child(Node::collision_polygon("Shape", outline.clone()))
+        .with_child(Node::polygon("Fill", outline, Color::hex(0x3d405b)))
+        .with_child(
+            Node::line("Rim", top, 6.0, Color::hex(0x81b29a)).with_line(|l| {
+                l.joint_mode = LineJoint::Round;
+                l.begin_cap_mode = LineCap::Round;
+                l.end_cap_mode = LineCap::Round;
+            }),
+        )
+}
+
 /// The starting scene: a pyramid of crates and a few balls on a ramp.
 fn level() -> Vec<Node> {
     let mut nodes = Vec::new();
@@ -69,6 +111,15 @@ fn level() -> Vec<Node> {
             vec2(120.0 + i as f32 * 50.0, 160.0 - i as f32 * 30.0),
             16.0 + i as f32 * 3.0,
             color(i + 3),
+        ));
+    }
+    for i in 0..3 {
+        nodes.push(rock_node(
+            format!("Rock{i}"),
+            vec2(200.0 + i as f32 * 60.0, 470.0 - i as f32 * 40.0),
+            3 + i * 2,
+            22.0,
+            color(i + 1),
         ));
     }
     nodes
@@ -109,6 +160,8 @@ impl Script for Playground {
         let input = ctx.input();
         let drop_box = input.is_mouse_button_just_pressed(MouseButton::Left);
         let drop_ball = input.is_mouse_button_just_pressed(MouseButton::Right);
+        let drop_rock = input.is_mouse_button_just_pressed(MouseButton::Middle)
+            || input.is_key_just_pressed(Key::E);
         let blast = input.is_key_just_pressed(Key::Space);
         let reset = input.is_key_just_pressed(Key::R);
         if input.is_action_just_pressed("ui_cancel") {
@@ -123,6 +176,10 @@ impl Script for Playground {
             if drop_box {
                 let size = vec2(36.0 + (self.spawned % 3) as f32 * 12.0, 36.0);
                 let node = crate_node(format!("Box{}", self.spawned), mouse, size, tint);
+                ctx.tree.add_child(level, node);
+            } else if drop_rock {
+                let sides = 3 + self.spawned % 6;
+                let node = rock_node(format!("Rock{}", self.spawned), mouse, sides, 20.0, tint);
                 ctx.tree.add_child(level, node);
             } else if drop_ball {
                 let r = 12.0 + (self.spawned % 4) as f32 * 4.0;
@@ -183,6 +240,7 @@ fn main() {
                     0.0,
                 ),
                 wall("Ramp", vec2(260.0, 380.0), vec2(460.0, 18.0), 0.32),
+                bowl(),
                 Node::camera("Camera").with_position(vec2(W * 0.5, H * 0.5)),
                 Node::node("Playground").with_script(Playground { spawned: 0 }),
             ]),
@@ -192,7 +250,7 @@ fn main() {
             Node::canvas_layer("Hud", 1).with_children([
                 Node::label(
                     "Help",
-                    "click: box · right click: ball · Space: blast · R: reset · F4: shapes",
+                    "click: box · right click: ball · E: rock · Space: blast · R: reset · F4: shapes",
                     20.0,
                     Color::hex(0xc9d6df),
                 )

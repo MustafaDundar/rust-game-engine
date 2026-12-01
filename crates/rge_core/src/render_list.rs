@@ -7,6 +7,9 @@ use crate::{Color, TextureId};
 pub enum DrawShape {
     Rect = 0,
     Circle = 1,
+    /// The triangle with corners at the unit square's (0,0), (1,0) and (1,1);
+    /// see [`DrawItem::triangle_transform`].
+    Triangle = 2,
 }
 
 /// One quad to draw. `transform` maps the unit square `(0,0)..(1,1)` into world space.
@@ -23,6 +26,13 @@ pub struct DrawItem {
     pub layer: i32,
     /// Drawn in window coordinates, ignoring the camera (inside a `CanvasLayer`).
     pub screen_space: bool,
+}
+
+impl DrawItem {
+    /// The transform that makes a [`DrawShape::Triangle`] item cover `a b c`.
+    pub fn triangle_transform(a: Vec2, b: Vec2, c: Vec2) -> Affine2 {
+        Affine2::from_cols(b - a, c - b, a)
+    }
 }
 
 /// Everything the renderer needs for one frame, produced by [`crate::SceneTree::draw_list`].

@@ -35,8 +35,22 @@ impl WorldShape {
                 }
                 WorldShape::Poly { pts, n: 4 }
             }
+            Shape2D::Convex(p) => {
+                Self::poly(p.points().iter().map(|&q| global.transform_point2(q)))
+            }
             _ => Self::unrotated(shape, global),
         }
+    }
+
+    /// A convex polygon from world-space points (at most [`MAX_POLY`]).
+    pub(crate) fn poly(points: impl IntoIterator<Item = Vec2>) -> Self {
+        let mut pts = [Vec2::ZERO; MAX_POLY];
+        let mut n = 0;
+        for p in points.into_iter().take(MAX_POLY) {
+            pts[n] = p;
+            n += 1;
+        }
+        WorldShape::Poly { pts, n: n as u8 }
     }
 
     /// The shape ignoring rotation (a character's own shape stays a box, like
@@ -59,6 +73,25 @@ impl WorldShape {
                     max: center + half,
                 }
             }
+            // A character moving with a polygon uses its bounding box.
+            Shape2D::Convex(_) => {
+                let (size, offset) = shape.bounds();
+                let half = size * scale * 0.5;
+                let c = center + offset * scale;
+                WorldShape::Rect {
+                    min: c - half,
+                    max: c + half,
+                }
+            }
+        }
+    }
+
+    /// A zero-sized box (from [`Shape2D::EMPTY`]).
+    pub(crate) fn is_empty(&self) -> bool {
+        match *self {
+            WorldShape::Rect { min, max } => max.x <= min.x || max.y <= min.y,
+            WorldShape::Circle { radius, .. } => radius <= 0.0,
+            WorldShape::Poly { n, .. } => n < 3,
         }
     }
 
@@ -269,6 +302,68 @@ fn ray_rounded_convex(origin: Vec2, dir: Vec2, pts: &[Vec2], r: f32) -> Option<(
         }
     }
     best
+}
+
+/// A concave or convex outline for a body or area, split into convex pieces
+/// of at most 8 points (Godot's `CollisionPolygon2D` in `BUILD_SOLIDS` mode).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CollisionPolygon {
+    polygon: Vec<Vec2>,
+    pieces: Vec<Vec<Vec2>>,
+    /// Turns the polygon off without removing it.
+    pub disabled: bool,
+}
+
+impl CollisionPolygon {
+    pub fn new(polygon: Vec<Vec2>) -> Self {
+        let pieces = crate::geometry::convex_decompose(&polygon, MAX_POLY);
+        Self {
+            polygon,
+            pieces,
+            disabled: false,
+        }
+    }
+
+    pub fn polygon(&self) -> &[Vec2] {
+        &self.polygon
+    }
+
+    pub fn set_polygon(&mut self, polygon: Vec<Vec2>) {
+        *self = Self {
+            disabled: self.disabled,
+            ..Self::new(polygon)
+        };
+    }
+
+    /// The convex pieces, in the node's space.
+    pub fn pieces(&self) -> &[Vec<Vec2>] {
+        &self.pieces
+    }
+}
+
+impl crate::SceneTree {
+    /// World-space pieces of the enabled `CollisionPolygon2D` children of `id`.
+    pub(crate) fn polygon_pieces(&self, id: crate::NodeId) -> Vec<WorldShape> {
+        let Some(n) = self.node(id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for &c in &n.children {
+            let Some(child) = self.node(c) else { continue };
+            if let crate::NodeKind::CollisionPolygon2D(cp) = &child.kind
+                && !cp.disabled
+                && !child.queued_for_free
+            {
+                let g = self.global_transform(c);
+                for piece in cp.pieces() {
+                    out.push(WorldShape::poly(
+                        piece.iter().map(|&p| g.transform_point2(p)),
+                    ));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// What a ray segment `from .. from + dir` does against one shape.
