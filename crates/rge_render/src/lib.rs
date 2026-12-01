@@ -98,6 +98,21 @@ struct Globals {
     view_proj: [[f32; 4]; 4],
 }
 
+/// An offscreen image to render into and then draw.
+struct Target {
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
+/// For 2D lighting: the world is drawn into `world`, lights into `light`
+/// (at half strength, so energies up to 2 fit), then the first is multiplied
+/// by the second and laid over the background.
+struct LightTargets {
+    size: (u32, u32),
+    world: Target,
+    light: Target,
+}
+
 /// Render target for [`rge_core::StretchMode::Viewport`].
 struct Offscreen {
     size: (u32, u32),
@@ -149,6 +164,14 @@ pub struct Renderer {
     /// Format of the views we render into (an sRGB view of the surface if needed).
     target_format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
+    /// Lighting: adds lights into the light map.
+    add_pipeline: wgpu::RenderPipeline,
+    /// Lighting: multiplies the world by twice the light map.
+    multiply_pipeline: wgpu::RenderPipeline,
+    /// Draws an image whose colors are already multiplied by alpha.
+    premultiplied_pipeline: wgpu::RenderPipeline,
+    /// Lighting targets: the lit world and the light map.
+    light_targets: Option<LightTargets>,
     /// Camera projection for world items.
     world_globals: (wgpu::Buffer, wgpu::BindGroup),
     /// Window-pixel projection for `CanvasLayer` items.
@@ -290,31 +313,67 @@ impl Renderer {
             bind_group_layouts: &[Some(&globals_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rge sprite pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(Instance::layout())],
+        let make_pipeline = |label: &str, blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(Instance::layout())],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as Op};
+        let keep_alpha = C {
+            src_factor: F::Zero,
+            dst_factor: F::One,
+            operation: Op::Add,
+        };
+        let pipeline = make_pipeline("rge sprite pipeline", wgpu::BlendState::ALPHA_BLENDING);
+        let add_pipeline = make_pipeline(
+            "rge light add pipeline",
+            wgpu::BlendState {
+                color: C {
+                    src_factor: F::SrcAlpha,
+                    dst_factor: F::One,
+                    operation: Op::Add,
+                },
+                alpha: keep_alpha,
             },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
+        // dst * src + src * dst = 2 * src * dst.
+        let multiply_pipeline = make_pipeline(
+            "rge light multiply pipeline",
+            wgpu::BlendState {
+                color: C {
+                    src_factor: F::Dst,
+                    dst_factor: F::Src,
+                    operation: Op::Add,
+                },
+                alpha: keep_alpha,
+            },
+        );
+        let premultiplied_pipeline = make_pipeline(
+            "rge premultiplied pipeline",
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+        );
 
         let make_sampler = |filter: wgpu::FilterMode, label: &str| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -341,6 +400,10 @@ impl Renderer {
             config,
             target_format,
             pipeline,
+            add_pipeline,
+            multiply_pipeline,
+            premultiplied_pipeline,
+            light_targets: None,
             world_globals,
             screen_globals,
             blit_globals,
@@ -386,14 +449,23 @@ impl Renderer {
         })
     }
 
-    fn draw_batches(&self, pass: &mut wgpu::RenderPass<'_>, batches: &[Batch], full: [u32; 4]) {
+    /// Draws batches; scissor rectangles are in game-area pixels and are
+    /// moved by `offset` (where the game area starts in the target).
+    fn draw_batches(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[Batch],
+        full: [u32; 4],
+        offset: [u32; 2],
+    ) {
         if batches.is_empty() {
             return;
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
         for &((texture, screen_space, clip), start, end) in batches {
-            let [x, y, w, h] = clip.unwrap_or(full);
+            let [x, y, w, h] =
+                clip.map_or(full, |[x, y, w, h]| [x + offset[0], y + offset[1], w, h]);
             if w == 0 || h == 0 {
                 continue;
             }
@@ -448,6 +520,50 @@ impl Renderer {
             size,
             view,
             bind_group,
+        });
+    }
+
+    fn create_target(&self, size: (u32, u32), label: &str) -> Target {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
+                },
+            ],
+        });
+        Target { view, bind_group }
+    }
+
+    fn ensure_light_targets(&mut self, size: (u32, u32)) {
+        if self.light_targets.as_ref().is_some_and(|t| t.size == size) {
+            return;
+        }
+        self.light_targets = Some(LightTargets {
+            size,
+            world: self.create_target(size, "rge lit world"),
+            light: self.create_target(size, "rge light map"),
         });
     }
 
@@ -612,48 +728,50 @@ impl Renderer {
             );
         }
 
-        // Build instances and batches of consecutive items that share a texture
-        // and a coordinate space.
-        self.instances.clear();
-        let mut batches: Vec<Batch> = Vec::new();
-        // Where the game lands in the render target, to turn clip rectangles
-        // (viewport units) into scissor rectangles (target pixels).
+        // Where the game lands in the window, in surface pixels.
         let surface_px = Vec2::new(self.config.width as f32, self.config.height as f32);
-        let (target_origin, target_scale, target_size) = match render_size {
-            Some((w, h)) => (
-                Vec2::ZERO,
-                Vec2::new(w as f32, h as f32) / list.viewport.max(Vec2::ONE),
-                Vec2::new(w as f32, h as f32),
-            ),
-            None => {
-                let to_surface = surface_px / stretch.window.max(Vec2::ONE);
-                (
-                    stretch.screen_offset * to_surface,
-                    stretch.screen_size * to_surface / list.viewport.max(Vec2::ONE),
-                    surface_px,
-                )
-            }
+        let to_surface = surface_px / stretch.window.max(Vec2::ONE);
+        let rect_min = (stretch.screen_offset * to_surface).clamp(Vec2::ZERO, surface_px - 1.0);
+        let rect_size = (stretch.screen_size * to_surface).clamp(Vec2::ONE, surface_px - rect_min);
+        let bars = stretch.has_bars();
+        // The game area in pixels: the offscreen image, or the window rect.
+        let game_px = match render_size {
+            Some((w, h)) => Vec2::new(w as f32, h as f32),
+            None => rect_size,
         };
+        let game_size = (
+            game_px.x.round().max(1.0) as u32,
+            game_px.y.round().max(1.0) as u32,
+        );
+        let px_scale = game_px / list.viewport.max(Vec2::ONE);
+        // Clip rectangles (viewport units) as scissor rectangles in game-area pixels.
         let scissor = |c: [f32; 4]| -> [u32; 4] {
-            let lo = (target_origin + Vec2::new(c[0], c[1]) * target_scale)
-                .clamp(Vec2::ZERO, target_size)
+            let lo = (Vec2::new(c[0], c[1]) * px_scale)
+                .clamp(Vec2::ZERO, game_px)
                 .floor();
-            let hi = (target_origin + Vec2::new(c[2], c[3]) * target_scale)
-                .clamp(Vec2::ZERO, target_size)
+            let hi = (Vec2::new(c[2], c[3]) * px_scale)
+                .clamp(Vec2::ZERO, game_px)
                 .ceil();
             let size = (hi - lo).max(Vec2::ZERO);
             [lo.x as u32, lo.y as u32, size.x as u32, size.y as u32]
         };
-        let full_target = [0, 0, target_size.x as u32, target_size.y as u32];
-        for item in &list.items {
-            let texture = if self.textures.contains_key(&item.texture) {
+        let full_game = [0, 0, game_size.0, game_size.1];
+
+        // Build instances and batches of consecutive items that share a texture,
+        // a coordinate space and a clip rectangle.
+        self.instances.clear();
+        let mut batches: Vec<Batch> = Vec::new();
+        let push = |instances: &mut Vec<Instance>,
+                    item: &rge_core::DrawItem,
+                    textures: &HashMap<TextureId, GpuTexture>| {
+            let texture = if textures.contains_key(&item.texture) {
                 item.texture
             } else {
                 TextureId::WHITE
             };
             let m = item.transform.matrix2;
             let t: Vec2 = item.transform.translation;
-            self.instances.push(Instance {
+            instances.push(Instance {
                 basis: [m.x_axis.x, m.x_axis.y, m.y_axis.x, m.y_axis.y],
                 translation: [t.x, t.y],
                 shape: item.shape as u32,
@@ -661,6 +779,10 @@ impl Renderer {
                 color: item.color.to_linear(),
                 uv: item.uv,
             });
+            texture
+        };
+        for item in &list.items {
+            let texture = push(&mut self.instances, item, &self.textures);
             let index = (self.instances.len() - 1) as u32;
             let key = (texture, item.screen_space, item.clip.map(scissor));
             match batches.last_mut() {
@@ -668,6 +790,41 @@ impl Renderer {
                 _ => batches.push((key, index, index + 1)),
             }
         }
+        // With lighting, world items (not screen space) are drawn lit, between
+        // what comes before them (background layers) and after (UI layers).
+        let lighting = list
+            .lighting
+            .as_ref()
+            .filter(|_| batches.iter().any(|b| !b.0.1));
+        let (before, world, after) = match lighting {
+            Some(_) => {
+                let first = batches.iter().position(|b| !b.0.1).unwrap_or(batches.len());
+                let end = batches[first..]
+                    .iter()
+                    .position(|b| b.0.1)
+                    .map_or(batches.len(), |i| first + i);
+                (&batches[..first], &batches[first..end], &batches[end..])
+            }
+            None => (&batches[..], &batches[..0], &batches[..0]),
+        };
+        // Lights, and a quad covering the game area (for the light passes).
+        let mut light_batches: Vec<Batch> = Vec::new();
+        if let Some(l) = lighting {
+            for item in &l.lights {
+                let texture = push(&mut self.instances, item, &self.textures);
+                let index = (self.instances.len() - 1) as u32;
+                light_batches.push(((texture, false, None), index, index + 1));
+            }
+        }
+        let cover = self.instances.len() as u32;
+        self.instances.push(Instance {
+            basis: [list.viewport.x, 0.0, 0.0, list.viewport.y],
+            translation: [0.0, 0.0],
+            shape: 0,
+            _pad: 0,
+            color: [1.0; 4],
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
         // One extra quad: the background behind black bars (canvas_items mode)
         // or the scaled offscreen image (viewport mode).
         let extra = self.instances.len() as u32;
@@ -695,13 +852,6 @@ impl Renderer {
             bytemuck::cast_slice(&self.instances),
         );
 
-        // Where the game lands in the window, in surface pixels.
-        let surface = Vec2::new(self.config.width as f32, self.config.height as f32);
-        let to_surface = surface / stretch.window.max(Vec2::ONE);
-        let rect_min = (stretch.screen_offset * to_surface).clamp(Vec2::ZERO, surface - 1.0);
-        let rect_size = (stretch.screen_size * to_surface).clamp(Vec2::ONE, surface - rect_min);
-        let bars = stretch.has_bars();
-
         let clear = |c: [f32; 4]| wgpu::Color {
             r: c[0] as f64,
             g: c[1] as f64,
@@ -715,15 +865,58 @@ impl Renderer {
                 label: Some("rge frame"),
             });
 
+        // ---- lighting: the light map, then the world multiplied by it ----
+        if let Some(l) = lighting {
+            self.ensure_light_targets(game_size);
+            let targets = self.light_targets.as_ref().expect("created above");
+            let ambient = l.ambient.to_linear();
+            // Stored at half strength so lights can brighten up to 2x.
+            let half = [ambient[0] * 0.5, ambient[1] * 0.5, ambient[2] * 0.5, 1.0];
+            let mut pass = Self::begin_pass(&mut encoder, &targets.light.view, clear(half));
+            pass.set_pipeline(&self.add_pipeline);
+            pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+            pass.set_bind_group(0, &self.world_globals.1, &[]);
+            for &((texture, _, _), start, end) in &light_batches {
+                pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
+                pass.draw(0..6, start..end);
+            }
+            drop(pass);
+
+            let transparent = wgpu::Color::TRANSPARENT;
+            let mut pass = Self::begin_pass(&mut encoder, &targets.world.view, transparent);
+            self.draw_batches(&mut pass, world, full_game, [0, 0]);
+            pass.set_scissor_rect(0, 0, game_size.0, game_size.1);
+            pass.set_pipeline(&self.multiply_pipeline);
+            pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+            pass.set_bind_group(0, &self.screen_globals.1, &[]);
+            pass.set_bind_group(1, &targets.light.bind_group, &[]);
+            pass.draw(0..6, cover..cover + 1);
+        }
         if let Some(size) = render_size {
             self.ensure_offscreen(size);
+        }
+        // Draws background layers, the lit world (if any) and the rest.
+        let draw_all = |pass: &mut wgpu::RenderPass<'_>, full: [u32; 4], offset: [u32; 2]| {
+            self.draw_batches(pass, before, full, offset);
+            if let (Some(_), Some(t)) = (lighting, self.light_targets.as_ref()) {
+                pass.set_scissor_rect(full[0], full[1], full[2], full[3]);
+                pass.set_pipeline(&self.premultiplied_pipeline);
+                pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                pass.set_bind_group(0, &self.screen_globals.1, &[]);
+                pass.set_bind_group(1, &t.world.bind_group, &[]);
+                pass.draw(0..6, cover..cover + 1);
+            }
+            self.draw_batches(pass, after, full, offset);
+        };
+
+        if render_size.is_some() {
             let offscreen = self.offscreen.as_ref().expect("created above");
             let mut pass = Self::begin_pass(
                 &mut encoder,
                 &offscreen.view,
                 clear(list.clear_color.to_linear()),
             );
-            self.draw_batches(&mut pass, &batches, full_target);
+            draw_all(&mut pass, full_game, [0, 0]);
             drop(pass);
 
             let mut pass = Self::begin_pass(&mut encoder, &view, black);
@@ -748,7 +941,9 @@ impl Renderer {
                 pass.set_bind_group(1, &self.textures[&TextureId::WHITE].bind_group, &[]);
                 pass.draw(0..6, extra..extra + 1);
             }
-            self.draw_batches(&mut pass, &batches, full_target);
+            let origin = [rect_min.x.round() as u32, rect_min.y.round() as u32];
+            let full = [origin[0], origin[1], game_size.0, game_size.1];
+            draw_all(&mut pass, full, origin);
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);

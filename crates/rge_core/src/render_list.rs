@@ -10,6 +10,9 @@ pub enum DrawShape {
     /// The triangle with corners at the unit square's (0,0), (1,0) and (1,1);
     /// see [`DrawItem::triangle_transform`].
     Triangle = 2,
+    /// A soft round light: brightest in the middle, fading to nothing at the
+    /// edge (a `PointLight2D` without a texture).
+    Light = 3,
 }
 
 /// One quad to draw. `transform` maps the unit square `(0,0)..(1,1)` into world space.
@@ -51,6 +54,19 @@ pub struct DrawList {
     pub stretch: crate::Stretch,
     /// Items in back-to-front order.
     pub items: Vec<DrawItem>,
+    /// 2D lighting of the world (not of `CanvasLayer`s), when the scene has a
+    /// `CanvasModulate` or lights.
+    pub lighting: Option<Lighting>,
+}
+
+/// What lights the world: each world pixel is its color times
+/// `ambient + the lights`, as in Godot's 2D renderer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lighting {
+    /// The `CanvasModulate` color (white without one).
+    pub ambient: Color,
+    /// Lights as world-space items, colors already multiplied by energy.
+    pub lights: Vec<DrawItem>,
 }
 
 impl DrawList {

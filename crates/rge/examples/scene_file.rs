@@ -2,11 +2,12 @@
 //!
 //! Shows `PackedScene` loading, sub-scene instancing (coins, torches), scripts
 //! registered by name, metadata read by scripts, CPUParticles2D (fire,
-//! fountain, bursts), one-way platforms, and saving the live tree back to RON.
+//! fountain, bursts), one-way platforms, 2D lighting (CanvasModulate night with
+//! PointLight2D torches, moon and lantern), and saving the live tree back to RON.
 //!
 //! Run with: `cargo run --example scene_file`
 //! Controls: A/D move, Space jump, Down+Space drop through a ledge,
-//! R reload the level from disk (it also reloads by itself when a .ron file is saved), Esc quit. "Save scene" writes the live tree.
+//! L lights on/off, R reload the level from disk (it also reloads by itself when a .ron file is saved), Esc quit. "Save scene" writes the live tree.
 
 use std::path::PathBuf;
 
@@ -191,6 +192,14 @@ impl Script for Game {
             .is_some_and(|w| !w.poll(delta).is_empty());
         if changed || ctx.input().is_key_just_pressed(Key::R) {
             self.load_level(ctx);
+        }
+        if ctx.input().is_key_just_pressed(Key::L) {
+            // Hiding the CanvasModulate and the lights shows the unlit scene.
+            for id in ctx.tree.get_nodes_in_group("lighting") {
+                if let Some(node) = ctx.tree.node_mut(id) {
+                    node.visible = !node.visible;
+                }
+            }
         }
         if ctx.input().is_action_just_pressed("ui_cancel") {
             ctx.tree.quit();

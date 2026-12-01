@@ -2054,6 +2054,7 @@ impl SceneTree {
             viewport: self.viewport_size,
             stretch: self.stretch,
             items,
+            lighting: self.lighting(),
         }
     }
 

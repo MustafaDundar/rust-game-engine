@@ -490,6 +490,25 @@ An `OptionButton` opens on press like Godot's, its list pops up over everything,
 from the keyboard. The new `ui` example is a settings screen built from these controls, and it
 saves to `user://settings.cfg`.
 
+### 2D lighting
+
+```rust
+Node::canvas_modulate("Night", Color::hex(0x3a4170)),               // darkens the world
+Node::point_light("Torch", 230.0, Color::hex(0xffad5c))              // Godot's PointLight2D
+    .with_position(vec2(120.0, 510.0))
+    .with_light(|l| l.energy = 1.6),
+// Flicker it: tween or keyframe "energy" (and "color") like any other property.
+tree.create_tween(torch).tween_property(torch, "energy", 1.2f32, 0.15);
+```
+
+A `CanvasModulate` tints everything in the world, and each `PointLight2D` adds its color back
+on top (Godot's Add mode): the renderer draws the lights into a light map, then multiplies the
+world by it. Lights are soft circles of `radius`, or a `texture` scaled by `texture_scale`.
+Only the world is lit: `CanvasLayer` content (the HUD) is untouched, and a scene with no
+lighting nodes renders exactly as before. The `scene_file` example is now a night scene with
+flickering torches, moonlight and a lantern on the player; press L to switch the lighting off.
+Shadows (`LightOccluder2D`) and normal maps are not supported yet.
+
 ### Check boxes, text fields and progress bars
 
 ```rust
@@ -696,6 +715,8 @@ handler never runs while another script is mutably borrowed.
 - [x] `PinJoint2D` (limits, motor), `DampedSpringJoint2D`, `GrooveJoint2D`
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
 - [x] `AnimationPlayer` with value and method tracks
+- [x] 2D lighting: `CanvasModulate` and `PointLight2D` (no shadows yet)
+- [ ] `LightOccluder2D` shadows and normal maps
 - [ ] More UI widgets (`TabContainer`, `ItemList`, text selection), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
@@ -740,6 +761,7 @@ Desteklenenler:
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
 - Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
+- 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir (gölgeler henüz yok)
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır
 - Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)

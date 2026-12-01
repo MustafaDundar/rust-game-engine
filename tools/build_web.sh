@@ -37,7 +37,7 @@ hint_of() {
     coin_collector) echo "Arrows / WASD to move" ;;
     showcase) echo "A/D to walk · Space to jump · click to drop a ball · Q/E to zoom" ;;
     tilemap) echo "A/D to run · Space to jump · click to paint tiles · F3/F4 debug" ;;
-    scene_file) echo "A/D to move · Space to jump · Down+Space to drop through" ;;
+    scene_file) echo "A/D to move · Space to jump · Down+Space to drop through · L lights" ;;
     stretch) echo "1 mode · 2 aspect · 3 integer scaling · Q/E factor · resize the browser window" ;;
     physics) echo "click/tap: box · right click: ball · E: rock · Space: blast · R: reset · F4: shapes" ;;
     ui) echo "wheel, drag or arrows to scroll · type a name · pick from the lists · Save" ;;

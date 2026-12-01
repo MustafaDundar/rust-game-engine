@@ -331,6 +331,11 @@ pub enum NodeKind {
     OptionButton(Box<crate::OptionButton>),
     /// A filled polygon (see [`crate::Polygon2D`]).
     Polygon2D(Box<crate::Polygon2D>),
+    /// Tints everything in the world (not in canvas layers), Godot's
+    /// `CanvasModulate`: darken it and add `PointLight2D`s for lighting.
+    CanvasModulate { color: Color },
+    /// A light that brightens the world around it (see [`crate::PointLight`]).
+    PointLight2D(Box<crate::PointLight>),
     /// Connects two bodies (see [`crate::Joint`]): Godot's `PinJoint2D`,
     /// `DampedSpringJoint2D` or `GrooveJoint2D`.
     Joint2D(Box<crate::Joint>),
@@ -408,6 +413,8 @@ impl NodeKind {
             NodeKind::LineEdit(_) => "LineEdit",
             NodeKind::OptionButton(_) => "OptionButton",
             NodeKind::Polygon2D(_) => "Polygon2D",
+            NodeKind::CanvasModulate { .. } => "CanvasModulate",
+            NodeKind::PointLight2D(_) => "PointLight2D",
             NodeKind::Joint2D(j) => j.kind.class_name(),
             NodeKind::Path2D(_) => "Path2D",
             NodeKind::PathFollow2D(_) => "PathFollow2D",
@@ -1100,6 +1107,33 @@ impl Node {
     pub fn with_joint(mut self, f: impl FnOnce(&mut crate::Joint)) -> Self {
         if let NodeKind::Joint2D(j) = &mut self.kind {
             f(j);
+        }
+        self
+    }
+
+    /// Tints the whole world (Godot's `CanvasModulate`); a dark color makes
+    /// night, and `PointLight2D`s light it up again.
+    pub fn canvas_modulate(name: impl Into<String>, color: Color) -> Self {
+        Self::new(name, NodeKind::CanvasModulate { color })
+    }
+
+    /// A soft round light of `radius` pixels (Godot's `PointLight2D`; use
+    /// [`Node::with_light`] for a texture, energy or offset).
+    pub fn point_light(name: impl Into<String>, radius: f32, color: Color) -> Self {
+        Self::new(
+            name,
+            NodeKind::PointLight2D(Box::new(crate::PointLight {
+                radius,
+                color,
+                ..Default::default()
+            })),
+        )
+    }
+
+    /// Runs `f` on a `PointLight2D`.
+    pub fn with_light(mut self, f: impl FnOnce(&mut crate::PointLight)) -> Self {
+        if let NodeKind::PointLight2D(l) = &mut self.kind {
+            f(l);
         }
         self
     }

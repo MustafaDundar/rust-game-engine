@@ -30,6 +30,7 @@ pub mod fs;
 mod geometry;
 mod input;
 mod joints;
+mod lights;
 mod math;
 mod node;
 mod particles;
@@ -71,6 +72,7 @@ pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
 };
 pub use joints::{Joint, JointKind};
+pub use lights::PointLight;
 pub use math::{Color, Transform2D};
 pub use node::{
     AnimatedSprite, Button, ButtonStyle, Node, NodeData, NodeKind, Shape2D, SpriteAnimation,
@@ -78,7 +80,7 @@ pub use node::{
 pub use particles::{EmissionShape, Particles};
 pub use physics::CollisionPolygon;
 pub use raycast::{RayCast, RayHit, RayQuery};
-pub use render_list::{DrawItem, DrawList, DrawShape};
+pub use render_list::{DrawItem, DrawList, DrawShape, Lighting};
 pub use rigid::{PhysicsSettings, RigidBody};
 pub use scene::{NodeId, SceneTree};
 #[cfg(feature = "scene")]

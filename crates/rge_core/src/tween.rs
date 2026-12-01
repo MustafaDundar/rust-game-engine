@@ -252,6 +252,8 @@ pub enum TweenProperty {
     ModulateAlpha,
     /// `"progress"` (float): pixels along the path, for a `PathFollow2D`
     Progress,
+    /// `"energy"` (float): brightness of a `PointLight2D`
+    Energy,
     /// `"progress_ratio"` (float): 0..1 along the path, for a `PathFollow2D`
     ProgressRatio,
 }
@@ -267,6 +269,7 @@ impl TweenProperty {
             "modulate" | "color" => Self::Modulate,
             "modulate:a" | "color:a" => Self::ModulateAlpha,
             "progress" => Self::Progress,
+            "energy" => Self::Energy,
             "progress_ratio" => Self::ProgressRatio,
             _ => return None,
         })
@@ -282,6 +285,8 @@ impl TweenProperty {
             NodeKind::Button(b) => Some(&mut b.modulate),
             NodeKind::TileMapLayer(t) => Some(&mut t.modulate),
             NodeKind::Polygon2D(p) => Some(&mut p.color),
+            NodeKind::CanvasModulate { color } => Some(color),
+            NodeKind::PointLight2D(l) => Some(&mut l.color),
             NodeKind::Line2D(l) => Some(&mut l.default_color),
             _ => None,
         }
@@ -297,6 +302,10 @@ impl TweenProperty {
             Self::Scale => t.scale.into(),
             Self::Modulate => (*Self::color_mut(node)?).into(),
             Self::ModulateAlpha => Self::color_mut(node)?.a.into(),
+            Self::Energy => match &node.kind {
+                NodeKind::PointLight2D(l) => l.energy.into(),
+                _ => return None,
+            },
             Self::Progress | Self::ProgressRatio => {
                 let NodeKind::PathFollow2D(f) = &node.kind else {
                     return None;
@@ -326,6 +335,11 @@ impl TweenProperty {
             (Self::ModulateAlpha, TweenValue::Float(a)) => {
                 if let Some(color) = Self::color_mut(node) {
                     color.a = a;
+                }
+            }
+            (Self::Energy, TweenValue::Float(v)) => {
+                if let NodeKind::PointLight2D(l) = &mut node.kind {
+                    l.energy = v;
                 }
             }
             (Self::Progress, TweenValue::Float(v)) => {

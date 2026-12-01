@@ -611,6 +611,12 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_cap_mode: Option<crate::LineCap>,
 
+    // PointLight2D
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub energy: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texture_scale: Option<f32>,
+
     // OptionButton
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<String>,
@@ -1413,6 +1419,22 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             c.disabled = d.disabled.unwrap_or(false);
             NodeKind::CollisionPolygon2D(Box::new(c))
         }
+        "CanvasModulate" => NodeKind::CanvasModulate {
+            color: color(&d.color, Color::WHITE)?,
+        },
+        "PointLight2D" => {
+            let mut l = crate::PointLight {
+                enabled: d.enabled.unwrap_or(true),
+                color: color(&d.color, Color::WHITE)?,
+                energy: d.energy.unwrap_or(1.0),
+                texture: texture(&d.texture)?,
+                texture_scale: d.texture_scale.unwrap_or(1.0),
+                ..Default::default()
+            };
+            l.radius = d.radius.unwrap_or(l.radius);
+            l.offset = d.offset.map(v2).unwrap_or(Vec2::ZERO);
+            NodeKind::PointLight2D(Box::new(l))
+        }
         "OptionButton" => {
             let mut o = crate::OptionButton::new(
                 d.items.clone(),
@@ -2011,6 +2033,17 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
         NodeKind::CollisionPolygon2D(c) => {
             d.points = c.polygon().iter().map(|q| t2(*q)).collect();
             d.disabled = c.disabled.then_some(true);
+        }
+        NodeKind::CanvasModulate { color } => d.color = col(*color),
+        NodeKind::PointLight2D(l) => {
+            let def = crate::PointLight::default();
+            d.enabled = (!l.enabled).then_some(false);
+            d.color = (l.color != def.color).then(|| ColorValue::from_color(l.color));
+            d.energy = (l.energy != def.energy).then_some(l.energy);
+            d.texture = l.texture.and_then(tex);
+            d.texture_scale = (l.texture_scale != def.texture_scale).then_some(l.texture_scale);
+            d.radius = (l.radius != def.radius).then_some(l.radius);
+            d.offset = (l.offset != Vec2::ZERO).then(|| t2(l.offset));
         }
         NodeKind::OptionButton(o) => {
             let def = crate::OptionButton::new(o.items.clone(), o.size);
