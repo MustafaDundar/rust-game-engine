@@ -22,6 +22,7 @@ mod audio;
 mod body;
 mod camera;
 mod debug;
+pub mod fs;
 mod input;
 mod math;
 mod node;

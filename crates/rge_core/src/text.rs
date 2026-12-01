@@ -157,7 +157,7 @@ impl Fonts {
         if let Some(id) = self.paths.get(&path) {
             return Ok(*id);
         }
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = crate::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let id = self.load_bytes(&bytes)?;
         self.paths.insert(path, id);
         Ok(id)

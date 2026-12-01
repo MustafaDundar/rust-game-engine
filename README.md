@@ -14,6 +14,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 | ![Platformer demo](docs/platformer.png) | ![Platformer menu](docs/platformer_menu.png) |
 | **Scene file** (level, particles and one-way platforms from `.ron`) | |
 | ![Scene file demo](docs/scene_file.png) | |
+| **In the browser** (WebAssembly, WebGL2 fallback) | |
+| ![Tilemap demo running in Chrome](docs/web.png) | |
 | **Coin Collector** | **Showcase** |
 | ![Coin Collector demo](docs/screenshot.png) | ![Showcase demo](docs/showcase.png) |
 
@@ -85,6 +87,9 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   edges or the center when the window is resized
 - **Instanced wgpu renderer** that batches by texture and draws anti-aliased circles, z-index
   ordering, tiling sprites and pixel-art filtering
+- **Runs in the browser**: the same game code compiles to WebAssembly and renders with WebGPU,
+  falling back to WebGL2 where WebGPU is missing. Files can be embedded into the binary
+  (`embed_files!`, like Godot's exported `.pck`), so scene files and textures work on the web too
 - **Headless core**: `rge_core` has no GPU or window dependency, so game logic can be unit-tested
 
 ## Quick start
@@ -102,6 +107,28 @@ cargo run --example showcase         # text, animation, mouse, zoom
 You need a recent stable Rust toolchain (1.88 or newer). On Linux, also install the ALSA and udev
 headers and your distribution's Vulkan or GL drivers, for example
 `sudo apt install libasound2-dev libudev-dev mesa-vulkan-drivers`.
+
+### In the browser
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130   # must match wasm-bindgen in Cargo.lock
+tools/build_web.sh                                 # or: tools/build_web.sh platformer
+python3 -m http.server -d dist/web 8080            # open http://localhost:8080
+```
+
+`build_web.sh` compiles each example with the size-optimized `web` profile, runs `wasm-bindgen`
+(and `wasm-opt` if it is installed) and writes one page per demo plus an index page. Browsers only
+start audio after a user gesture, so sound turns on with the first key press or click. Games that
+load files embed them for the web build:
+
+```rust
+#[cfg(target_arch = "wasm32")]
+rge::embed_files!("examples/scenes/tile_level.ron", "examples/assets/tileset.png");
+```
+
+Loaders (`PackedScene::load`, `Textures::load`, `Fonts::load_file`) read embedded files first and
+fall back to the disk, so the native build still hot reloads the real files.
 
 ## A minimal game
 
@@ -264,7 +291,7 @@ impl Script for Main {
 |--------------|--------------------------------------------------------------------------|
 | `rge_core`   | Scene tree, nodes, scripts, signals, input, areas, text layout, animation and the audio API. No GPU or audio device needed |
 | `rge_render` | wgpu renderer that turns a `DrawList` into instanced draw calls, with separate world and screen projections |
-| `rge`        | Window and main loop (winit), audio playback (kira), plus re-exports. This is the crate games use |
+| `rge`        | Window and main loop (winit), audio playback (kira), plus re-exports. This is the crate games use. Natively and in the browser |
 
 How a frame runs:
 
@@ -303,8 +330,9 @@ handler never runs while another script is mutably borrowed.
 - [ ] Rotated and polygon collision shapes, `RigidBody2D`
 - [ ] More UI (`Panel`, containers, keyboard focus)
 - [ ] Crisp zoomed text (SDF fonts)
-- [ ] Tilemaps
-- [ ] Web (WASM) and Android/iOS targets
+- [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
+- [ ] Android and iOS
+- [ ] Stretch modes for fixed-resolution games (Godot's `canvas_items` / `viewport`)
 - [ ] An editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -330,6 +358,8 @@ Desteklenenler:
 - F3/F4 hata ayıklama katmanı
 - Alttan geçilebilen platformlar
 - `.ron` sahne dosyaları: Godot'daki `.tscn` gibi; seviyeler kod yazmadan düzenlenebilir
+- Web tarayıcısında çalışma (WebAssembly): WebGPU, yoksa WebGL2. `tools/build_web.sh` ile
+  derlenir; sahne ve resim dosyaları `embed_files!` ile oyunun içine gömülür
 
 Örnekleri şu komutlarla çalıştırabilirsiniz:
 

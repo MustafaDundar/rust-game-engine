@@ -103,14 +103,19 @@ impl Textures {
         });
     }
 
-    /// Loads a PNG or JPEG file.
+    /// Loads a PNG or JPEG file (or an embedded one, see [`crate::fs`]).
     #[cfg(feature = "image")]
     pub fn load(
         &mut self,
         path: impl AsRef<std::path::Path>,
         pixelated: bool,
     ) -> Result<TextureId, image::ImageError> {
-        let img = image::open(path)?.to_rgba8();
+        let bytes = crate::fs::read(path).map_err(image::ImageError::IoError)?;
+        let img = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(image::ImageError::IoError)?
+            .decode()?
+            .to_rgba8();
         let (w, h) = img.dimensions();
         Ok(self.create_rgba(w, h, img.into_raw(), pixelated))
     }

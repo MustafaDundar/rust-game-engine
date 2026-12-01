@@ -513,10 +513,10 @@ pub struct PackedScene {
 }
 
 impl PackedScene {
-    /// Reads and parses a scene file.
+    /// Reads and parses a scene file (or an embedded one, see [`crate::fs`]).
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SceneError> {
         let path = path.as_ref();
-        let text = std::fs::read_to_string(path).map_err(|source| SceneError::Io {
+        let text = crate::fs::read_to_string(path).map_err(|source| SceneError::Io {
             path: path.to_path_buf(),
             source,
         })?;

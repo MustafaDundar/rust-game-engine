@@ -37,3 +37,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --all-targets
+
+  web:
+    name: web (wasm32)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - run: cargo clippy -p rge --target wasm32-unknown-unknown --examples -- -D warnings
+      - name: Build the web demos
+        run: tools/build_web.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-demos
+          path: dist/web

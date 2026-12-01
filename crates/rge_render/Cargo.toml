@@ -15,5 +15,9 @@ bytemuck.workspace = true
 glam.workspace = true
 log.workspace = true
 
+# Browsers: WebGPU when available, otherwise WebGL2.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgl"] }
+
 [dev-dependencies]
 naga = { version = "30.0.2", features = ["wgsl-in"] }

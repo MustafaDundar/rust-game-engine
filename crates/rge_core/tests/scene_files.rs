@@ -297,3 +297,33 @@ fn textures_are_loaded_once_and_saved_as_relative_paths() {
         Some("art/hero.png")
     );
 }
+
+#[test]
+fn scenes_and_textures_load_from_embedded_files() {
+    // Nothing exists on disk: everything comes from `rge_core::fs` (as in a browser).
+    let dir = PathBuf::from("/rge-embedded-test/game");
+    let mut png = Vec::new();
+    image::RgbaImage::from_raw(3, 5, vec![200; 3 * 5 * 4])
+        .unwrap()
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    rge_core::fs::embed(dir.join("../art/gem.png"), png.leak());
+    rge_core::fs::embed(
+        dir.join("gem.ron"),
+        br#"(name: "Gem", type: "Sprite2D", texture: "../art/gem.png")"#,
+    );
+    rge_core::fs::embed(
+        dir.join("level.ron"),
+        br#"(name: "Level", children: [(instance: "gem.ron", position: (5, 6))])"#,
+    );
+    assert!(!dir.join("level.ron").exists());
+
+    let mut tree = tree();
+    let level = tree.load_scene(tree.root(), dir.join("level.ron")).unwrap();
+    let gem = tree.get_node_from(level, "Gem").unwrap();
+    assert_eq!(tree.node(gem).unwrap().transform.position, vec2(5.0, 6.0));
+    match tree.node(gem).unwrap().kind {
+        NodeKind::Sprite2D { size, .. } => assert_eq!(size, vec2(3.0, 5.0)),
+        _ => unreachable!(),
+    }
+}

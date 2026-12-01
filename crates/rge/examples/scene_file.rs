@@ -222,6 +222,14 @@ impl Script for Game {
 }
 
 fn main() {
+    // Browsers have no filesystem: ship the scene files inside the binary.
+    #[cfg(target_arch = "wasm32")]
+    rge::embed_files!(
+        "examples/scenes/level.ron",
+        "examples/scenes/coin.ron",
+        "examples/scenes/torch.ron",
+        "examples/scenes/burst.ron",
+    );
     let config = AppConfig::new("RGE Scene File").with_size(1024, 640);
     let result = rge::run(config, |tree| {
         tree.clear_color = Color::hex(0x0b1d33);

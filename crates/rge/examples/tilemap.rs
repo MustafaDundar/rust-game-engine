@@ -305,6 +305,15 @@ impl Script for Game {
 }
 
 fn main() {
+    // Browsers have no filesystem: ship the scene files inside the binary.
+    // (Natively the real files are read, so hot reloading keeps working.)
+    #[cfg(target_arch = "wasm32")]
+    rge::embed_files!(
+        "examples/scenes/tile_level.ron",
+        "examples/scenes/coin.ron",
+        "examples/scenes/burst.ron",
+        "examples/assets/tileset.png",
+    );
     let config = AppConfig::new("RGE Tilemap").with_size(1024, 640);
     let result = rge::run(config, |tree| {
         tree.clear_color = Color::hex(0x7ec8e3);

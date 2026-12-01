@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{TITLE}} — RGE</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #101418; color: #cfd8dc;
+                 font: 15px/1.4 system-ui, sans-serif; }
+    body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    canvas#rge { display: block; outline: none; max-width: 100vw; max-height: 100vh;
+                 background: #000; touch-action: none; }
+    #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+              pointer-events: none; }
+    #status.error { color: #ff8a80; white-space: pre-wrap; padding: 2em; text-align: center; }
+    #hint { position: fixed; bottom: 8px; width: 100%; text-align: center; opacity: .6; font-size: 13px; }
+    a { color: #80cbc4; }
+  </style>
+</head>
+<body>
+  <canvas id="rge" tabindex="0"></canvas>
+  <div id="status">Loading…</div>
+  <div id="hint">{{HINT}} · <a href="../">all demos</a></div>
+  <script type="module">
+    import init from "./game.js";
+    const status = document.getElementById("status");
+    const canvas = document.getElementById("rge");
+    // Keyboard input goes to the focused canvas.
+    canvas.addEventListener("pointerdown", () => canvas.focus());
+    try {
+      await init();
+      status.remove();
+      canvas.focus();
+    } catch (e) {
+      status.className = "error";
+      status.textContent = "Could not start the game:\n" + e;
+      console.error(e);
+    }
+  </script>
+</body>
+</html>

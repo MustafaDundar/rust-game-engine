@@ -133,6 +133,8 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+    /// Format of the views we render into (an sRGB view of the surface if needed).
+    target_format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     /// Camera projection for world items.
     world_globals: (wgpu::Buffer, wgpu::BindGroup),
@@ -153,9 +155,14 @@ impl Renderer {
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
     {
-        let instance = wgpu::Instance::new(
-            wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(window.clone())),
-        );
+        let desc =
+            wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(window.clone()));
+        // In browsers, drop the WebGPU backend when the browser lacks it so that
+        // wgpu falls back to WebGL2.
+        #[cfg(target_arch = "wasm32")]
+        let instance = wgpu::util::new_instance_with_webgpu_detection(desc).await;
+        #[cfg(not(target_arch = "wasm32"))]
+        let instance = wgpu::Instance::new(desc);
         let surface = instance
             .create_surface(window)
             .map_err(RendererError::Surface)?;
@@ -187,7 +194,19 @@ impl Renderer {
         let caps = surface.get_capabilities(&adapter);
         if let Some(srgb) = caps.formats.iter().copied().find(|f| f.is_srgb()) {
             config.format = srgb;
+        } else if config.format.add_srgb_suffix() != config.format {
+            // WebGPU canvases only offer non-sRGB formats; render through an sRGB view.
+            config.view_formats = vec![config.format.add_srgb_suffix()];
         }
+        let target_format = config
+            .view_formats
+            .first()
+            .copied()
+            .unwrap_or(config.format);
+        log::info!(
+            "surface format: {:?}, render target: {target_format:?}",
+            config.format
+        );
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&device, &config);
 
@@ -270,7 +289,7 @@ impl Renderer {
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
+                    format: target_format,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -301,6 +320,7 @@ impl Renderer {
             device,
             queue,
             config,
+            target_format,
             pipeline,
             world_globals,
             screen_globals,
@@ -424,9 +444,10 @@ impl Renderer {
                 return;
             }
         };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.target_format),
+            ..Default::default()
+        });
 
         // Camera: world units are logical pixels, +y points down (like Godot).
         let (min, max) = list.view_bounds();

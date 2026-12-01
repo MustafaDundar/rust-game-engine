@@ -29,13 +29,20 @@
 //!   animation and the audio API (no GPU or audio device, fully testable)
 //! * [`rge_render`]: wgpu batch renderer
 //! * `rge` (this crate): window, main loop, audio playback (kira) and re-exports
+//!
+//! The same game code runs natively and in the browser (`wasm32-unknown-unknown`,
+//! WebGPU with a WebGL2 fallback); see `tools/build_web.sh`.
 
 mod audio;
 mod gamepad;
 mod keymap;
 
 use std::sync::Arc;
+
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 pub use rge_core;
 pub use rge_core::*;
@@ -118,13 +125,20 @@ struct Gfx {
     renderer: Renderer,
 }
 
+/// Renderer creation is async; in the browser it finishes on a later tick.
+#[cfg(target_arch = "wasm32")]
+type PendingRenderer = std::rc::Rc<std::cell::RefCell<Option<Result<Renderer, RendererError>>>>;
+
 struct App {
     config: AppConfig,
     audio: Option<audio::AudioBackend>,
     gamepads: Option<gamepad::Gamepads>,
     setup: Option<Setup>,
     tree: SceneTree,
+    window: Option<Arc<Window>>,
     gfx: Option<Gfx>,
+    #[cfg(target_arch = "wasm32")]
+    pending: PendingRenderer,
     last_frame: Option<Instant>,
     accumulator: f32,
     error: Option<RunError>,
@@ -132,54 +146,149 @@ struct App {
 
 /// Opens a window, calls `setup` once to build the scene, then runs the game loop.
 ///
-/// Returns when the window is closed or a script calls [`SceneTree::quit`].
+/// Natively this returns when the window is closed or a script calls
+/// [`SceneTree::quit`]. In the browser it returns immediately and the game keeps
+/// running in the page's event loop; errors are logged to the console.
 pub fn run(
     config: AppConfig,
     setup: impl FnOnce(&mut SceneTree) + 'static,
 ) -> Result<(), RunError> {
-    let _ = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"),
-    )
-    .try_init();
+    init_logging();
     let event_loop = EventLoop::new().map_err(RunError::EventLoop)?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App {
+    let app = App {
         config,
         audio: None,
         gamepads: None,
         setup: Some(Box::new(setup)),
         tree: SceneTree::new(),
+        window: None,
         gfx: None,
+        #[cfg(target_arch = "wasm32")]
+        pending: Default::default(),
         last_frame: None,
         accumulator: 0.0,
         error: None,
     };
-    event_loop.run_app(&mut app).map_err(RunError::EventLoop)?;
-    match app.error.take() {
-        Some(e) => Err(e),
-        None => Ok(()),
+    #[cfg(target_arch = "wasm32")]
+    {
+        use winit::platform::web::EventLoopExtWebSys;
+        event_loop.spawn_app(app);
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut app = app;
+        event_loop.run_app(&mut app).map_err(RunError::EventLoop)?;
+        match app.error.take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn init_logging() {
+    let _ = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"),
+    )
+    .try_init();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn init_logging() {
+    console_error_panic_hook::set_once();
+    let _ = console_log::init_with_level(log::Level::Info);
+}
+
+/// Browser: render into `<canvas id="rge">` when the page has one, otherwise
+/// append a new canvas to `<body>`.
+#[cfg(target_arch = "wasm32")]
+fn web_attributes(attributes: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    use wasm_bindgen::JsCast;
+    use winit::platform::web::WindowAttributesExtWebSys;
+    let canvas = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("rge"))
+        .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok());
+    let append = canvas.is_none();
+    attributes.with_canvas(canvas).with_append(append)
+}
+
 impl App {
-    fn init(&mut self, event_loop: &ActiveEventLoop) -> Result<(), RunError> {
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: RunError) {
+        log::error!("{error}");
+        self.error = Some(error);
+        event_loop.exit();
+    }
+
+    /// Creates the window and starts creating the renderer.
+    fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<(), RunError> {
         let attributes = Window::default_attributes()
             .with_title(&self.config.title)
             .with_inner_size(LogicalSize::new(self.config.width, self.config.height))
             .with_resizable(self.config.resizable);
+        #[cfg(target_arch = "wasm32")]
+        let attributes = web_attributes(attributes);
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
                 .map_err(RunError::Window)?,
         );
+        self.window = Some(window.clone());
         let size = window.inner_size();
-        let renderer = pollster::block_on(Renderer::new(window.clone(), size.width, size.height))
-            .map_err(RunError::Renderer)?;
+        let (width, height) = (size.width.max(1), size.height.max(1));
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let renderer = pollster::block_on(Renderer::new(window, width, height))
+                .map_err(RunError::Renderer)?;
+            self.finish_init(renderer);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let pending = self.pending.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = Renderer::new(window.clone(), width, height).await;
+                *pending.borrow_mut() = Some(result);
+                window.request_redraw();
+            });
+        }
+        Ok(())
+    }
+
+    /// Browser: picks up the renderer once its async creation has finished.
+    #[cfg(target_arch = "wasm32")]
+    fn poll_pending(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(result) = self.pending.borrow_mut().take() else {
+            return;
+        };
+        match result {
+            Ok(renderer) => self.finish_init(renderer),
+            Err(e) => self.fail(event_loop, RunError::Renderer(e)),
+        }
+    }
+
+    /// Runs the game's setup once a renderer exists.
+    fn finish_init(&mut self, mut renderer: Renderer) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        // In the browser the canvas may have been resized while the renderer was
+        // being created (those `Resized` events arrived before it existed).
+        let size = window.inner_size();
+        renderer.resize(size.width, size.height);
         let logical = size.to_logical::<f32>(window.scale_factor());
         self.tree
             .set_viewport_size(vec2(logical.width, logical.height));
 
-        self.audio = Some(audio::AudioBackend::new());
+        // Browsers only allow audio after a user gesture, so start silent there
+        // and open the real device on the first key or mouse press.
+        #[cfg(target_arch = "wasm32")]
+        let audio = audio::AudioBackend::silent();
+        #[cfg(not(target_arch = "wasm32"))]
+        let audio = audio::AudioBackend::new();
+        self.audio = Some(audio);
         self.gamepads = Some(gamepad::Gamepads::new());
         if let Some(setup) = self.setup.take() {
             setup(&mut self.tree);
@@ -187,7 +296,14 @@ impl App {
         self.tree.update_transforms();
         window.request_redraw();
         self.gfx = Some(Gfx { window, renderer });
-        Ok(())
+    }
+
+    /// Called on user input; in the browser this unlocks audio.
+    fn on_user_gesture(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if self.audio.as_ref().is_some_and(|a| a.is_silent()) {
+            self.audio = Some(audio::AudioBackend::new());
+        }
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -233,17 +349,17 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.gfx.is_some() {
+        if self.window.is_some() {
             return;
         }
-        if let Err(e) = self.init(event_loop) {
-            log::error!("{e}");
-            self.error = Some(e);
-            event_loop.exit();
+        if let Err(e) = self.start(event_loop) {
+            self.fail(event_loop, e);
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        #[cfg(target_arch = "wasm32")]
+        self.poll_pending(event_loop);
         let Some(gfx) = &mut self.gfx else { return };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -264,6 +380,9 @@ impl ApplicationHandler for App {
                         ElementState::Released => self.tree.input.release(key),
                     }
                 }
+                if event.state == ElementState::Pressed {
+                    self.on_user_gesture();
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let logical = position.to_logical::<f32>(gfx.window.scale_factor());
@@ -278,13 +397,20 @@ impl ApplicationHandler for App {
                         ElementState::Released => self.tree.input.release(button),
                     }
                 }
+                if state == ElementState::Pressed {
+                    self.on_user_gesture();
+                }
             }
             WindowEvent::RedrawRequested => self.frame(event_loop),
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_arch = "wasm32")]
+        self.poll_pending(event_loop);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = event_loop;
         if let Some(gfx) = &self.gfx {
             gfx.window.request_redraw();
         }

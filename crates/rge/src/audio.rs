@@ -33,10 +33,31 @@ impl AudioBackend {
         }
     }
 
+    /// A backend without a device: sounds finish immediately.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn silent() -> Self {
+        Self {
+            manager: None,
+            decoded: HashMap::new(),
+            players: HashMap::new(),
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn is_silent(&self) -> bool {
+        self.manager.is_none()
+    }
+
     fn decode(source: &SoundSource) -> Option<StaticSoundData> {
         let result = match source {
             SoundSource::File(path) => {
-                StaticSoundData::from_file(path).map_err(|e| format!("{}: {e}", path.display()))
+                // `std::fs` is unavailable in browsers; use `SoundSource::Encoded` there.
+                std::fs::read(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| {
+                        StaticSoundData::from_cursor(Cursor::new(bytes)).map_err(|e| e.to_string())
+                    })
+                    .map_err(|e| format!("{}: {e}", path.display()))
             }
             SoundSource::Encoded(bytes) => {
                 StaticSoundData::from_cursor(Cursor::new(bytes.clone())).map_err(|e| e.to_string())
