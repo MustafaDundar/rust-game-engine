@@ -906,6 +906,7 @@ impl crate::SceneTree {
             layer: 0,
             screen_space: false,
             clip: None,
+            material: crate::MaterialId::NONE,
         };
         let shown = |c: &LaidChar| {
             l.visible_characters < 0 || (c.visible_index as i32) < l.visible_characters
@@ -969,6 +970,7 @@ impl crate::SceneTree {
                     layer: 0,
                     screen_space: false,
                     clip: None,
+                    material: crate::MaterialId::NONE,
                 }
             };
             if style.outline_size > 0.0 {

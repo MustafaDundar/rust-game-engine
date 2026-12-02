@@ -1,14 +1,52 @@
 // Instanced 2D quads: solid rectangles, textured sprites, anti-aliased circles,
 // triangles (polygons and lines are built from them), soft lights, and
 // shadowed lights being added to the light map.
+//
+// Materials with a shader replace the block between `@fragment-begin` and
+// `@fragment-end` with their uniforms and `fn fragment`.
 
 struct Globals {
     view_proj: mat4x4<f32>,
+    // The game area in target pixels: origin (xy) and size (zw).
+    screen: vec4<f32>,
+    // The CanvasModulate color (rgb), for LIGHT_ONLY items.
+    ambient: vec4<f32>,
+    // x: seconds since the game started.
+    time: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
+// The light map, stored at half strength (white without lighting).
+@group(2) @binding(0) var light_tex: texture_2d<f32>;
+@group(2) @binding(1) var light_samp: sampler;
+
+/// What a material's `fragment` function gets (Godot's canvas_item built-ins).
+struct Fragment {
+    // UV
+    uv: vec2<f32>,
+    // COLOR: the texture times the vertex color (modulate).
+    color: vec4<f32>,
+    // The vertex color alone.
+    modulate: vec4<f32>,
+    // TIME
+    time: f32,
+    // SCREEN_UV
+    screen_uv: vec2<f32>,
+    // TEXTURE_PIXEL_SIZE
+    texture_pixel_size: vec2<f32>,
+    // FRAGCOORD
+    frag_coord: vec4<f32>,
+};
+
+// @fragment-begin
+fn load_params() {}
+
+fn fragment(f: Fragment) -> vec4<f32> {
+    return f.color;
+}
+// @fragment-end
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -16,6 +54,8 @@ struct VsOut {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) shape: u32,
+    // Bit 0: lit by 2D lights; bit 1: LIGHT_ONLY.
+    @location(4) @interpolate(flat) flags: u32,
 };
 
 @vertex
@@ -25,6 +65,7 @@ fn vs_main(
     @location(0) basis: vec4<f32>,
     @location(1) translation: vec2<f32>,
     @location(2) shape: u32,
+    @location(5) flags: u32,
     @location(3) color: vec4<f32>,
     @location(4) uv_rect: vec4<f32>,
 ) -> VsOut {
@@ -46,6 +87,7 @@ fn vs_main(
     out.uv = mix(uv_rect.xy, uv_rect.zw, c);
     out.color = color;
     out.shape = shape;
+    out.flags = flags;
     return out;
 }
 
@@ -53,17 +95,28 @@ fn vs_main(
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Sample and take derivatives in uniform control flow, before branching.
     let texel = textureSample(tex, samp, in.uv);
-    var color = texel * in.color;
     let dist = length(in.local);
     let aa = max(fwidth(dist), 1e-4);
+    let screen_uv = (in.clip.xy - globals.screen.xy) / max(globals.screen.zw, vec2(1.0));
+
+    load_params();
+    var f: Fragment;
+    f.uv = in.uv;
+    f.color = texel * in.color;
+    f.modulate = in.color;
+    f.time = globals.time.x;
+    f.screen_uv = screen_uv;
+    f.texture_pixel_size = 1.0 / vec2<f32>(textureDimensions(tex));
+    f.frag_coord = in.clip;
+    var color = fragment(f);
 
     if in.shape == 1u {
         color.a *= 1.0 - smoothstep(1.0 - aa, 1.0, dist);
     }
     if in.shape == 3u {
         // A soft light: full in the middle, smoothly down to 0 at the edge.
-        let f = clamp(1.0 - dist, 0.0, 1.0);
-        color.a *= f * f * (3.0 - 2.0 * f);
+        let falloff = clamp(1.0 - dist, 0.0, 1.0);
+        color.a *= falloff * falloff * (3.0 - 2.0 * falloff);
     }
     if in.shape >= 4u {
         // A shadowed light (color) with its shadows in alpha: shadowed
@@ -89,6 +142,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             shadow = sum / f32(2 * n + 1);
         }
         color = vec4(base.rgb * mix(vec3(1.0), in.color.rgb, shadow), 1.0);
+    }
+    if (in.flags & 3u) != 0u {
+        // Lit by the light map (twice its stored value).
+        let light = textureSampleLevel(light_tex, light_samp, screen_uv, 0.0).rgb * 2.0;
+        if (in.flags & 2u) != 0u {
+            color = vec4(color.rgb * max(light - globals.ambient.rgb, vec3(0.0)), color.a);
+        } else {
+            color = vec4(color.rgb * light, color.a);
+        }
     }
     if color.a <= 0.0 {
         discard;

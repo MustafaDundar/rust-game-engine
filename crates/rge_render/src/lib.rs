@@ -48,14 +48,16 @@ struct Instance {
     basis: [f32; 4],
     translation: [f32; 2],
     shape: u32,
-    _pad: u32,
+    /// Bit 0: lit by 2D lights; bit 1: light only.
+    flags: u32,
     color: [f32; 4],
     uv: [f32; 4],
 }
 
 impl Instance {
-    // Offsets are spelled out (not `vertex_attr_array!`) because of the `_pad` field.
-    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
+    // Offsets are spelled out (not `vertex_attr_array!`): `shape` and `flags`
+    // are separate u32s.
+    const ATTRIBUTES: [wgpu::VertexAttribute; 6] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x4,
             offset: std::mem::offset_of!(Instance, basis) as u64,
@@ -70,6 +72,11 @@ impl Instance {
             format: wgpu::VertexFormat::Uint32,
             offset: std::mem::offset_of!(Instance, shape) as u64,
             shader_location: 2,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32,
+            offset: std::mem::offset_of!(Instance, flags) as u64,
+            shader_location: 5,
         },
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x4,
@@ -96,6 +103,74 @@ impl Instance {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
     view_proj: [[f32; 4]; 4],
+    /// The game area in target pixels: origin and size.
+    screen: [f32; 4],
+    /// The CanvasModulate color (linear).
+    ambient: [f32; 4],
+    /// x: seconds since the game started.
+    time: [f32; 4],
+}
+
+/// Bytes of a material's uniform block (16 uniforms of 16 bytes).
+const MATERIAL_BLOCK: u64 = 256;
+
+/// The base shader: sprite.wgsl, whose default `fragment` a material's
+/// shader replaces.
+const SPRITE_WGSL: &str = include_str!("sprite.wgsl");
+
+/// sprite.wgsl with a material shader's uniforms and `fragment` in place of
+/// the default one.
+pub fn material_wgsl(shader: &rge_core::Shader) -> String {
+    let (head, rest) = SPRITE_WGSL
+        .split_once("// @fragment-begin")
+        .expect("marker in sprite.wgsl");
+    let (_, tail) = rest
+        .split_once("// @fragment-end")
+        .expect("marker in sprite.wgsl");
+    let mut out = String::with_capacity(SPRITE_WGSL.len() + shader.code.len() + 256);
+    out.push_str(head);
+    // The block is an array of 16-byte slots (`uniform_block`), read the same
+    // way on every backend (WebGL's std140 included); `u` holds the typed
+    // values for the shader's code.
+    out.push_str("struct MaterialBlock {\n    slots: array<vec4<f32>, 16>,\n};\n");
+    out.push_str("@group(3) @binding(0) var<uniform> material_block: MaterialBlock;\n");
+    out.push_str("struct MaterialParams {\n");
+    for p in &shader.uniforms {
+        out.push_str(&format!("    {}: {},\n", p.name, p.ty.wgsl()));
+    }
+    out.push_str("    _end: f32,\n};\n");
+    out.push_str("var<private> u: MaterialParams;\n");
+    out.push_str("fn load_params() {\n");
+    for (i, p) in shader.uniforms.iter().enumerate() {
+        let swizzle = match p.ty {
+            rge_core::UniformType::F32 => ".x",
+            rge_core::UniformType::Vec2 => ".xy",
+            rge_core::UniformType::Vec3 => ".xyz",
+            rge_core::UniformType::Vec4 => "",
+        };
+        out.push_str(&format!(
+            "    u.{} = material_block.slots[{i}]{swizzle};\n",
+            p.name
+        ));
+    }
+    out.push_str("}\n");
+    out.push_str(&shader.code);
+    out.push('\n');
+    out.push_str(tail);
+    out
+}
+
+/// Checks a WGSL module before giving it to the GPU (an invalid shader
+/// would otherwise stop the program).
+pub fn validate_wgsl(source: &str) -> Result<(), String> {
+    let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::default(),
+    )
+    .validate(&module)
+    .map_err(|e| e.emit_to_string(source))?;
+    Ok(())
 }
 
 /// An offscreen image to render into and then draw.
@@ -112,12 +187,11 @@ struct Target {
     bind_group: wgpu::BindGroup,
 }
 
-/// For 2D lighting: the world is drawn into `world`, lights into `light`
-/// (at half strength, so energies up to 2 fit), then the first is multiplied
-/// by the second and laid over the background.
+/// For 2D lighting: lights are drawn into `light` (at half strength, so
+/// energies up to 2 fit); lit items multiply their color by it as they are
+/// drawn (Godot's canvas lighting works per item too).
 struct LightTargets {
     size: (u32, u32),
-    world: Target,
     light: Target,
     /// One shadow-casting light at a time: light in color, shadow in alpha.
     scratch: Target,
@@ -161,8 +235,12 @@ impl std::error::Error for RendererError {}
 
 /// Renders [`DrawList`]s into a window surface.
 /// Consecutive instances drawn together: (texture, screen space, scissor
-/// rectangle in target pixels), first instance, end.
-type Batch = ((TextureId, bool, Option<[u32; 4]>), u32, u32);
+/// rectangle in target pixels, material), first instance, end.
+type Batch = (
+    (TextureId, bool, Option<[u32; 4]>, rge_core::MaterialId),
+    u32,
+    u32,
+);
 
 pub struct Renderer {
     instance: wgpu::Instance,
@@ -176,11 +254,19 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     /// Lighting: adds lights into the light map.
     add_pipeline: wgpu::RenderPipeline,
-    /// Lighting: multiplies the world by twice the light map.
-    multiply_pipeline: wgpu::RenderPipeline,
-    /// Draws an image whose colors are already multiplied by alpha.
-    premultiplied_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
+    pipeline_layout: wgpu::PipelineLayout,
+    base_shader: wgpu::ShaderModule,
+    /// Material shaders by id (`None`: it failed to compile; drawn plainly).
+    shader_modules: HashMap<rge_core::ShaderId, Option<wgpu::ShaderModule>>,
+    /// Pipelines by (shader, blend mode).
+    material_pipelines:
+        HashMap<(Option<rge_core::ShaderId>, rge_core::BlendMode), wgpu::RenderPipeline>,
+    material_layout: wgpu::BindGroupLayout,
+    /// Uniform blocks by material.
+    material_groups: HashMap<rge_core::MaterialId, (wgpu::Buffer, wgpu::BindGroup)>,
+    /// Bound for items without a material.
+    no_material: wgpu::BindGroup,
     /// Lighting targets: the lit world and the light map.
     light_targets: Option<LightTargets>,
     /// Camera projection for world items.
@@ -261,13 +347,16 @@ impl Renderer {
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&device, &config);
 
-        let shader = device.create_shader_module(wgpu::include_wgsl!("sprite.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rge sprite shader"),
+            source: wgpu::ShaderSource::Wgsl(SPRITE_WGSL.into()),
+        });
 
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rge globals layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -319,9 +408,42 @@ impl Renderer {
         let screen_globals = make_globals("rge screen globals");
         let blit_globals = make_globals("rge blit globals");
 
+        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rge material layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let no_material_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rge no material"),
+            size: MATERIAL_BLOCK,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let no_material = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rge no material"),
+            layout: &material_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: no_material_buffer.as_entire_binding(),
+            }],
+        });
+        // Globals, the item's texture, the light map, the material's uniforms.
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rge pipeline layout"),
-            bind_group_layouts: &[Some(&globals_layout), Some(&texture_layout)],
+            bind_group_layouts: &[
+                Some(&globals_layout),
+                Some(&texture_layout),
+                Some(&texture_layout),
+                Some(&material_layout),
+            ],
             immediate_size: 0,
         });
         let make_pipeline_masked = |label: &str, blend: wgpu::BlendState, write_mask| {
@@ -372,22 +494,6 @@ impl Renderer {
                 alpha: keep_alpha,
             },
         );
-        // dst * src + src * dst = 2 * src * dst.
-        let multiply_pipeline = make_pipeline(
-            "rge light multiply pipeline",
-            wgpu::BlendState {
-                color: C {
-                    src_factor: F::Dst,
-                    dst_factor: F::Src,
-                    operation: Op::Add,
-                },
-                alpha: keep_alpha,
-            },
-        );
-        let premultiplied_pipeline = make_pipeline(
-            "rge premultiplied pipeline",
-            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-        );
         // Marks shadowed pixels in alpha, leaving the light's color alone.
         let shadow_pipeline = make_pipeline_masked(
             "rge shadow mask pipeline",
@@ -421,9 +527,14 @@ impl Renderer {
             target_format,
             pipeline,
             add_pipeline,
-            multiply_pipeline,
-            premultiplied_pipeline,
             shadow_pipeline,
+            pipeline_layout,
+            base_shader: shader,
+            shader_modules: HashMap::new(),
+            material_pipelines: HashMap::new(),
+            material_layout,
+            material_groups: HashMap::new(),
+            no_material,
             light_targets: None,
             world_globals,
             screen_globals,
@@ -445,6 +556,156 @@ impl Renderer {
             pixelated: false,
         });
         Ok(renderer)
+    }
+
+    /// Godot's blend modes (from its RenderingDevice blend attachments).
+    fn blend_state(mode: rge_core::BlendMode) -> wgpu::BlendState {
+        use rge_core::BlendMode as B;
+        use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as Op};
+        let c = |src_factor, dst_factor, operation| C {
+            src_factor,
+            dst_factor,
+            operation,
+        };
+        match mode {
+            B::Mix => wgpu::BlendState {
+                color: c(F::SrcAlpha, F::OneMinusSrcAlpha, Op::Add),
+                alpha: c(F::One, F::OneMinusSrcAlpha, Op::Add),
+            },
+            B::Add => wgpu::BlendState {
+                color: c(F::SrcAlpha, F::One, Op::Add),
+                alpha: c(F::SrcAlpha, F::One, Op::Add),
+            },
+            B::Sub => wgpu::BlendState {
+                color: c(F::SrcAlpha, F::One, Op::ReverseSubtract),
+                alpha: c(F::SrcAlpha, F::One, Op::ReverseSubtract),
+            },
+            B::Mul => wgpu::BlendState {
+                color: c(F::Dst, F::Zero, Op::Add),
+                alpha: c(F::DstAlpha, F::Zero, Op::Add),
+            },
+            B::PremultAlpha => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+        }
+    }
+
+    /// The pipeline for a shader (or none) and blend mode, made on first use.
+    /// A shader that does not compile is logged once and drawn plainly.
+    fn prepare_pipeline(
+        &mut self,
+        materials: &rge_core::RenderMaterials,
+        shader: Option<rge_core::ShaderId>,
+        blend: rge_core::BlendMode,
+    ) {
+        let shader = shader.filter(|id| {
+            if !self.shader_modules.contains_key(id) {
+                let module = materials.shaders.get(id.0 as usize).and_then(|s| {
+                    let source = material_wgsl(s);
+                    match validate_wgsl(&source) {
+                        Ok(()) => Some(self.device.create_shader_module(
+                            wgpu::ShaderModuleDescriptor {
+                                label: Some("rge material shader"),
+                                source: wgpu::ShaderSource::Wgsl(source.into()),
+                            },
+                        )),
+                        Err(e) => {
+                            let name = s.path.as_ref().map_or_else(
+                                || format!("shader {}", id.0),
+                                |p| p.display().to_string(),
+                            );
+                            log::error!("{name} does not compile:\n{e}");
+                            None
+                        }
+                    }
+                });
+                self.shader_modules.insert(*id, module);
+            }
+            self.shader_modules[id].is_some()
+        });
+        if self.material_pipelines.contains_key(&(shader, blend)) {
+            return;
+        }
+        let module = match shader {
+            Some(id) => self.shader_modules[&id].as_ref().expect("filtered"),
+            None => &self.base_shader,
+        };
+        let pipeline = self
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("rge material pipeline"),
+                layout: Some(&self.pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(Instance::layout())],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.target_format,
+                        blend: Some(Self::blend_state(blend)),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+        self.material_pipelines.insert((shader, blend), pipeline);
+    }
+
+    /// The (shader, blend) key a material draws with; shaders that failed
+    /// draw plainly.
+    fn pipeline_key(
+        &self,
+        materials: &rge_core::RenderMaterials,
+        id: rge_core::MaterialId,
+    ) -> (Option<rge_core::ShaderId>, rge_core::BlendMode) {
+        match materials.get(id) {
+            Some(m) => (
+                m.shader
+                    .filter(|s| self.shader_modules.get(s).is_some_and(Option::is_some)),
+                m.blend_mode,
+            ),
+            None => (None, rge_core::BlendMode::Mix),
+        }
+    }
+
+    /// Uploads a material's uniform block.
+    fn prepare_material(
+        &mut self,
+        materials: &rge_core::RenderMaterials,
+        id: rge_core::MaterialId,
+    ) {
+        if id == rge_core::MaterialId::NONE {
+            return;
+        }
+        let device = &self.device;
+        let layout = &self.material_layout;
+        let (buffer, _) = self.material_groups.entry(id).or_insert_with(|| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("rge material uniforms"),
+                size: MATERIAL_BLOCK,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rge material uniforms"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            (buffer, group)
+        });
+        let block = materials.uniform_block(id);
+        self.queue
+            .write_buffer(buffer, 0, bytemuck::cast_slice(&block));
     }
 
     fn begin_pass<'a>(
@@ -479,25 +740,31 @@ impl Renderer {
     }
 
     /// Draws batches; scissor rectangles are in game-area pixels and are
-    /// moved by `offset` (where the game area starts in the target).
+    /// moved by `offset` (where the game area starts in the target). Lit
+    /// items read `light` (the light map, or white).
     fn draw_batches(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[Batch],
         full: [u32; 4],
         offset: [u32; 2],
+        materials: &rge_core::RenderMaterials,
+        light: &wgpu::BindGroup,
     ) {
         if batches.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-        for &((texture, screen_space, clip), start, end) in batches {
+        pass.set_bind_group(2, light, &[]);
+        for &((texture, screen_space, clip, material), start, end) in batches {
             let [x, y, w, h] =
                 clip.map_or(full, |[x, y, w, h]| [x + offset[0], y + offset[1], w, h]);
             if w == 0 || h == 0 {
                 continue;
             }
+            let key = self.pipeline_key(materials, material);
+            let pipeline = self.material_pipelines.get(&key).unwrap_or(&self.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_scissor_rect(x, y, w, h);
             let globals = if screen_space {
                 &self.screen_globals.1
@@ -506,8 +773,19 @@ impl Renderer {
             };
             pass.set_bind_group(0, globals, &[]);
             pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
+            let group = self
+                .material_groups
+                .get(&material)
+                .map_or(&self.no_material, |(_, g)| g);
+            pass.set_bind_group(3, group, &[]);
             pass.draw(0..6, start..end);
         }
+    }
+
+    /// Binds the groups the sprite shader needs but a light pass does not use.
+    fn bind_unused(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_bind_group(2, &self.textures[&TextureId::WHITE].bind_group, &[]);
+        pass.set_bind_group(3, &self.no_material, &[]);
     }
 
     /// (Re)creates the offscreen target used by the viewport stretch mode.
@@ -591,7 +869,6 @@ impl Renderer {
         }
         self.light_targets = Some(LightTargets {
             size,
-            world: self.create_target(size, "rge lit world"),
             light: self.create_target(size, "rge light map"),
             scratch: self.create_target(size, "rge shadowed light"),
         });
@@ -744,20 +1021,6 @@ impl Renderer {
         let (min, max) = list.view_bounds();
         let render_size = stretch.render_size.map(|s| (s.x.max(1), s.y.max(1)));
         let blit_size = render_size.map_or(Vec2::ONE, |(w, h)| Vec2::new(w as f32, h as f32));
-        for (globals, (min, max)) in [
-            (&self.world_globals.0, (min, max)),
-            (&self.screen_globals.0, (Vec2::ZERO, list.viewport)),
-            (&self.blit_globals.0, (Vec2::ZERO, blit_size)),
-        ] {
-            self.queue.write_buffer(
-                globals,
-                0,
-                bytemuck::bytes_of(&Globals {
-                    view_proj: ortho_y_down(min, max).to_cols_array_2d(),
-                }),
-            );
-        }
-
         // Where the game lands in the window, in surface pixels.
         let surface_px = Vec2::new(self.config.width as f32, self.config.height as f32);
         let to_surface = surface_px / stretch.window.max(Vec2::ONE);
@@ -787,13 +1050,42 @@ impl Renderer {
         };
         let full_game = [0, 0, game_size.0, game_size.1];
 
+        // Lit items find their pixel in the light map from where the game
+        // area is in the target they are drawn into.
+        let screen_rect = match render_size {
+            Some(_) => [0.0, 0.0, game_px.x, game_px.y],
+            None => [rect_min.x, rect_min.y, rect_size.x, rect_size.y],
+        };
+        let ambient = list
+            .lighting
+            .as_ref()
+            .map_or([1.0; 4], |l| l.ambient.to_linear());
+        for (globals, (min, max)) in [
+            (&self.world_globals.0, (min, max)),
+            (&self.screen_globals.0, (Vec2::ZERO, list.viewport)),
+            (&self.blit_globals.0, (Vec2::ZERO, blit_size)),
+        ] {
+            self.queue.write_buffer(
+                globals,
+                0,
+                bytemuck::bytes_of(&Globals {
+                    view_proj: ortho_y_down(min, max).to_cols_array_2d(),
+                    screen: screen_rect,
+                    ambient,
+                    time: [list.time, 0.0, 0.0, 0.0],
+                }),
+            );
+        }
+
         // Build instances and batches of consecutive items that share a texture,
-        // a coordinate space and a clip rectangle.
+        // a coordinate space, a clip rectangle and a material.
         self.instances.clear();
         let mut batches: Vec<Batch> = Vec::new();
+        let lighting = list.lighting.as_ref();
         let push = |instances: &mut Vec<Instance>,
                     item: &rge_core::DrawItem,
-                    textures: &HashMap<TextureId, GpuTexture>| {
+                    textures: &HashMap<TextureId, GpuTexture>,
+                    flags: u32| {
             let texture = if textures.contains_key(&item.texture) {
                 item.texture
             } else {
@@ -805,38 +1097,53 @@ impl Renderer {
                 basis: [m.x_axis.x, m.x_axis.y, m.y_axis.x, m.y_axis.y],
                 translation: [t.x, t.y],
                 shape: item.shape as u32,
-                _pad: 0,
+                flags,
                 color: item.color.to_linear(),
                 uv: item.uv,
             });
             texture
         };
         for item in &list.items {
-            let texture = push(&mut self.instances, item, &self.textures);
+            // World items are lit (canvas layers are not), unless their
+            // material is unshaded.
+            let mode = list
+                .materials
+                .get(item.material)
+                .map_or(rge_core::LightMode::Normal, |m| m.light_mode);
+            let flags = match (lighting.is_some() && !item.screen_space, mode) {
+                (false, _) | (true, rge_core::LightMode::Unshaded) => 0,
+                (true, rge_core::LightMode::Normal) => 1,
+                (true, rge_core::LightMode::LightOnly) => 3,
+            };
+            let texture = push(&mut self.instances, item, &self.textures, flags);
             let index = (self.instances.len() - 1) as u32;
-            let key = (texture, item.screen_space, item.clip.map(scissor));
+            let key = (
+                texture,
+                item.screen_space,
+                item.clip.map(scissor),
+                item.material,
+            );
             match batches.last_mut() {
                 Some((k, _, end)) if *k == key => *end = index + 1,
                 _ => batches.push((key, index, index + 1)),
             }
         }
-        // With lighting, world items (not screen space) are drawn lit, between
-        // what comes before them (background layers) and after (UI layers).
-        let lighting = list
-            .lighting
-            .as_ref()
-            .filter(|_| batches.iter().any(|b| !b.0.1));
-        let (before, world, after) = match lighting {
-            Some(_) => {
-                let first = batches.iter().position(|b| !b.0.1).unwrap_or(batches.len());
-                let end = batches[first..]
-                    .iter()
-                    .position(|b| b.0.1)
-                    .map_or(batches.len(), |i| first + i);
-                (&batches[..first], &batches[first..end], &batches[end..])
+        // Pipelines and uniform blocks for the materials in use.
+        let mut used: Vec<rge_core::MaterialId> = batches.iter().map(|b| b.0.3).collect();
+        used.sort_unstable();
+        used.dedup();
+        for id in used {
+            let (shader, blend) = match list.materials.get(id) {
+                Some(m) => (m.shader, m.blend_mode),
+                None => (None, rge_core::BlendMode::Mix),
+            };
+            self.prepare_pipeline(&list.materials, shader, blend);
+            let key = self.pipeline_key(&list.materials, id);
+            if key != (shader, blend) {
+                self.prepare_pipeline(&list.materials, key.0, key.1);
             }
-            None => (&batches[..], &batches[..0], &batches[..0]),
-        };
+            self.prepare_material(&list.materials, id);
+        }
         // Lights, and a quad covering the game area (for the light passes).
         let mut light_batches: Vec<Batch> = Vec::new();
         // Shadow-casting lights: (light texture, light instance, shadow
@@ -847,18 +1154,22 @@ impl Renderer {
                 if l.shadows.iter().any(|s| s.light == i) {
                     continue;
                 }
-                let texture = push(&mut self.instances, item, &self.textures);
+                let texture = push(&mut self.instances, item, &self.textures, 0);
                 let index = (self.instances.len() - 1) as u32;
-                light_batches.push(((texture, false, None), index, index + 1));
+                light_batches.push((
+                    (texture, false, None, rge_core::MaterialId::NONE),
+                    index,
+                    index + 1,
+                ));
             }
             for shadow in &l.shadows {
                 let Some(item) = l.lights.get(shadow.light) else {
                     continue;
                 };
-                let texture = push(&mut self.instances, item, &self.textures);
+                let texture = push(&mut self.instances, item, &self.textures, 0);
                 let light = (self.instances.len() - 1) as u32;
                 for t in &shadow.triangles {
-                    push(&mut self.instances, t, &self.textures);
+                    push(&mut self.instances, t, &self.textures, 0);
                 }
                 let triangles = light + 1..self.instances.len() as u32;
                 // Shadowed pixels keep this fraction of the light (per channel):
@@ -893,22 +1204,13 @@ impl Renderer {
                     basis: [list.viewport.x, 0.0, 0.0, list.viewport.y],
                     translation: [0.0, 0.0],
                     shape,
-                    _pad: 0,
+                    flags: 0,
                     color: [k(0), k(1), k(2), step],
                     uv: [at.x, at.y, at.x, at.y],
                 });
                 shadowed.push((texture, light, triangles, compose));
             }
         }
-        let cover = self.instances.len() as u32;
-        self.instances.push(Instance {
-            basis: [list.viewport.x, 0.0, 0.0, list.viewport.y],
-            translation: [0.0, 0.0],
-            shape: 0,
-            _pad: 0,
-            color: [1.0; 4],
-            uv: [0.0, 0.0, 1.0, 1.0],
-        });
         // One extra quad: the background behind black bars (canvas_items mode)
         // or the scaled offscreen image (viewport mode).
         let extra = self.instances.len() as u32;
@@ -920,7 +1222,7 @@ impl Renderer {
             basis: [extra_size.x, 0.0, 0.0, extra_size.y],
             translation: [0.0, 0.0],
             shape: 0,
-            _pad: 0,
+            flags: 0,
             color: extra_color,
             uv: [0.0, 0.0, 1.0, 1.0],
         });
@@ -959,8 +1261,9 @@ impl Renderer {
             let mut pass = Self::begin_pass(&mut encoder, &targets.light.view, clear(half));
             pass.set_pipeline(&self.add_pipeline);
             pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+            self.bind_unused(&mut pass);
             pass.set_bind_group(0, &self.world_globals.1, &[]);
-            for &((texture, _, _), start, end) in &light_batches {
+            for &((texture, _, _, _), start, end) in &light_batches {
                 pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
                 pass.draw(0..6, start..end);
             }
@@ -972,6 +1275,7 @@ impl Renderer {
                 let transparent = wgpu::Color::TRANSPARENT;
                 let mut pass = Self::begin_pass(&mut encoder, &targets.scratch.view, transparent);
                 pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                self.bind_unused(&mut pass);
                 pass.set_bind_group(0, &self.world_globals.1, &[]);
                 pass.set_pipeline(&self.add_pipeline);
                 pass.set_bind_group(1, &self.textures[texture].bind_group, &[]);
@@ -987,36 +1291,22 @@ impl Renderer {
                     Self::begin_pass_with(&mut encoder, &targets.light.view, wgpu::LoadOp::Load);
                 pass.set_pipeline(&self.add_pipeline);
                 pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                self.bind_unused(&mut pass);
                 pass.set_bind_group(0, &self.screen_globals.1, &[]);
                 pass.set_bind_group(1, &targets.scratch.bind_group, &[]);
                 pass.draw(0..6, *compose..compose + 1);
             }
-
-            let transparent = wgpu::Color::TRANSPARENT;
-            let mut pass = Self::begin_pass(&mut encoder, &targets.world.view, transparent);
-            self.draw_batches(&mut pass, world, full_game, [0, 0]);
-            pass.set_scissor_rect(0, 0, game_size.0, game_size.1);
-            pass.set_pipeline(&self.multiply_pipeline);
-            pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-            pass.set_bind_group(0, &self.screen_globals.1, &[]);
-            pass.set_bind_group(1, &targets.light.bind_group, &[]);
-            pass.draw(0..6, cover..cover + 1);
         }
         if let Some(size) = render_size {
             self.ensure_offscreen(size);
         }
-        // Draws background layers, the lit world (if any) and the rest.
+        // Every item; lit ones read the light map.
+        let light_group = match (lighting, self.light_targets.as_ref()) {
+            (Some(_), Some(t)) => &t.light.bind_group,
+            _ => &self.textures[&TextureId::WHITE].bind_group,
+        };
         let draw_all = |pass: &mut wgpu::RenderPass<'_>, full: [u32; 4], offset: [u32; 2]| {
-            self.draw_batches(pass, before, full, offset);
-            if let (Some(_), Some(t)) = (lighting, self.light_targets.as_ref()) {
-                pass.set_scissor_rect(full[0], full[1], full[2], full[3]);
-                pass.set_pipeline(&self.premultiplied_pipeline);
-                pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-                pass.set_bind_group(0, &self.screen_globals.1, &[]);
-                pass.set_bind_group(1, &t.world.bind_group, &[]);
-                pass.draw(0..6, cover..cover + 1);
-            }
-            self.draw_batches(pass, after, full, offset);
+            self.draw_batches(pass, &batches, full, offset, &list.materials, light_group);
         };
 
         if render_size.is_some() {
@@ -1033,6 +1323,7 @@ impl Renderer {
             pass.set_viewport(rect_min.x, rect_min.y, rect_size.x, rect_size.y, 0.0, 1.0);
             pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+            self.bind_unused(&mut pass);
             pass.set_bind_group(0, &self.blit_globals.1, &[]);
             pass.set_bind_group(1, &offscreen.bind_group, &[]);
             pass.draw(0..6, extra..extra + 1);
@@ -1047,6 +1338,7 @@ impl Renderer {
             if bars {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                self.bind_unused(&mut pass);
                 pass.set_bind_group(0, &self.screen_globals.1, &[]);
                 pass.set_bind_group(1, &self.textures[&TextureId::WHITE].bind_group, &[]);
                 pass.draw(0..6, extra..extra + 1);

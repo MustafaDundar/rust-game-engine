@@ -143,6 +143,7 @@ cargo run --example stretch          # one 320x180 design in any window size; re
 cargo run --example ui               # settings screen: tabs, scrolling list, save slots, text field, check boxes
 cargo run --example dialogue         # NPC conversation: rich text, effects, typewriter, choices
 cargo run --example pathfinding      # AStarGrid2D maze: click to walk, slimes chase you
+cargo run --example shaders          # materials: flash, outline, dissolve, wave, blend modes
 cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -541,6 +542,45 @@ Whole-tile occluders merge: sides shared by two of them are dropped, so a wall o
 one shadow. In the `tilemap` example, N turns on night mode: torches (found through their
 `"light"` custom data) and the player's lantern cast soft shadows from the terrain.
 
+### Materials and shaders
+
+```rust
+// A custom fragment shader, like Godot's ShaderMaterial (WGSL instead of Godot's language).
+let flash = tree.materials.load_shader("shaders/flash.wgsl")?;
+let mat = tree.materials.add(Material::shader(flash));
+tree.add_child(root, Node::sprite("Hero", texture, vec2(64.0, 64.0)).with_material(mat));
+tree.materials.set_shader_parameter(mat, "flash", 0.8);       // hit!
+
+// Godot's CanvasItemMaterial: blend and light modes.
+let glow = tree.materials.add(Material::canvas_item(BlendMode::Add, LightMode::Unshaded));
+```
+
+```wgsl
+// shaders/flash.wgsl
+uniform flash: f32 = 0.0;
+uniform flash_color: vec4<f32> = vec4(1.0, 1.0, 1.0, 1.0);
+
+fn fragment(f: Fragment) -> vec4<f32> {
+    return vec4(mix(f.color.rgb, u.flash_color.rgb, u.flash), f.color.a);
+}
+```
+
+A shader is a `fragment` function with Godot's canvas_item built-ins in `f`: `uv`, `color`
+(texture × modulate), `modulate`, `time`, `screen_uv`, `texture_pixel_size` and `frag_coord`;
+the item's texture is `tex` / `samp`. `uniform name: type = default;` lines declare parameters
+(`f32`, `vec2<f32>`, `vec3<f32>`, `vec4<f32>`, up to 16), read as `u.name`. Shaders are
+checked with naga before they reach the GPU: a mistake is logged with its line and the item is
+drawn plainly instead of stopping the game. Blend modes are Godot's (Mix, Add, Sub, Mul,
+PremultAlpha, with Godot's blend factors) and light modes are Normal, Unshaded and LightOnly.
+Nodes take `use_parent_material`, and scene files take
+`material: (shader: "flash.wgsl", params: {"flash": [0.5]}, blend_mode: Add)`.
+
+Lighting now happens per item, as in Godot: each lit item multiplies its color by the light
+map as it is drawn, so unshaded items stay bright in the dark. The new `shaders` example is a
+gallery: hit flash, outline, dissolve, wave, grayscale, hue shift, additive glows and an
+unshaded slime when the lights go out. Not yet: vertex shaders, `SCREEN_TEXTURE`, and tweening
+shader parameters.
+
 ### Path finding
 
 ```rust
@@ -840,6 +880,7 @@ handler never runs while another script is mutably borrowed.
 - [x] Text selection and the clipboard in `LineEdit`
 - [x] `RichTextLabel` with BBCode, text effects and a typewriter
 - [x] Path finding: `AStarGrid2D` (with jump point search) and `AStar2D`
+- [x] Materials: custom WGSL fragment shaders with uniforms, Godot's blend and light modes
 - [ ] More UI widgets (`Tree`, `TextEdit`), themes
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
@@ -883,6 +924,7 @@ Desteklenenler:
 - Fizik eklemleri: pim (PinJoint2D, motor ve dönüş sınırı), yay (DampedSpringJoint2D), ray (GrooveJoint2D) — zincirler, sarkaçlar, yıkım topu
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
+- Materyaller ve shader'lar: Godot'daki `ShaderMaterial` gibi özel WGSL shader'lar (vuruş parlaması, dış çizgi, çözülme, dalga...) ve `CanvasItemMaterial` gibi karışım (Add, Sub, Mul) ve ışık modları (Unshaded) — `shaders` örneği
 - Yol bulma: Godot'daki gibi `AStarGrid2D` (köşegen modları, ağırlıklar, jump point search) ve `AStar2D`; tilemap'ten hazır ızgara (`pathfinding` örneği: labirentte kovalayan slime'lar)
 - Godot'daki gibi `RichTextLabel`: BBCode ile renkli, kalın, eğik, altı çizili yazı; dalga, sallanma, gökkuşağı, nabız, solma efektleri; daktilo gibi harf harf gösterme; tıklanabilir seçenekler (`dialogue` örneği: NPC konuşması)
 - Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi, metin seçme, kopyala/kes/yapıştır), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
@@ -903,6 +945,7 @@ cargo run --example stretch
 cargo run --example ui
 cargo run --example dialogue
 cargo run --example pathfinding
+cargo run --example shaders
 cargo run --example coin_collector
 cargo run --example showcase
 ```

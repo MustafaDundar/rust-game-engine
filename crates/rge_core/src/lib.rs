@@ -33,6 +33,7 @@ mod input;
 mod item_list;
 mod joints;
 mod lights;
+mod material;
 mod math;
 mod node;
 mod particles;
@@ -78,6 +79,10 @@ pub use input::{
 pub use item_list::{ItemList, ListItem, SelectMode};
 pub use joints::{Joint, JointKind};
 pub use lights::{CullMode, LightOccluder, PointLight, ShadowFilter};
+pub use material::{
+    BlendMode, LightMode, Material, MaterialId, Materials, RenderMaterials, Shader, ShaderId,
+    ShaderUniform, ShaderValue, UniformType,
+};
 pub use math::{Color, Transform2D};
 pub use node::{
     AnimatedSprite, Button, ButtonStyle, Node, NodeData, NodeKind, Shape2D, SpriteAnimation,

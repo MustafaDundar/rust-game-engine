@@ -14,10 +14,9 @@ wgpu.workspace = true
 bytemuck.workspace = true
 glam.workspace = true
 log.workspace = true
+# Checks material shaders before they reach the GPU (same version as wgpu's).
+naga = { version = "30.0.2", features = ["wgsl-in"] }
 
 # Browsers: WebGPU when available, otherwise WebGL2.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { workspace = true, features = ["webgl"] }
-
-[dev-dependencies]
-naga = { version = "30.0.2", features = ["wgsl-in"] }

@@ -89,6 +89,8 @@ pub struct SceneTree {
     pub input: Input,
     pub textures: Textures,
     pub fonts: Fonts,
+    /// Shaders and materials (Godot's `CanvasItemMaterial` / `ShaderMaterial`).
+    pub materials: crate::Materials,
     pub audio: Audio,
     /// Script types that scene files can refer to by name.
     pub scripts: crate::ScriptRegistry,
@@ -151,6 +153,8 @@ impl SceneTree {
             visible: true,
             z_index: 0,
             groups: Vec::new(),
+            material: crate::MaterialId::NONE,
+            use_parent_material: false,
             processing: true,
             anchor: None,
             meta: Default::default(),
@@ -181,6 +185,7 @@ impl SceneTree {
             input: Input::default(),
             textures: Textures::default(),
             fonts: Fonts::default(),
+            materials: crate::Materials::default(),
             audio: Audio::default(),
             scripts: crate::ScriptRegistry::default(),
             debug: crate::DebugOverlay::default(),
@@ -320,6 +325,8 @@ impl SceneTree {
             visible,
             z_index,
             groups,
+            material,
+            use_parent_material,
             script,
             children,
             connections,
@@ -332,6 +339,8 @@ impl SceneTree {
             visible,
             z_index,
             groups,
+            material,
+            use_parent_material,
             processing: true,
             anchor,
             meta,
@@ -1187,6 +1196,8 @@ impl SceneTree {
             screen: bool,
             /// Clip rectangle in viewport coordinates (inside a ScrollContainer).
             clip: Option<[f32; 4]>,
+            /// The node's material (its own, or its parent's with `use_parent_material`).
+            material: crate::MaterialId,
         }
         struct TextJob {
             order: usize,
@@ -1238,6 +1249,7 @@ impl SceneTree {
                 layer: 0,
                 screen: false,
                 clip: None,
+                material: crate::MaterialId::NONE,
             },
             false,
         )];
@@ -1288,6 +1300,7 @@ impl SceneTree {
                                     layer: parent.layer,
                                     screen_space: parent.screen,
                                     clip: parent.clip,
+                                    material: crate::MaterialId::NONE,
                                 },
                             ));
                         }
@@ -1302,9 +1315,15 @@ impl SceneTree {
                     layer,
                     screen: true,
                     clip: None,
+                    material: crate::MaterialId::NONE,
                 },
                 _ => Ctx2 {
                     z: parent.z + n.z_index,
+                    material: if n.use_parent_material {
+                        parent.material
+                    } else {
+                        n.material
+                    },
                     ..parent
                 },
             };
@@ -1321,6 +1340,7 @@ impl SceneTree {
                 layer: ctx.layer,
                 screen_space: ctx.screen,
                 clip: ctx.clip,
+                material: ctx.material,
             };
             let drawn = match &n.kind {
                 NodeKind::Sprite2D {
@@ -1950,6 +1970,7 @@ impl SceneTree {
                             layer: popup.layer,
                             screen_space: popup.screen,
                             clip: None,
+                            material: crate::MaterialId::NONE,
                         };
                         let count = o.items.len() as f32;
                         let panel = Vec2::new(o.size.x, o.size.y * count + 4.0);
@@ -2209,6 +2230,7 @@ impl SceneTree {
                 let (drawn, links, height) = self.draw_rich_text(&l, global, atlas, oversample);
                 for mut d in drawn {
                     d.z = ctx.z;
+                    d.material = ctx.material;
                     d.layer = ctx.layer;
                     d.screen_space = ctx.screen;
                     d.clip = ctx.clip;
@@ -2260,6 +2282,7 @@ impl SceneTree {
                             layer: job.ctx.layer,
                             screen_space: job.ctx.screen,
                             clip: job.ctx.clip,
+                            material: job.ctx.material,
                         },
                     ));
                 }
@@ -2280,6 +2303,8 @@ impl SceneTree {
             stretch: self.stretch,
             items,
             lighting: self.lighting(),
+            materials: self.materials.snapshot(),
+            time: self.time as f32,
         }
     }
 

@@ -198,6 +198,7 @@ impl SceneTree {
                         layer: 0,
                         screen_space: false,
                         clip: None,
+                        material: crate::MaterialId::NONE,
                     });
                 }
                 _ => {}
@@ -334,6 +335,7 @@ fn shadow_triangles(
             layer: 0,
             screen_space: false,
             clip: None,
+            material: crate::MaterialId::NONE,
         });
     }
 }

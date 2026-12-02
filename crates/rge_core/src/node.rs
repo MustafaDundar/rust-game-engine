@@ -447,6 +447,10 @@ pub struct NodeData {
     /// Draw order: higher values are drawn on top. Ties keep tree order.
     pub z_index: i32,
     pub groups: Vec<String>,
+    /// How it is drawn: blend and light modes, or a shader (Godot's `material`).
+    pub material: crate::MaterialId,
+    /// Use the parent's material instead (Godot's `use_parent_material`).
+    pub use_parent_material: bool,
     /// When false, `process`/`physics_process` are not called (Godot's process_mode).
     pub processing: bool,
     /// Offsets the position by `anchor * window size`, e.g. `(0.5, 1.0)` is the
@@ -506,6 +510,8 @@ pub struct Node {
     pub(crate) visible: bool,
     pub(crate) z_index: i32,
     pub(crate) groups: Vec<String>,
+    pub(crate) material: crate::MaterialId,
+    pub(crate) use_parent_material: bool,
     pub(crate) script: Option<Box<dyn Script>>,
     pub(crate) children: Vec<Node>,
     pub(crate) connections: Vec<(String, String, String)>,
@@ -522,6 +528,8 @@ impl Node {
             visible: true,
             z_index: 0,
             groups: Vec::new(),
+            material: crate::MaterialId::NONE,
+            use_parent_material: false,
             script: None,
             children: Vec::new(),
             connections: Vec::new(),
@@ -1436,6 +1444,18 @@ impl Node {
 
     pub fn with_rotation(mut self, radians: f32) -> Self {
         self.transform.rotation = radians;
+        self
+    }
+
+    /// Draws it with a material (Godot's `material`): see [`crate::Materials`].
+    pub fn with_material(mut self, material: crate::MaterialId) -> Self {
+        self.material = material;
+        self
+    }
+
+    /// Draws it with its parent's material (Godot's `use_parent_material`).
+    pub fn with_parent_material(mut self, on: bool) -> Self {
+        self.use_parent_material = on;
         self
     }
 

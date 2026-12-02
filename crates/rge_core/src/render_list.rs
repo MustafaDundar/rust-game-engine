@@ -32,6 +32,8 @@ pub struct DrawItem {
     /// Only the part inside this rectangle is drawn: `[min x, min y, max x,
     /// max y]` in viewport coordinates (a `ScrollContainer` clips its content).
     pub clip: Option<[f32; 4]>,
+    /// Blend mode, light mode or shader ([`crate::MaterialId::NONE`] for none).
+    pub material: crate::MaterialId,
 }
 
 impl DrawItem {
@@ -57,6 +59,10 @@ pub struct DrawList {
     /// 2D lighting of the world (not of `CanvasLayer`s), when the scene has a
     /// `CanvasModulate` or lights.
     pub lighting: Option<Lighting>,
+    /// The materials items refer to, and their shaders.
+    pub materials: crate::RenderMaterials,
+    /// Seconds since the game started (shaders' `time`).
+    pub time: f32,
 }
 
 /// What lights the world: each world pixel is its color times

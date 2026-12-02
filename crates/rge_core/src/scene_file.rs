@@ -470,6 +470,23 @@ pub struct TileSetDesc {
     pub occlusion_cull_mode: Option<crate::CullMode>,
 }
 
+/// A material: Godot's `CanvasItemMaterial` settings, or a `.wgsl` shader
+/// (see [`crate::Materials`]) with parameters, e.g.
+/// `material: (shader: "flash.wgsl", params: {"flash": [0.5]}, blend_mode: Add)`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialDesc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend_mode: Option<crate::BlendMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_mode: Option<crate::LightMode>,
+    /// Shader parameters: 1 to 4 numbers each.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, Vec<f32>>,
+}
+
 /// A legend entry: atlas coordinates `(x, y)` or a terrain name `"grass"`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -552,6 +569,11 @@ pub struct NodeDesc {
     pub z_index: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
+    /// How it is drawn: blend and light modes, or a shader with parameters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<MaterialDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_parent_material: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor: Option<(f32, f32)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1060,6 +1082,7 @@ impl PackedScene {
             add(&d.font);
             add(&d.stream);
             add(&d.tile_set.as_ref().map(|t| t.texture.clone()));
+            add(&d.material.as_ref().and_then(|m| m.shader.clone()));
             if let Some(inst) = &d.instance {
                 let path = base.join(inst);
                 if depth < 32
@@ -1165,6 +1188,34 @@ fn build(
     }
     if let Some(v) = desc.visible {
         node.visible = v;
+    }
+    if let Some(m) = &desc.material {
+        let mut material = crate::Material::canvas_item(
+            m.blend_mode.unwrap_or_default(),
+            m.light_mode.unwrap_or_default(),
+        );
+        if let Some(file) = &m.shader {
+            let path = base.join(file);
+            let id = tree
+                .materials
+                .load_shader(&path)
+                .map_err(|message| SceneError::Asset {
+                    path: path.clone(),
+                    message,
+                })?;
+            material.shader = Some(id);
+        }
+        for (k, v) in &m.params {
+            let mut value = [0.0; 4];
+            for (slot, x) in value.iter_mut().zip(v) {
+                *slot = *x;
+            }
+            material.params.insert(k.clone(), value);
+        }
+        node.material = tree.materials.add(material);
+    }
+    if let Some(u) = desc.use_parent_material {
+        node.use_parent_material = u;
     }
     if let Some(a) = desc.anchor {
         node.anchor = Some(v2(a));
@@ -1990,6 +2041,31 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
         scale: (t.scale != Vec2::ONE).then(|| t2(t.scale)),
         z_index: (n.z_index != 0).then_some(n.z_index),
         visible: (!n.visible).then_some(false),
+        material: tree.materials.get(n.material).map(|m| {
+            let shader = m.shader.and_then(|s| tree.materials.shader(s));
+            MaterialDesc {
+                shader: shader.and_then(|s| relative_asset(s.path.as_deref(), base)),
+                blend_mode: (m.blend_mode != crate::BlendMode::Mix).then_some(m.blend_mode),
+                light_mode: (m.light_mode != crate::LightMode::Normal).then_some(m.light_mode),
+                params: m
+                    .params
+                    .iter()
+                    .map(|(k, v)| {
+                        // As many numbers as the uniform has.
+                        let n = shader
+                            .and_then(|s| s.uniforms.iter().find(|u| &u.name == k))
+                            .map_or(4, |u| match u.ty {
+                                crate::UniformType::F32 => 1,
+                                crate::UniformType::Vec2 => 2,
+                                crate::UniformType::Vec3 => 3,
+                                crate::UniformType::Vec4 => 4,
+                            });
+                        (k.clone(), v[..n].to_vec())
+                    })
+                    .collect(),
+            }
+        }),
+        use_parent_material: n.use_parent_material.then_some(true),
         anchor: n.anchor.map(t2),
         groups: n.groups.clone(),
         meta: n

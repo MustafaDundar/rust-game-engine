@@ -160,6 +160,7 @@ impl SceneTree {
             layer: i32::MAX - 1,
             screen_space,
             clip: None,
+            material: crate::MaterialId::NONE,
         };
         if self.debug.show_collision {
             // Outlines stay ~1.5 screen pixels thick at any zoom.
@@ -461,6 +462,7 @@ impl SceneTree {
                     layer: i32::MAX,
                     screen_space: true,
                     clip: None,
+                    material: crate::MaterialId::NONE,
                 });
             }
             self.fonts.flush(&mut self.textures);
