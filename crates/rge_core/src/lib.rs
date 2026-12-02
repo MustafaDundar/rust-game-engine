@@ -19,6 +19,7 @@
 //! can be unit-tested headlessly.
 
 mod animation;
+mod animation_tree;
 mod astar;
 mod audio;
 mod body;
@@ -59,6 +60,11 @@ mod watch;
 pub use animation::{
     Animation, AnimationPlayer, AnimationProcess, Interpolation, Keyframe, LoopMode, Track,
     TrackKind, UpdateMode,
+};
+pub use animation_tree::{
+    AdvanceMode, AnimationNode, AnimationNodeAnimation, AnimationTree, BlendPoint1D, BlendPoint2D,
+    BlendSpace1D, BlendSpace2D, BlendSpaceMode, PlayMode, State, StateMachine,
+    StateMachinePlayback, StateMachineTransition, SwitchMode, SyncMode, Transition,
 };
 pub use astar::{AStar2D, AStarGrid2D, CellShape, DiagonalMode, Heuristic};
 pub use audio::{
@@ -116,10 +122,11 @@ pub use watch::FileWatcher;
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Animation, AnimationPlayer, Camera, Color, ConfigFile, ContentScale, Ctx, CullMode,
-        Curve2D, Ease, FontId, GamepadAxis, GamepadButton, HAlign, IVec2, Input, Key, LineCap,
-        LineJoint, LoopMode, MouseButton, Node, NodeId, NodeKind, RayHit, RayQuery, ScaleMode,
-        SceneTree, Script, Shape2D, SoundId, StretchAspect, StretchMode, TextureId, TouchPhase,
+        Animation, AnimationNode, AnimationPlayer, AnimationTree, BlendSpace1D, BlendSpace2D,
+        Camera, Color, ConfigFile, ContentScale, Ctx, CullMode, Curve2D, Ease, FontId, GamepadAxis,
+        GamepadButton, HAlign, IVec2, Input, Key, LineCap, LineJoint, LoopMode, MouseButton, Node,
+        NodeId, NodeKind, RayHit, RayQuery, ScaleMode, SceneTree, Script, Shape2D, SoundId,
+        StateMachine, StateMachineTransition, StretchAspect, StretchMode, TextureId, TouchPhase,
         TouchVisibility, Trans, Transform2D, Variant, Vec2, ivec2, synth, vec2,
     };
 }

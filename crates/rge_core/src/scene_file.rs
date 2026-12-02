@@ -820,6 +820,22 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process_callback: Option<crate::AnimationProcess>,
 
+    // AnimationTree (also uses `library`, `root_node` and `process_callback`)
+    /// The tree's root node: `StateMachine((states: {...}, transitions: [...]))`,
+    /// `BlendSpace1D(...)`, `BlendSpace2D(...)` or `Animation((animation: "idle"))`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree_root: Option<crate::AnimationNode>,
+    /// Path to the `AnimationPlayer` whose library the tree uses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anim_player: Option<String>,
+    /// Initial parameters: `{"conditions/on_floor": true, "Move/blend_position": 0.0}`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, MetaValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deterministic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+
     // RayCast2D
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_position: Option<(f32, f32)>,
@@ -1768,6 +1784,23 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             p.process_callback = d.process_callback.unwrap_or_default();
             NodeKind::AnimationPlayer(Box::new(p))
         }
+        "AnimationTree" => {
+            let mut t = crate::AnimationTree::new(d.tree_root.clone().unwrap_or_default());
+            for (name, a) in &d.library {
+                t.add_animation(name, a.to_animation(&d.name)?);
+            }
+            t.anim_player = d.anim_player.clone();
+            if let Some(r) = &d.root_node {
+                t.root_node = r.clone();
+            }
+            for (k, v) in &d.parameters {
+                t.set(k, Variant::from(v));
+            }
+            t.deterministic = d.deterministic.unwrap_or(true);
+            t.active = d.active.unwrap_or(true);
+            t.process_callback = d.process_callback.unwrap_or_default();
+            NodeKind::AnimationTree(Box::new(t))
+        }
         "RayCast2D" => {
             let mut r = crate::RayCast::default();
             r.target_position = d.target_position.map(v2).unwrap_or(r.target_position);
@@ -2513,6 +2546,26 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.freeze = b.freeze.then_some(true);
             d.can_sleep = (!b.can_sleep).then_some(false);
             d.contact_monitor = b.contact_monitor.then_some(true);
+        }
+        NodeKind::AnimationTree(t) => {
+            d.tree_root = Some(t.tree_root.clone());
+            d.library = t
+                .animation_names()
+                .filter_map(|n| {
+                    t.animation(n)
+                        .map(|a| (n.to_owned(), KeyframeAnimationDesc::from_animation(a)))
+                })
+                .collect();
+            d.anim_player = t.anim_player.clone();
+            d.root_node = (t.root_node != "..").then(|| t.root_node.clone());
+            d.parameters = t
+                .parameters()
+                .filter_map(|(k, v)| MetaValue::from_variant(v).map(|m| (k.to_owned(), m)))
+                .collect();
+            d.deterministic = (!t.deterministic).then_some(false);
+            d.active = (!t.active).then_some(false);
+            d.process_callback =
+                (t.process_callback != crate::AnimationProcess::Idle).then_some(t.process_callback);
         }
         NodeKind::AnimationPlayer(p) => {
             d.library = p

@@ -29,7 +29,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   groups, reparenting, deferred `queue_free`, and Godot-style unique names (`Coin`, `Coin2`, …)
 - **Built-in nodes**: `Node`, `Node2D`, `Sprite2D`, `AnimatedSprite2D`, `ColorRect`, `Circle2D`,
   `Label`, `Button`, `Camera2D`, `CanvasLayer`, `Area2D`, `StaticBody2D`, `CharacterBody2D`,
-  `RigidBody2D`, `RayCast2D`, `AnimationPlayer`, `CPUParticles2D`, `Timer`, `AudioStreamPlayer`
+  `RigidBody2D`, `RayCast2D`, `AnimationPlayer`, `AnimationTree`, `CPUParticles2D`, `Timer`,
+  `AudioStreamPlayer`
 - **Scene files**: the engine's version of Godot's `.tscn` and `PackedScene`. You describe a tree
   in a readable RON file and load it with `tree.load_scene(parent, "level.ron")`. Scenes can be
   instanced inside other scenes, and a live tree can be saved back with `PackedScene::pack`.
@@ -88,6 +89,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   tracks that call script functions. Nearest, linear and cubic interpolation, Godot's per-key
   easing curve, linear and ping-pong loops, `play_backwards`, `pause`, `seek`, `queue`,
   `autoplay` and Godot's signals. Animations can be written in scene files
+- **AnimationTree**: Godot's state machine (travel, conditions, cross-fades, at-end
+  transitions, priorities, nested machines) and 1D/2D blend spaces that blend animations
 - **Ray casts**: a `RayCast2D` node updates every physics frame like Godot's. `intersect_ray`
   and `intersect_point` query the world directly, with masks, exclusions, areas and
   `hit_from_inside`
@@ -144,6 +147,7 @@ cargo run --example ui               # settings screen: tabs, scrolling list, sa
 cargo run --example dialogue         # NPC conversation: rich text, effects, typewriter, choices
 cargo run --example pathfinding      # AStarGrid2D maze: click to walk, slimes chase you
 cargo run --example shaders          # materials: flash, outline, dissolve, wave, blend modes
+cargo run --example animation_tree   # knight: state machine, walk/run blend space, look at the mouse
 cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -581,6 +585,43 @@ gallery: hit flash, outline, dissolve, wave, grayscale, hue shift, additive glow
 unshaded slime when the lights go out. Not yet: vertex shaders, `SCREEN_TEXTURE`, and tweening
 shader parameters.
 
+### AnimationTree
+
+```rust
+// Idle, walk and run blended by speed; feet stay in step (cyclic sync).
+let moving = BlendSpace1D::new(0.0, 1.0)
+    .with_point("idle", 0.0).with_point("walk", 0.45).with_point("run", 1.0)
+    .with_sync_mode(SyncMode::CyclicMutable);
+let sm = StateMachine::new()
+    .with_state("Move", moving)
+    .with_state("Jump", AnimationNode::animation("jump"))
+    .with_state("Attack", AnimationNode::animation("attack"))
+    .with_transition("Start", "Move", StateMachineTransition::auto())
+    .with_transition("Move", "Jump", StateMachineTransition::new().with_condition("jumping").with_xfade(0.1))
+    .with_transition("Move", "Attack", StateMachineTransition::new())
+    .with_transition("Attack", "Move", StateMachineTransition::at_end().with_xfade(0.15));
+let mut anim_tree = AnimationTree::new(sm);          // or .with_anim_player("../Player")
+// ... add the animations, then each frame:
+let t = tree.animation_tree_mut(id).unwrap();
+t.set("parameters/Move/blend_position", speed / RUN_SPEED);
+t.set("parameters/conditions/jumping", !on_floor && velocity.y < 0.0);
+t.playback_mut("").travel("Attack");                 // the cheapest route of transitions
+```
+
+Like Godot, the tree reads its animations from its own library or from an `AnimationPlayer`,
+and is driven by parameters: blend positions, advance conditions and the state machine's
+playback (`travel`, `start`, `next`, `stop`, and the current state, fading state and travel
+path). Transitions switch immediately, in sync (keeping the position) or at the end of the
+current animation, with a cross-fade and an ease curve. Blend spaces interpolate, or play the
+closest point (discrete, with or without carrying the position), and keep inactive animations
+frozen, running, or time-scaled into one cycle. 2D blend spaces are triangulated with Delaunay.
+Blending is deterministic by default: properties no active animation touches go back to their
+`RESET` pose. Signals: `state_started`, `state_finished`, `animation_started`,
+`animation_finished`; method tracks still call scripts. A new `"frame"` track property drives
+an `AnimatedSprite2D`'s sheet cell for frame-by-frame animation. Scene files take
+`type: "AnimationTree"` with a `tree_root`. Not yet: BlendTree nodes (Add2, OneShot, …),
+grouped state machines and advance expressions.
+
 ### Path finding
 
 ```rust
@@ -874,6 +915,8 @@ handler never runs while another script is mutably borrowed.
 - [x] `PinJoint2D` (limits, motor), `DampedSpringJoint2D`, `GrooveJoint2D`
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
 - [x] `AnimationPlayer` with value and method tracks
+- [x] `AnimationTree`: state machines, 1D/2D blend spaces
+- [ ] `AnimationTree` blend trees (Add2, OneShot, TimeScale)
 - [x] 2D lighting: `CanvasModulate`, `PointLight2D` and `LightOccluder2D` shadows
 - [x] Soft shadows (PCF5 / PCF13) and tiles that block light
 - [ ] Normal maps, `DirectionalLight2D`
@@ -919,6 +962,7 @@ Desteklenenler:
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
 - Godot'daki gibi `AnimationPlayer`: anahtar karelerle (keyframe) konum, dönüş, boyut ve renk animasyonu, belirli anlarda fonksiyon çağırma
+- Godot'daki gibi `AnimationTree`: durum makinesi (Boşta/Yürü/Zıpla/Düş/Saldır), koşullu ve yumuşak geçişler (cross-fade), animasyon bitince geçiş, `travel` ile en kısa yoldan duruma gitme; hıza göre boşta-yürü-koş karışımı (BlendSpace1D) ve fareye bakan kafa (BlendSpace2D) — `animation_tree` örneği
 - Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
 - Gerçek fizik (RigidBody2D): kutular, toplar ve çokgen kayalar düşer, üst üste durur, devrilir, yuvarlanır, seker
 - Fizik eklemleri: pim (PinJoint2D, motor ve dönüş sınırı), yay (DampedSpringJoint2D), ray (GrooveJoint2D) — zincirler, sarkaçlar, yıkım topu
@@ -946,6 +990,7 @@ cargo run --example ui
 cargo run --example dialogue
 cargo run --example pathfinding
 cargo run --example shaders
+cargo run --example animation_tree
 cargo run --example coin_collector
 cargo run --example showcase
 ```

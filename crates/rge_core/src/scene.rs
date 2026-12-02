@@ -747,6 +747,7 @@ impl SceneTree {
         // Like Godot, rays update before `physics_process` reads them.
         self.update_raycasts();
         self.update_animation_players(crate::AnimationProcess::Physics, delta);
+        self.update_animation_trees(crate::AnimationProcess::Physics, delta);
         for id in self.active_nodes() {
             if self.node(id).is_some_and(|n| !n.queued_for_free) {
                 self.call_script(id, |s, ctx| s.physics_process(ctx, delta));
@@ -787,6 +788,7 @@ impl SceneTree {
         }
         self.touch_controls_done = false;
         self.update_animation_players(crate::AnimationProcess::Idle, delta);
+        self.update_animation_trees(crate::AnimationProcess::Idle, delta);
         self.flush_signals();
         for id in self.active_nodes() {
             if self.node(id).is_some_and(|n| !n.queued_for_free) {

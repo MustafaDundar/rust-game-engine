@@ -234,7 +234,7 @@ impl Animation {
 }
 
 /// Godot's `ease(x, curve)`.
-fn ease_curve(x: f32, c: f32) -> f32 {
+pub(crate) fn ease_curve(x: f32, c: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     if c > 0.0 {
         if c < 1.0 {
@@ -289,7 +289,7 @@ fn cubic(pre: TweenValue, a: TweenValue, b: TweenValue, post: TweenValue, w: f32
 }
 
 /// A value track's value at time `t` (already inside `0..=length`).
-fn sample(
+pub(crate) fn sample(
     keys: &[Keyframe],
     interpolation: Interpolation,
     update: UpdateMode,
@@ -380,7 +380,7 @@ pub enum AnimationProcess {
 /// `animation_changed` and `current_animation_changed`, like Godot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimationPlayer {
-    animations: BTreeMap<String, Animation>,
+    pub(crate) animations: BTreeMap<String, Animation>,
     /// Played as soon as the player is processed for the first time.
     pub autoplay: Option<String>,
     pub speed_scale: f32,

@@ -121,11 +121,12 @@ impl AnimatedSprite {
 
     /// Texture coordinates of the frame being shown.
     pub fn frame_uv(&self) -> [f32; 4] {
-        let cell = self
-            .current()
-            .and_then(|a| a.frames.get(self.frame))
-            .copied()
-            .unwrap_or(0);
+        // With no current animation, `frame` is the sheet cell (as Godot's
+        // Sprite2D.frame), so an AnimationPlayer can key it directly.
+        let cell = match self.current() {
+            Some(a) => a.frames.get(self.frame).copied().unwrap_or(0),
+            None => self.frame as u32,
+        };
         let (h, v) = (self.hframes.max(1), self.vframes.max(1));
         let (col, row) = (cell % h, (cell / h).min(v - 1));
         let (w, hh) = (1.0 / h as f32, 1.0 / v as f32);
@@ -285,6 +286,9 @@ pub enum NodeKind {
     RayCast2D(Box<crate::RayCast>),
     /// Plays keyframe animations on other nodes (see [`crate::AnimationPlayer`]).
     AnimationPlayer(Box<crate::AnimationPlayer>),
+    /// Blends animations through state machines and blend spaces (see
+    /// [`crate::AnimationTree`]).
+    AnimationTree(Box<crate::AnimationTree>),
     /// Emits `timeout` every `wait_time` seconds (once if `one_shot`).
     Timer {
         wait_time: f32,
@@ -394,6 +398,7 @@ impl NodeKind {
             NodeKind::RigidBody2D(_) => "RigidBody2D",
             NodeKind::RayCast2D(_) => "RayCast2D",
             NodeKind::AnimationPlayer(_) => "AnimationPlayer",
+            NodeKind::AnimationTree(_) => "AnimationTree",
             NodeKind::Timer { .. } => "Timer",
             NodeKind::Label { .. } => "Label",
             NodeKind::CanvasLayer { .. } => "CanvasLayer",
@@ -830,6 +835,13 @@ impl Node {
     /// relative to its parent, so add it as a child of the node it animates.
     pub fn animation_player(name: impl Into<String>, player: crate::AnimationPlayer) -> Self {
         Self::new(name, NodeKind::AnimationPlayer(Box::new(player)))
+    }
+
+    /// Godot's `AnimationTree`: blends animations through a
+    /// [`crate::StateMachine`] or blend spaces. Track paths are relative to
+    /// its parent, or to the `root_node` of the `AnimationPlayer` it uses.
+    pub fn animation_tree(name: impl Into<String>, tree: crate::AnimationTree) -> Self {
+        Self::new(name, NodeKind::AnimationTree(Box::new(tree)))
     }
 
     /// Runs `f` on the `RayCast` of a ray cast node (mask, exceptions…).

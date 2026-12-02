@@ -234,7 +234,7 @@ impl TweenValue {
 }
 
 /// Animatable node properties, named like Godot's property paths.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TweenProperty {
     /// `"position"` (Vec2)
     Position,
@@ -260,6 +260,9 @@ pub enum TweenProperty {
     VisibleCharacters,
     /// `"visible_ratio"` (float): 0..1 of a `RichTextLabel`'s text shown (a typewriter)
     VisibleRatio,
+    /// `"frame"` (float, rounded down): the frame of an `AnimatedSprite2D`. With no
+    /// current animation it is the sheet cell, for frame-by-frame keyframe animation.
+    Frame,
 }
 
 impl TweenProperty {
@@ -277,6 +280,7 @@ impl TweenProperty {
             "progress_ratio" => Self::ProgressRatio,
             "visible_characters" => Self::VisibleCharacters,
             "visible_ratio" => Self::VisibleRatio,
+            "frame" => Self::Frame,
             _ => return None,
         })
     }
@@ -310,6 +314,10 @@ impl TweenProperty {
             Self::ModulateAlpha => Self::color_mut(node)?.a.into(),
             Self::Energy => match &node.kind {
                 NodeKind::PointLight2D(l) => l.energy.into(),
+                _ => return None,
+            },
+            Self::Frame => match &node.kind {
+                NodeKind::AnimatedSprite2D(s) => (s.frame as f32).into(),
                 _ => return None,
             },
             Self::VisibleCharacters | Self::VisibleRatio => {
@@ -353,6 +361,11 @@ impl TweenProperty {
             (Self::ModulateAlpha, TweenValue::Float(a)) => {
                 if let Some(color) = Self::color_mut(node) {
                     color.a = a;
+                }
+            }
+            (Self::Frame, TweenValue::Float(v)) => {
+                if let NodeKind::AnimatedSprite2D(s) = &mut node.kind {
+                    s.frame = v.max(0.0).floor() as usize;
                 }
             }
             (Self::Energy, TweenValue::Float(v)) => {
