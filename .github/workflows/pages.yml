@@ -1,7 +1,7 @@
-# Publishes the browser demos (tools/build_web.sh) to GitHub Pages.
-# Runs only when started by hand (Actions -> "Web demos" -> Run workflow).
-# It turns Pages on (source "GitHub Actions") if it is off; if the token may
-# not do that, set Settings -> Pages -> Source to "GitHub Actions" by hand.
+# Another way to publish the browser demos: as a Pages artifact. CI already
+# publishes them to the gh-pages branch on every push to main; use this only
+# with Settings -> Pages -> Source set to "GitHub Actions", started by hand
+# (Actions -> "Web demos" -> Run workflow).
 name: Web demos
 
 on:

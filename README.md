@@ -7,6 +7,9 @@ RGE is a small, open-source 2D game engine written in Rust. If you have used God
 feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with `ready` /
 `process` / `physics_process` callbacks, and connect nodes with **signals**.
 
+**Try it in the browser:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
+(13 demos, built and published by CI on every push).
+
 | Tilemap (auto-tiled terrain, painted with the mouse, hot reloaded) | Debug overlay: F3 stats, F4 collision shapes |
 |---|---|
 | ![Tilemap demo](docs/tilemap.png) | ![Debug overlay](docs/debug_overlay.png) |
@@ -159,6 +162,10 @@ headers and your distribution's Vulkan or GL drivers, for example
 `sudo apt install libasound2-dev libudev-dev mesa-vulkan-drivers`.
 
 ### In the browser
+
+The demos are online at [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/):
+every push to `main` builds them and publishes them to the `gh-pages` branch. To build them
+yourself:
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -1017,6 +1024,10 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 RGE, Rust ile yazılmış, Godot'dan esinlenen açık kaynaklı bir 2D oyun motorudur. Oyunlar
 düğümlerden (node) oluşan bir sahne ağacıyla kurulur. Düğümlere `ready`, `process` ve
 `physics_process` çağrıları alan script'ler eklenir, düğümler birbiriyle sinyallerle konuşur.
+
+**Tarayıcıda dene:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
+(13 demo; her güncellemede CI tarafından otomatik yayınlanır).
+
 Desteklenenler:
 
 - Türkçe karakterli yazı

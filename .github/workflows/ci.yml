@@ -41,6 +41,9 @@ jobs:
   web:
     name: web (wasm32)
     runs-on: ubuntu-latest
+    permissions:
+      # To publish the demos to the gh-pages branch (GitHub Pages).
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -58,6 +61,26 @@ jobs:
         with:
           name: web-demos
           path: dist/web
+      # Pushes to main publish the demos to GitHub Pages (the gh-pages branch).
+      - name: Publish to GitHub Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git clone -q --depth 1 --branch gh-pages "$url" pages; then
+            find pages -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          else
+            git init -q -b gh-pages pages
+          fi
+          cp -r dist/web/. pages/
+          touch pages/.nojekyll
+          cd pages
+          git add -A
+          git commit -q -m "Web demos for ${GITHUB_SHA::7}" || exit 0
+          git push -q "$url" gh-pages
 
   android:
     name: android (APK)
