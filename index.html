@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RGE web demos</title>
+  <style>
+    body { margin: 0; background: #101418; color: #cfd8dc; font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 880px; margin: 0 auto; padding: 32px 20px; }
+    h1 { margin: 0 0 4px; color: #fff; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px;
+            margin-top: 24px; }
+    a.card { display: block; padding: 18px; border-radius: 10px; background: #1b232b; color: inherit;
+             text-decoration: none; border: 1px solid #263238; }
+    a.card:hover { border-color: #80cbc4; }
+    a.card b { display: block; color: #fff; font-size: 18px; margin-bottom: 4px; }
+    a { color: #80cbc4; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>RGE in the browser</h1>
+    <p>A small Godot-inspired 2D engine written in Rust, compiled to WebAssembly.
+       Runs on WebGPU when available and falls back to WebGL2.
+       <a href="https://github.com/MustafaDundar/rust-game-engine">Source on GitHub</a></p>
+    <div class="grid">
+      <a class="card" href="platformer/"><b>Platformer</b>CharacterBody2D, move_and_slide, one-way and moving platforms, tweens, menu.</a>
+      <a class="card" href="physics/"><b>Physics</b>RigidBody2D boxes, balls and rocks; polygons, joints, a wrecking ball.</a>
+      <a class="card" href="navigation/"><b>Navigation</b>A navigation mesh baked around walls, agents that follow paths and avoid each other.</a>
+      <a class="card" href="animation_tree/"><b>AnimationTree</b>A state machine with cross-fades and conditions, plus 1D and 2D blend spaces.</a>
+      <a class="card" href="shaders/"><b>Shaders</b>Materials: WGSL fragment shaders with uniforms, blend modes, unshaded items.</a>
+      <a class="card" href="pathfinding/"><b>Path Finding</b>AStarGrid2D over a TileMapLayer maze: slimes chase you; build walls to block them.</a>
+      <a class="card" href="ui/"><b>UI</b>A settings screen: TabContainer, ItemList, ScrollContainer, LineEdit, OptionButton, sliders.</a>
+      <a class="card" href="dialogue/"><b>Dialogue</b>RichTextLabel: BBCode, wave / shake / rainbow effects, a typewriter, [url] choices.</a>
+      <a class="card" href="tilemap/"><b>Tilemap</b>TileMapLayer with terrain auto-tiling, camera limits and shake, tile painting.</a>
+      <a class="card" href="scene_file/"><b>Scene Files</b>A level loaded from RON scene files, sub-scenes and CPU particles.</a>
+      <a class="card" href="stretch/"><b>Stretch Modes</b>One 320×180 pixel-art design filling any window: Godot's stretch modes.</a>
+      <a class="card" href="coin_collector/"><b>Coin Collector</b>Signals, timers, Area2D, groups, Camera2D, HUD, generated sounds.</a>
+      <a class="card" href="showcase/"><b>Showcase</b>Text, AnimatedSprite2D, mouse input and camera zoom.</a>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Tilemap — RGE</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #101418; color: #cfd8dc;
+                 font: 15px/1.4 system-ui, sans-serif; }
+    body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    canvas#rge { display: block; outline: none; max-width: 100vw; max-height: 100vh;
+                 background: #000; touch-action: none; }
+    /* Games with a stretch mode fill the browser window. */
+    body.fill canvas#rge { width: 100vw; height: 100vh; }
+    body.fill { overflow: hidden; overscroll-behavior: none; }
+    body.fill #hint { background: rgba(0, 0, 0, .5); color: #fff; padding: 4px 0; bottom: 0;
+                      transition: opacity 1s; }
+    body.fill #hint.gone { opacity: 0; pointer-events: none; }
+    /* Phones: the game has its own touch controls; keep the corners free. */
+    @media (pointer: coarse) { body.fill #hint { display: none; } }
+    #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+              pointer-events: none; }
+    #status.error { color: #ff8a80; white-space: pre-wrap; padding: 2em; text-align: center; }
+    #hint { position: fixed; bottom: 8px; width: 100%; text-align: center; opacity: .6; font-size: 13px; }
+    a { color: #80cbc4; }
+  </style>
+</head>
+<body class="">
+  <canvas id="rge" tabindex="0"></canvas>
+  <div id="status">Loading…</div>
+  <div id="hint">A/D to run · Space to jump · N night · click to paint tiles · F3/F4 debug · <a href="../">all demos</a></div>
+  <script type="module">
+    import init from "./game.js";
+    const status = document.getElementById("status");
+    const canvas = document.getElementById("rge");
+    // Keyboard input goes to the focused canvas.
+    canvas.addEventListener("pointerdown", () => canvas.focus());
+    // In full-window mode the hint fades out so it does not cover the game.
+    if (document.body.classList.contains("fill")) {
+      setTimeout(() => document.getElementById("hint").classList.add("gone"), 6000);
+    }
+    try {
+      await init();
+      status.remove();
+      canvas.focus();
+    } catch (e) {
+      status.className = "error";
+      status.textContent = "Could not start the game:\n" + e;
+      console.error(e);
+    }
+  </script>
+</body>
+</html>
