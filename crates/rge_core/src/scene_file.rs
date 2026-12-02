@@ -1039,6 +1039,37 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<bool>,
 
+    // Navigation
+    /// Walkable outlines of a NavigationRegion2D (inner outlines are holes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outlines: Vec<Vec<(f32, f32)>>,
+    /// Distance kept from walls when baking (region) or the agent's size for
+    /// avoidance (agent); an obstacle uses `radius`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_radius: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation_layers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enter_cost: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub travel_cost: Option<f32>,
+    /// Bakes the region from the scene (minus static bodies and obstacles).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bake_on_ready: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avoidance_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_speed: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_desired_distance: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_desired_distance: Option<f32>,
+    /// A NavigationObstacle2D's `points` are cut from baked navigation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub affect_navigation_mesh: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carve_navigation_mesh: Option<bool>,
+
     // RayCast2D
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_position: Option<(f32, f32)>,
@@ -1814,6 +1845,44 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             l.end_cap_mode = d.end_cap_mode.unwrap_or_default();
             NodeKind::Line2D(Box::new(l))
         }
+        "NavigationRegion2D" => {
+            let mut nav =
+                crate::NavigationPolygon::new().with_agent_radius(d.agent_radius.unwrap_or(10.0));
+            for o in &d.outlines {
+                nav.add_outline(o.iter().map(|p| v2(*p)).collect());
+            }
+            nav.bake();
+            let mut r = crate::NavigationRegion::new(nav);
+            r.enabled = d.enabled.unwrap_or(true);
+            r.navigation_layers = d.navigation_layers.unwrap_or(1);
+            r.enter_cost = d.enter_cost.unwrap_or(0.0);
+            r.travel_cost = d.travel_cost.unwrap_or(1.0);
+            r.bake_on_ready = d.bake_on_ready.unwrap_or(false);
+            NodeKind::NavigationRegion2D(Box::new(r))
+        }
+        "NavigationAgent2D" => {
+            let mut a = crate::NavigationAgent::new();
+            a.avoidance_enabled = d.avoidance_enabled.unwrap_or(false);
+            a.radius = d.agent_radius.unwrap_or(a.radius);
+            a.max_speed = d.max_speed.unwrap_or(a.max_speed);
+            a.path_desired_distance = d.path_desired_distance.unwrap_or(a.path_desired_distance);
+            a.target_desired_distance = d
+                .target_desired_distance
+                .unwrap_or(a.target_desired_distance);
+            a.navigation_layers = d.navigation_layers.unwrap_or(1);
+            NodeKind::NavigationAgent2D(Box::new(a))
+        }
+        "NavigationObstacle2D" => {
+            let mut o = crate::NavigationObstacle {
+                radius: d.radius.unwrap_or(0.0),
+                vertices: points(),
+                ..Default::default()
+            };
+            o.avoidance_enabled = d.avoidance_enabled.unwrap_or(true);
+            o.affect_navigation_mesh = d.affect_navigation_mesh.unwrap_or(!o.vertices.is_empty());
+            o.carve_navigation_mesh = d.carve_navigation_mesh.unwrap_or(false);
+            NodeKind::NavigationObstacle2D(Box::new(o))
+        }
         "CollisionPolygon2D" => {
             let mut c = crate::CollisionPolygon::new(points());
             c.disabled = d.disabled.unwrap_or(false);
@@ -2570,6 +2639,38 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.begin_cap_mode =
                 (l.begin_cap_mode != crate::LineCap::None).then_some(l.begin_cap_mode);
             d.end_cap_mode = (l.end_cap_mode != crate::LineCap::None).then_some(l.end_cap_mode);
+        }
+        NodeKind::NavigationRegion2D(r) => {
+            let nav = &r.navigation_polygon;
+            d.outlines = nav
+                .outlines()
+                .iter()
+                .map(|o| o.iter().map(|p| t2(*p)).collect())
+                .collect();
+            d.agent_radius = Some(nav.agent_radius);
+            d.enabled = (!r.enabled).then_some(false);
+            d.navigation_layers = (r.navigation_layers != 1).then_some(r.navigation_layers);
+            d.enter_cost = (r.enter_cost != 0.0).then_some(r.enter_cost);
+            d.travel_cost = (r.travel_cost != 1.0).then_some(r.travel_cost);
+            d.bake_on_ready = r.bake_on_ready.then_some(true);
+        }
+        NodeKind::NavigationAgent2D(a) => {
+            let def = crate::NavigationAgent::new();
+            d.avoidance_enabled = a.avoidance_enabled.then_some(true);
+            d.agent_radius = (a.radius != def.radius).then_some(a.radius);
+            d.max_speed = (a.max_speed != def.max_speed).then_some(a.max_speed);
+            d.path_desired_distance = (a.path_desired_distance != def.path_desired_distance)
+                .then_some(a.path_desired_distance);
+            d.target_desired_distance = (a.target_desired_distance != def.target_desired_distance)
+                .then_some(a.target_desired_distance);
+            d.navigation_layers = (a.navigation_layers != 1).then_some(a.navigation_layers);
+        }
+        NodeKind::NavigationObstacle2D(o) => {
+            d.radius = (o.radius != 0.0).then_some(o.radius);
+            d.points = o.vertices.iter().map(|p| t2(*p)).collect();
+            d.avoidance_enabled = (!o.avoidance_enabled).then_some(false);
+            d.affect_navigation_mesh = Some(o.affect_navigation_mesh);
+            d.carve_navigation_mesh = o.carve_navigation_mesh.then_some(true);
         }
         NodeKind::CollisionPolygon2D(c) => {
             d.points = c.polygon().iter().map(|q| t2(*q)).collect();

@@ -36,6 +36,7 @@ mod joints;
 mod lights;
 mod material;
 mod math;
+mod navigation;
 mod node;
 mod particles;
 mod physics;
@@ -91,6 +92,10 @@ pub use material::{
     ShaderUniform, ShaderValue, UniformType,
 };
 pub use math::{Color, Transform2D};
+pub use navigation::{
+    NavigationAgent, NavigationObstacle, NavigationPolygon, NavigationRegion, NavigationServer,
+    NavigationSourceGeometry, NavigationSourceMode, PathPostProcessing,
+};
 pub use node::{
     AnimatedSprite, Button, ButtonStyle, Node, NodeData, NodeKind, Shape2D, SpriteAnimation,
 };

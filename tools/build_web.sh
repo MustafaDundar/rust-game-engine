@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 
 OUT=${OUT:-dist/web}
 PROFILE=web
-ALL=(platformer physics animation_tree shaders pathfinding ui dialogue tilemap scene_file stretch coin_collector showcase)
+ALL=(platformer physics navigation animation_tree shaders pathfinding ui dialogue tilemap scene_file stretch coin_collector showcase)
 if [ "$#" -gt 0 ]; then EXAMPLES=("$@"); else EXAMPLES=("${ALL[@]}"); fi
 
 title_of() {
@@ -32,6 +32,7 @@ title_of() {
     pathfinding) echo "Path Finding" ;;
     shaders) echo "Shaders" ;;
     animation_tree) echo "AnimationTree" ;;
+    navigation) echo "Navigation" ;;
     *) echo "$1" ;;
   esac
 }
@@ -49,6 +50,7 @@ hint_of() {
     pathfinding) echo "click to walk · right click: wall on/off · D: diagonals · J: jump points" ;;
     shaders) echo "click a slime to flash it · Space: dissolve · L: lights out" ;;
     animation_tree) echo "←/→ move · Shift: run · Space: jump · X or click: attack · mouse: look" ;;
+    navigation) echo "click: send the crowd · right click / S: scatter · A: avoidance · N: mesh · P: paths" ;;
     *) echo "" ;;
   esac
 }
@@ -66,6 +68,7 @@ blurb_of() {
     pathfinding) echo "AStarGrid2D over a TileMapLayer maze: slimes chase you; build walls to block them." ;;
     shaders) echo "Materials: WGSL fragment shaders with uniforms, blend modes, unshaded items." ;;
     animation_tree) echo "A state machine with cross-fades and conditions, plus 1D and 2D blend spaces." ;;
+    navigation) echo "A navigation mesh baked around walls, agents that follow paths and avoid each other." ;;
     *) echo "" ;;
   esac
 }
@@ -90,7 +93,7 @@ for ex in "${EXAMPLES[@]}"; do
   fi
   # Demos with a stretch mode fill the whole browser window.
   body_class=""
-  case "$ex" in stretch | platformer | physics | ui | dialogue | pathfinding | shaders | animation_tree) body_class="fill" ;; esac
+  case "$ex" in stretch | platformer | physics | ui | dialogue | pathfinding | shaders | animation_tree | navigation) body_class="fill" ;; esac
   sed -e "s|{{TITLE}}|$(title_of "$ex")|g" -e "s|{{HINT}}|$(hint_of "$ex")|g" \
     -e "s|{{BODY_CLASS}}|$body_class|g" \
     web/index.html > "$OUT/$ex/index.html"

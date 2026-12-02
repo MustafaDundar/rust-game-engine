@@ -93,6 +93,8 @@ pub struct SceneTree {
     pub materials: crate::Materials,
     /// Themes for controls (see [`crate::Theme`]).
     pub themes: crate::Themes,
+    /// The navigation map built from `NavigationRegion2D` nodes.
+    pub navigation: crate::NavigationServer,
     pub(crate) default_theme: Option<crate::ThemeId>,
     pub(crate) theme_dirty: bool,
     pub(crate) theme_version: u64,
@@ -194,6 +196,7 @@ impl SceneTree {
             fonts: Fonts::default(),
             materials: crate::Materials::default(),
             themes: crate::Themes::default(),
+            navigation: crate::NavigationServer::default(),
             default_theme: None,
             theme_dirty: false,
             theme_version: 0,
@@ -770,6 +773,8 @@ impl SceneTree {
                 self.call_script(id, |s, ctx| s.physics_process(ctx, delta));
             }
         }
+        self.flush_signals();
+        self.update_navigation(delta);
         self.flush_signals();
         self.update_path_follows();
         self.update_transforms();

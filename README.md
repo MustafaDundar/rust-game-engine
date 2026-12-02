@@ -148,6 +148,7 @@ cargo run --example dialogue         # NPC conversation: rich text, effects, typ
 cargo run --example pathfinding      # AStarGrid2D maze: click to walk, slimes chase you
 cargo run --example shaders          # materials: flash, outline, dissolve, wave, blend modes
 cargo run --example animation_tree   # knight: state machine, walk/run blend space, look at the mouse
+cargo run --example navigation       # a crowd of bots: navigation mesh, paths, avoidance
 cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -661,6 +662,39 @@ and content margins (drawn with anti-aliased rounded shapes). Items by type: `Bu
 `theme: "theme.ron"`, `theme_type_variation` and `theme_overrides`. The `ui` example has a
 theme picker: Default, two themes made in code, and a light theme loaded from a file.
 
+### Navigation
+
+```rust
+// A region baked from the scene: the outline minus the static bodies (and
+// obstacles with vertices) among its children, shrunk by the agent radius.
+let level = Node::navigation_region_baked("Nav", room_outline, 16.0).with_children([walls]);
+let bot = Node::character_body("Bot", Shape2D::Circle { radius: 12.0 })
+    .with_child(Node::navigation_agent("Agent", NavigationAgent::new().with_avoidance(14.0, 140.0)));
+
+// In the bot's script:
+tree.navigation_agent_mut(agent).unwrap().set_target_position(target);
+let next = tree.navigation_agent_next_path_position(agent);     // follow the path
+tree.navigation_agent_mut(agent).unwrap().set_velocity(dir * speed); // avoidance answers with
+// the `velocity_computed` signal: move by that velocity.
+let path = tree.navigation_get_path(from, to, true, 1);          // or ask for a path directly
+```
+
+Like Godot's navigation: `NavigationPolygon` outlines (inner ones are holes) are baked into
+convex polygons with [i_overlay](https://crates.io/crates/i_overlay) and
+[i_triangle](https://crates.io/crates/i_triangle), shrunk by `agent_radius`. Baking from the
+scene cuts out `StaticBody2D` shapes, `CollisionPolygon2D`s and `NavigationObstacle2D` outlines
+(`carve_navigation_mesh` cuts them without the radius). `NavigationRegion2D`s that share edges
+join into one map, with navigation layers, enter and travel costs. Paths are found with A* over
+the polygons and pulled tight with a funnel (or through edge middles); unreachable targets give
+a path to the closest reachable point. `NavigationAgent2D` follows the path like Godot's
+(`path_desired_distance`, `target_desired_distance`, `path_max_distance`, repathing when the map
+changes) with the signals `path_changed`, `waypoint_reached`, `target_reached`,
+`navigation_finished` and `velocity_computed`. Avoidance is RVO2's ORCA between agents and
+circular `NavigationObstacle2D`s, with layers, masks and priorities. Scene files take
+`NavigationRegion2D` (`outlines`, `agent_radius`, `bake_on_ready`), `NavigationAgent2D` and
+`NavigationObstacle2D`. Not yet: navigation links, obstacle outlines in avoidance, tile map
+navigation layers and a debug view of the map.
+
 ### Path finding
 
 ```rust
@@ -955,6 +989,7 @@ handler never runs while another script is mutably borrowed.
 - [x] `RayCast2D`, `intersect_ray` and `intersect_point`
 - [x] `AnimationPlayer` with value and method tracks
 - [x] `AnimationTree`: state machines, 1D/2D blend spaces
+- [x] Navigation: baked navigation polygons, `NavigationAgent2D`, RVO avoidance
 - [ ] `AnimationTree` blend trees (Add2, OneShot, TimeScale)
 - [x] 2D lighting: `CanvasModulate`, `PointLight2D` and `LightOccluder2D` shadows
 - [x] Soft shadows (PCF5 / PCF13) and tiles that block light
@@ -1002,6 +1037,7 @@ Desteklenenler:
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
 - Godot'daki gibi `AnimationPlayer`: anahtar karelerle (keyframe) konum, dönüş, boyut ve renk animasyonu, belirli anlarda fonksiyon çağırma
+- Godot'daki gibi navigasyon: duvarların etrafından otomatik çıkarılan navigasyon ağı (`NavigationRegion2D`), yol bulan ve birbirine çarpmadan geçen ajanlar (`NavigationAgent2D`, RVO kaçınma), hareketli engeller — `navigation` örneği
 - Godot'daki gibi temalar (`Theme`): arayüzün renkleri, yazı boyutları ve kutu stilleri (yuvarlak köşe, kenarlık, gölge) tek yerden; alt düğümlere aktarılır, düğüm başına değiştirilebilir, dosyadan yüklenebilir — `ui` örneğinde tema seçici
 - Godot'daki gibi `AnimationTree`: durum makinesi (Boşta/Yürü/Zıpla/Düş/Saldır), koşullu ve yumuşak geçişler (cross-fade), animasyon bitince geçiş, `travel` ile en kısa yoldan duruma gitme; hıza göre boşta-yürü-koş karışımı (BlendSpace1D) ve fareye bakan kafa (BlendSpace2D) — `animation_tree` örneği
 - Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
@@ -1032,6 +1068,7 @@ cargo run --example dialogue
 cargo run --example pathfinding
 cargo run --example shaders
 cargo run --example animation_tree
+cargo run --example navigation
 cargo run --example coin_collector
 cargo run --example showcase
 ```

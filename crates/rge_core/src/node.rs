@@ -296,6 +296,13 @@ pub enum NodeKind {
     /// Blends animations through state machines and blend spaces (see
     /// [`crate::AnimationTree`]).
     AnimationTree(Box<crate::AnimationTree>),
+    /// A walkable area joined into the navigation map (see [`crate::NavigationRegion`]).
+    NavigationRegion2D(Box<crate::NavigationRegion>),
+    /// Finds paths for its parent and avoids other agents (see [`crate::NavigationAgent`]).
+    NavigationAgent2D(Box<crate::NavigationAgent>),
+    /// A circle agents avoid and/or an outline cut from baked navigation (see
+    /// [`crate::NavigationObstacle`]).
+    NavigationObstacle2D(Box<crate::NavigationObstacle>),
     /// Emits `timeout` every `wait_time` seconds (once if `one_shot`).
     Timer {
         wait_time: f32,
@@ -406,6 +413,9 @@ impl NodeKind {
             NodeKind::RayCast2D(_) => "RayCast2D",
             NodeKind::AnimationPlayer(_) => "AnimationPlayer",
             NodeKind::AnimationTree(_) => "AnimationTree",
+            NodeKind::NavigationRegion2D(_) => "NavigationRegion2D",
+            NodeKind::NavigationAgent2D(_) => "NavigationAgent2D",
+            NodeKind::NavigationObstacle2D(_) => "NavigationObstacle2D",
             NodeKind::Timer { .. } => "Timer",
             NodeKind::Label { .. } => "Label",
             NodeKind::CanvasLayer { .. } => "CanvasLayer",
@@ -856,6 +866,42 @@ impl Node {
     /// its parent, or to the `root_node` of the `AnimationPlayer` it uses.
     pub fn animation_tree(name: impl Into<String>, tree: crate::AnimationTree) -> Self {
         Self::new(name, NodeKind::AnimationTree(Box::new(tree)))
+    }
+
+    /// Godot's `NavigationRegion2D` with a (baked) navigation polygon.
+    pub fn navigation_region(name: impl Into<String>, polygon: crate::NavigationPolygon) -> Self {
+        Self::new(
+            name,
+            NodeKind::NavigationRegion2D(Box::new(crate::NavigationRegion::new(polygon))),
+        )
+    }
+
+    /// A region baked from the scene once ready: `outline` minus the static
+    /// bodies and obstacles among its children, shrunk by `agent_radius`.
+    pub fn navigation_region_baked(
+        name: impl Into<String>,
+        outline: Vec<Vec2>,
+        agent_radius: f32,
+    ) -> Self {
+        let polygon = crate::NavigationPolygon::new()
+            .with_agent_radius(agent_radius)
+            .with_outline(outline);
+        let mut region = crate::NavigationRegion::new(polygon);
+        region.bake_on_ready = true;
+        Self::new(name, NodeKind::NavigationRegion2D(Box::new(region)))
+    }
+
+    /// Godot's `NavigationAgent2D`: add it as a child of what it moves.
+    pub fn navigation_agent(name: impl Into<String>, agent: crate::NavigationAgent) -> Self {
+        Self::new(name, NodeKind::NavigationAgent2D(Box::new(agent)))
+    }
+
+    /// Godot's `NavigationObstacle2D`.
+    pub fn navigation_obstacle(
+        name: impl Into<String>,
+        obstacle: crate::NavigationObstacle,
+    ) -> Self {
+        Self::new(name, NodeKind::NavigationObstacle2D(Box::new(obstacle)))
     }
 
     /// Runs `f` on the `RayCast` of a ray cast node (mask, exceptions…).
