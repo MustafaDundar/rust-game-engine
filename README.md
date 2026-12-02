@@ -622,6 +622,45 @@ an `AnimatedSprite2D`'s sheet cell for frame-by-frame animation. Scene files tak
 `type: "AnimationTree"` with a `tree_root`. Not yet: BlendTree nodes (Add2, OneShot, …),
 grouped state machines and advance expressions.
 
+### Themes
+
+```rust
+let mut theme = Theme::new();
+theme.set_stylebox("normal", "Button", StyleBox::flat(Color::hex(0x264653))
+    .with_corner_radius(8.0)
+    .with_border(1.0, Color::hex(0x2a9d8f))
+    .with_shadow(8.0, vec2(0.0, 3.0), Color::BLACK.with_alpha(0.4)));
+theme.set_stylebox("hover", "Button", StyleBox::flat(Color::hex(0x2a9d8f)));
+theme.set_color("font_color", "Label", Color::hex(0xa8dadc));
+theme.set_type_variation("HeaderLabel", "Label");             // a Label with its own items
+theme.set_color("font_color", "HeaderLabel", Color::hex(0xffd166));
+let id = tree.themes.add(theme);                                // or tree.load_theme("ui/theme.ron")?
+let menu = Node::vbox("Menu").with_theme(id).with_children([
+    Node::label("Title", "Menu", 32.0, Color::WHITE).with_theme_type_variation("HeaderLabel"),
+    Node::button("Quit", "Quit", vec2(200.0, 44.0)).with_theme_override("font_color", Color::RED),
+]);
+```
+
+Like Godot's `Theme`: items (colors, constants, font sizes, fonts and style boxes) per control
+type, inherited by every control below the node that owns the theme, with the closest theme
+first and `tree.set_default_theme` (the project theme) last. Type variations fall back to their
+base type, and `CheckBox` / `OptionButton` fall back to `Button`. Per-node overrides
+(`theme_override_*`) beat every theme, and taking a theme away gives the controls their own
+look back. `StyleBox` is Godot's `StyleBoxFlat`: fill, rounded corners, border, soft shadow
+and content margins (drawn with anti-aliased rounded shapes). Items by type: `Button`
+(`font_color`, `font_size`, `font`; style boxes `normal`, `hover`, `pressed`, `disabled`),
+`Label` (`font_color`, `font_size`, `font`), `LineEdit` (`font_color`,
+`font_placeholder_color`, `caret_color`, `selection_color`; `normal`), `OptionButton` (as
+`Button`, plus `popup_panel`, `popup_hover`), `ProgressBar` (`background`, `fill`,
+`font_color`), `HSlider` (`slider`, `grabber_area`, `grabber_color`), `ItemList` (`panel`,
+`hovered`, `selected`, `font_color`), `RichTextLabel` (`default_color`, `normal_font_size`,
+`normal_font`), `PanelContainer` / `ScrollContainer` (`panel`), `TabContainer` (`panel`,
+`tab_selected`, `tab_unselected`, `tab_hovered`, `font_selected_color`,
+`font_unselected_color`), box containers (`separation`) and `MarginContainer`
+(`margin_left`...). Theme files are RON (`examples/themes/paper.ron`); scene nodes take
+`theme: "theme.ron"`, `theme_type_variation` and `theme_overrides`. The `ui` example has a
+theme picker: Default, two themes made in code, and a light theme loaded from a file.
+
 ### Path finding
 
 ```rust
@@ -924,7 +963,8 @@ handler never runs while another script is mutably borrowed.
 - [x] `RichTextLabel` with BBCode, text effects and a typewriter
 - [x] Path finding: `AStarGrid2D` (with jump point search) and `AStar2D`
 - [x] Materials: custom WGSL fragment shaders with uniforms, Godot's blend and light modes
-- [ ] More UI widgets (`Tree`, `TextEdit`), themes
+- [x] Themes: Godot-style `Theme`, type variations, overrides, `StyleBoxFlat`
+- [ ] More UI widgets (`Tree`, `TextEdit`)
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
@@ -962,6 +1002,7 @@ Desteklenenler:
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
 - Godot'daki gibi `AnimationPlayer`: anahtar karelerle (keyframe) konum, dönüş, boyut ve renk animasyonu, belirli anlarda fonksiyon çağırma
+- Godot'daki gibi temalar (`Theme`): arayüzün renkleri, yazı boyutları ve kutu stilleri (yuvarlak köşe, kenarlık, gölge) tek yerden; alt düğümlere aktarılır, düğüm başına değiştirilebilir, dosyadan yüklenebilir — `ui` örneğinde tema seçici
 - Godot'daki gibi `AnimationTree`: durum makinesi (Boşta/Yürü/Zıpla/Düş/Saldır), koşullu ve yumuşak geçişler (cross-fade), animasyon bitince geçiş, `travel` ile en kısa yoldan duruma gitme; hıza göre boşta-yürü-koş karışımı (BlendSpace1D) ve fareye bakan kafa (BlendSpace2D) — `animation_tree` örneği
 - Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
 - Gerçek fizik (RigidBody2D): kutular, toplar ve çokgen kayalar düşer, üst üste durur, devrilir, yuvarlanır, seker

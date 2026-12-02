@@ -1,0 +1,67 @@
+// A light theme, loaded from a file. Types are Godot's control class names;
+// "HeaderLabel" and friends are type variations the ui example uses.
+(
+    variations: {
+        "TitleLabel": "Label",
+        "HeaderLabel": "Label",
+        "HintLabel": "Label",
+        "StatusLabel": "Label",
+        "AccentButton": "Button",
+    },
+    types: {
+        "Label": (colors: {"font_color": "#3d405b"}),
+        "TitleLabel": (colors: {"font_color": "#2b2d42"}),
+        "HeaderLabel": (colors: {"font_color": "#e07a5f"}),
+        "HintLabel": (colors: {"font_color": "#8d8f9e"}),
+        "StatusLabel": (colors: {"font_color": "#3a7d44"}),
+        "Button": (
+            colors: {"font_color": "#2b2d42"},
+            styleboxes: {
+                "normal": (bg_color: "#ffffff", corner_radius: 8, border_width: 1, border_color: "#c9c3b5"),
+                "hover": (bg_color: "#f4efe6"),
+                "pressed": (bg_color: "#e8e1d3"),
+                "disabled": (bg_color: "#eeeeee"),
+            },
+        ),
+        "AccentButton": (
+            colors: {"font_color": "#ffffff"},
+            styleboxes: {
+                "normal": (bg_color: "#e07a5f", corner_radius: 8, shadow_size: 6, shadow_offset: (0, 3), shadow_color: "#e07a5f55"),
+                "hover": (bg_color: "#e88c73"),
+                "pressed": (bg_color: "#c9654b"),
+            },
+        ),
+        "CheckBox": (colors: {"font_color": "#3d405b"}, styleboxes: {"normal": (bg_color: "#00000000"), "hover": (bg_color: "#0000000d"), "pressed": (bg_color: "#00000000")}),
+        "CheckButton": (colors: {"font_color": "#3d405b"}, styleboxes: {"normal": (bg_color: "#00000000"), "hover": (bg_color: "#0000000d"), "pressed": (bg_color: "#00000000")}),
+        "LineEdit": (
+            colors: {"font_color": "#2b2d42", "font_placeholder_color": "#9a9cab", "caret_color": "#e07a5f", "selection_color": "#e07a5f55"},
+            styleboxes: {"normal": (bg_color: "#ffffff", corner_radius: 8, border_width: 1, border_color: "#c9c3b5")},
+        ),
+        "OptionButton": (
+            styleboxes: {
+                "normal": (bg_color: "#ffffff", corner_radius: 8, border_width: 1, border_color: "#c9c3b5"),
+                "hover": (bg_color: "#f4efe6"),
+                "popup_panel": (bg_color: "#ffffff"),
+                "popup_hover": (bg_color: "#f2cc8f"),
+            },
+        ),
+        "HSlider": (colors: {"grabber_color": "#e07a5f"}, styleboxes: {"slider": (bg_color: "#ddd6c8"), "grabber_area": (bg_color: "#f2cc8f")}),
+        "ProgressBar": (
+            colors: {"font_color": "#2b2d42"},
+            styleboxes: {"background": (bg_color: "#ddd6c8", corner_radius: 9), "fill": (bg_color: "#81b29a")},
+        ),
+        "ItemList": (
+            colors: {"font_color": "#3d405b"},
+            styleboxes: {"panel": (bg_color: "#ffffff", corner_radius: 10, border_width: 1, border_color: "#c9c3b5"), "hovered": (bg_color: "#f4efe6"), "selected": (bg_color: "#f2cc8f")},
+        ),
+        "TabContainer": (
+            colors: {"font_selected_color": "#ffffff", "font_unselected_color": "#5c5f73"},
+            styleboxes: {
+                "panel": (bg_color: "#fbf8f2", corner_radius: 12, border_width: 1, border_color: "#c9c3b5", shadow_size: 14, shadow_offset: (0, 6), shadow_color: "#00000022"),
+                "tab_selected": (bg_color: "#e07a5f"),
+                "tab_unselected": (bg_color: "#ddd6c8"),
+                "tab_hovered": (bg_color: "#e8e1d3"),
+            },
+        ),
+    },
+)

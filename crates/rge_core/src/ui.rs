@@ -110,6 +110,12 @@ pub struct Container {
     pub tab_color: Color,
     pub tab_hover_color: Color,
     pub tab_selected_color: Color,
+    /// Title colors of the other tabs and of the current one.
+    pub tab_font_color: Color,
+    pub tab_font_selected_color: Color,
+    /// Corners, border and shadow of the background (its fill comes from the
+    /// color fields). Set by themes ([`crate::StyleBox`]).
+    pub stylebox: crate::StyleBox,
     pub(crate) tab_hovered: i32,
     /// Each tab's x offset and width, from the last layout.
     pub(crate) tab_rects: Vec<(f32, f32)>,
@@ -161,8 +167,11 @@ impl Container {
             tab_color: Color::hex(0x2b2f45),
             tab_hover_color: Color::hex(0x3a3f5c),
             tab_selected_color: Color::hex(0x2a9d8f),
+            tab_font_color: Color::rgba(1.0, 1.0, 1.0, 0.75),
+            tab_font_selected_color: Color::WHITE,
             tab_hovered: -1,
             tab_rects: Vec::new(),
+            stylebox: crate::StyleBox::default(),
         }
     }
 
@@ -895,6 +904,10 @@ pub struct LineEdit {
     pub caret_color: Color,
     /// Behind selected text.
     pub selection_color: Color,
+    /// Corners, border and shadow of the background (its fill comes from the
+    /// color fields). Set by themes ([`crate::StyleBox`]).
+    pub stylebox: crate::StyleBox,
+
     /// Caret position in characters.
     pub(crate) caret: usize,
     pub(crate) editing: bool,
@@ -927,6 +940,7 @@ impl LineEdit {
             color: Color::hex(0x1d2033),
             caret_color: Color::hex(0xe9f5f3),
             selection_color: Color::rgba(0.16, 0.62, 0.56, 0.55),
+            stylebox: crate::StyleBox::default(),
             caret: 0,
             editing: false,
             scroll: 0,
@@ -1033,6 +1047,9 @@ pub struct ProgressBar {
     pub fill_mode: FillMode,
     pub color: Color,
     pub fill_color: Color,
+    /// Corners, border and shadow of the background (its fill comes from the
+    /// color fields). Set by themes ([`crate::StyleBox`]).
+    pub stylebox: crate::StyleBox,
     pub font: crate::FontId,
     pub font_size: f32,
     pub text_color: Color,
@@ -1050,6 +1067,7 @@ impl ProgressBar {
             fill_mode: FillMode::BeginToEnd,
             color: Color::hex(0x2b2f45),
             fill_color: Color::hex(0x2a9d8f),
+            stylebox: crate::StyleBox::default(),
             font: crate::FontId::DEFAULT,
             font_size: (size.y * 0.6).clamp(10.0, 32.0),
             text_color: Color::WHITE,
@@ -1912,6 +1930,9 @@ pub struct OptionButton {
     pub hover_color: Color,
     pub popup_color: Color,
     pub highlight_color: Color,
+    /// Corners, border and shadow of the background (its fill comes from the
+    /// color fields). Set by themes ([`crate::StyleBox`]).
+    pub stylebox: crate::StyleBox,
     pub(crate) open: bool,
     pub(crate) highlighted: i32,
     pub(crate) hovered: bool,
@@ -1932,6 +1953,7 @@ impl OptionButton {
             hover_color: Color::hex(0x4b5178),
             popup_color: Color::hex(0x23263a),
             highlight_color: Color::hex(0x2a9d8f),
+            stylebox: crate::StyleBox::default(),
             open: false,
             highlighted: -1,
             hovered: false,

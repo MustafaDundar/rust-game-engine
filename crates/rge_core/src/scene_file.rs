@@ -508,6 +508,199 @@ fn dot() -> String {
     ".".into()
 }
 
+/// A theme file (`.ron`), loaded with [`SceneTree::load_theme`] or a node's
+/// `theme: "ui/theme.ron"`:
+///
+/// ```ron
+/// (
+///     default_font_size: 18,
+///     variations: {"DangerButton": "Button"},
+///     types: {
+///         "Button": (
+///             colors: {"font_color": "#e9c46a"},
+///             styleboxes: {
+///                 "normal": (bg_color: "#264653", corner_radius: 10, border_width: 2, border_color: "#2a9d8f"),
+///                 "hover": (bg_color: "#2a9d8f"),
+///             },
+///         ),
+///         "PanelContainer": (styleboxes: {"panel": (bg_color: "#1d3557ee", corner_radius: 14, content_margins: (16, 16, 16, 16))}),
+///     },
+/// )
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThemeDesc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_font_size: Option<f32>,
+    /// Variation → base type.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub variations: BTreeMap<String, String>,
+    pub types: BTreeMap<String, ThemeTypeDesc>,
+}
+
+/// The items of one control type in a theme file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThemeTypeDesc {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub colors: BTreeMap<String, ColorValue>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub constants: BTreeMap<String, f32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub font_sizes: BTreeMap<String, f32>,
+    /// Font files, relative to the theme file.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub styleboxes: BTreeMap<String, StyleBoxDesc>,
+}
+
+/// A [`crate::StyleBox`]: `(bg_color: "#264653", corner_radius: 8, border_width: 2,
+/// border_color: "#ffffff", shadow_size: 6, shadow_offset: (0, 3), shadow_color: "#00000080",
+/// content_margins: (8, 8, 8, 8), draw_center: true)`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StyleBoxDesc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draw_center: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_radius: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_offset: Option<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_margins: Option<(f32, f32, f32, f32)>,
+}
+
+impl StyleBoxDesc {
+    fn to_stylebox(&self, node: &str) -> Result<crate::StyleBox, SceneError> {
+        let mut b = crate::StyleBox::flat(Color::hex(0x3a3f5c));
+        if let Some(c) = &self.bg_color {
+            b.bg_color = c.to_color(node)?;
+        }
+        if let Some(d) = self.draw_center {
+            b.draw_center = d;
+        }
+        if let Some(w) = self.border_width {
+            b.border_width = w.max(0.0);
+        }
+        if let Some(c) = &self.border_color {
+            b.border_color = c.to_color(node)?;
+        }
+        if let Some(r) = self.corner_radius {
+            b.corner_radius = r.max(0.0);
+        }
+        if let Some(c) = &self.shadow_color {
+            b.shadow_color = c.to_color(node)?;
+        }
+        if let Some(s) = self.shadow_size {
+            b.shadow_size = s.max(0.0);
+        }
+        if let Some(o) = self.shadow_offset {
+            b.shadow_offset = v2(o);
+        }
+        if let Some((l, t, r, bo)) = self.content_margins {
+            b.content_margins = Some([l, t, r, bo]);
+        }
+        Ok(b)
+    }
+
+    fn from_stylebox(b: &crate::StyleBox) -> Self {
+        let d = crate::StyleBox::flat(Color::hex(0x3a3f5c));
+        let col = |c: Color, def: Color| (c != def).then(|| ColorValue::from_color(c));
+        Self {
+            bg_color: Some(ColorValue::from_color(b.bg_color)),
+            draw_center: (!b.draw_center).then_some(false),
+            border_width: (b.border_width != 0.0).then_some(b.border_width),
+            border_color: col(b.border_color, d.border_color),
+            corner_radius: (b.corner_radius != 0.0).then_some(b.corner_radius),
+            shadow_color: col(b.shadow_color, d.shadow_color),
+            shadow_size: (b.shadow_size != 0.0).then_some(b.shadow_size),
+            shadow_offset: (b.shadow_offset != Vec2::ZERO).then(|| t2(b.shadow_offset)),
+            content_margins: b.content_margins.map(|m| (m[0], m[1], m[2], m[3])),
+        }
+    }
+}
+
+/// A node's theme override: a number (`font_size`-like names are font
+/// sizes, others constants), a color, or a style box.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ThemeItemDesc {
+    Number(f32),
+    Color(ColorValue),
+    StyleBox(StyleBoxDesc),
+}
+
+impl ThemeItemDesc {
+    fn to_value(&self, name: &str, node: &str) -> Result<crate::ThemeValue, SceneError> {
+        Ok(match self {
+            Self::Number(n) if name.contains("font_size") => crate::ThemeValue::FontSize(*n),
+            Self::Number(n) => crate::ThemeValue::Constant(*n),
+            Self::Color(c) => crate::ThemeValue::Color(c.to_color(node)?),
+            Self::StyleBox(s) => crate::ThemeValue::StyleBox(s.to_stylebox(node)?),
+        })
+    }
+
+    fn from_value(v: &crate::ThemeValue) -> Option<Self> {
+        Some(match v {
+            crate::ThemeValue::Color(c) => Self::Color(ColorValue::from_color(*c)),
+            crate::ThemeValue::Constant(n) | crate::ThemeValue::FontSize(n) => Self::Number(*n),
+            crate::ThemeValue::StyleBox(b) => Self::StyleBox(StyleBoxDesc::from_stylebox(b)),
+            crate::ThemeValue::Font(_) => return None,
+        })
+    }
+}
+
+impl ThemeDesc {
+    fn to_theme(
+        &self,
+        tree: &mut SceneTree,
+        base: &Path,
+        file: &str,
+    ) -> Result<crate::Theme, SceneError> {
+        let mut theme = crate::Theme::new();
+        if let Some(f) = &self.default_font {
+            theme.set_default_font(Some(load_font(tree, base, &Some(f.clone()))?));
+        }
+        if let Some(s) = self.default_font_size {
+            theme.set_default_font_size(s);
+        }
+        for (v, b) in &self.variations {
+            theme.set_type_variation(v, b);
+        }
+        for (ty, items) in &self.types {
+            for (name, c) in &items.colors {
+                theme.set_color(name, ty, c.to_color(file)?);
+            }
+            for (name, c) in &items.constants {
+                theme.set_constant(name, ty, *c);
+            }
+            for (name, s) in &items.font_sizes {
+                theme.set_font_size(name, ty, *s);
+            }
+            for (name, f) in &items.fonts {
+                theme.set_font(name, ty, load_font(tree, base, &Some(f.clone()))?);
+            }
+            for (name, b) in &items.styleboxes {
+                theme.set_stylebox(name, ty, b.to_stylebox(file)?);
+            }
+        }
+        Ok(theme)
+    }
+}
+
 /// A metadata value: `true`, `3`, `2.5`, `"text"` or `(x, y)`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -574,6 +767,16 @@ pub struct NodeDesc {
     pub material: Option<MaterialDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_parent_material: Option<bool>,
+    /// A theme file for this node and everything below it (see [`ThemeDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Godot's `theme_type_variation`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_type_variation: Option<String>,
+    /// Godot's `theme_override_*`: `{"font_color": "#ff0000", "font_size": 24,
+    /// "normal": (bg_color: "#222222", corner_radius: 6)}`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub theme_overrides: BTreeMap<String, ThemeItemDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor: Option<(f32, f32)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1099,6 +1302,7 @@ impl PackedScene {
             add(&d.stream);
             add(&d.tile_set.as_ref().map(|t| t.texture.clone()));
             add(&d.material.as_ref().and_then(|m| m.shader.clone()));
+            add(&d.theme);
             if let Some(inst) = &d.instance {
                 let path = base.join(inst);
                 if depth < 32
@@ -1136,6 +1340,25 @@ impl PackedScene {
 }
 
 impl SceneTree {
+    /// Loads a theme file (see [`ThemeDesc`]). Loading the same file again
+    /// reads it again and updates the theme in place, so nodes using it change.
+    pub fn load_theme(&mut self, path: impl AsRef<Path>) -> Result<crate::ThemeId, SceneError> {
+        let path = path.as_ref();
+        let text = crate::fs::read_to_string(path).map_err(|e| SceneError::Asset {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        let desc: ThemeDesc = ron_options()
+            .from_str(&text)
+            .map_err(|e| SceneError::Parse {
+                path: path.to_path_buf(),
+                message: e.to_string(),
+            })?;
+        let base = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let theme = desc.to_theme(self, &base, &path.to_string_lossy())?;
+        Ok(self.themes.set_file_theme(path, theme))
+    }
+
     /// Loads a scene file and adds it under `parent`.
     pub fn load_scene(
         &mut self,
@@ -1232,6 +1455,16 @@ fn build(
     }
     if let Some(u) = desc.use_parent_material {
         node.use_parent_material = u;
+    }
+    if let Some(file) = &desc.theme {
+        let id = tree.load_theme(base.join(file))?;
+        node = node.with_theme(id);
+    }
+    if let Some(v) = &desc.theme_type_variation {
+        node = node.with_theme_type_variation(v);
+    }
+    for (name, item) in &desc.theme_overrides {
+        node = node.with_theme_override(name, item.to_value(name, &desc.name)?);
     }
     if let Some(a) = desc.anchor {
         node.anchor = Some(v2(a));
@@ -2099,6 +2332,26 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             }
         }),
         use_parent_material: n.use_parent_material.then_some(true),
+        theme: n
+            .theme
+            .as_ref()
+            .and_then(|t| t.theme)
+            .and_then(|t| relative_asset(tree.themes.path_of(t), base)),
+        theme_type_variation: n
+            .theme
+            .as_ref()
+            .map(|t| t.type_variation.clone())
+            .filter(|v| !v.is_empty()),
+        theme_overrides: n
+            .theme
+            .as_ref()
+            .map(|t| {
+                t.overrides
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.clone(), ThemeItemDesc::from_value(v)?)))
+                    .collect()
+            })
+            .unwrap_or_default(),
         anchor: n.anchor.map(t2),
         groups: n.groups.clone(),
         meta: n

@@ -91,6 +91,11 @@ pub struct SceneTree {
     pub fonts: Fonts,
     /// Shaders and materials (Godot's `CanvasItemMaterial` / `ShaderMaterial`).
     pub materials: crate::Materials,
+    /// Themes for controls (see [`crate::Theme`]).
+    pub themes: crate::Themes,
+    pub(crate) default_theme: Option<crate::ThemeId>,
+    pub(crate) theme_dirty: bool,
+    pub(crate) theme_version: u64,
     pub audio: Audio,
     /// Script types that scene files can refer to by name.
     pub scripts: crate::ScriptRegistry,
@@ -155,6 +160,8 @@ impl SceneTree {
             groups: Vec::new(),
             material: crate::MaterialId::NONE,
             use_parent_material: false,
+            theme: None,
+            theme_base: None,
             processing: true,
             anchor: None,
             meta: Default::default(),
@@ -186,6 +193,10 @@ impl SceneTree {
             textures: Textures::default(),
             fonts: Fonts::default(),
             materials: crate::Materials::default(),
+            themes: crate::Themes::default(),
+            default_theme: None,
+            theme_dirty: false,
+            theme_version: 0,
             audio: Audio::default(),
             scripts: crate::ScriptRegistry::default(),
             debug: crate::DebugOverlay::default(),
@@ -327,10 +338,14 @@ impl SceneTree {
             groups,
             material,
             use_parent_material,
+            theme,
             script,
             children,
             connections,
         } = spec;
+        if theme.is_some() || !self.themes.is_empty() {
+            self.theme_dirty = true;
+        }
         let name = self.unique_child_name(parent, name);
         let data = NodeData {
             name,
@@ -341,6 +356,8 @@ impl SceneTree {
             groups,
             material,
             use_parent_material,
+            theme,
+            theme_base: None,
             processing: true,
             anchor,
             meta,
@@ -771,6 +788,7 @@ impl SceneTree {
         self.debug.record_frame(delta);
         self.handle_debug_hotkeys();
         self.flush_ready();
+        self.update_themes();
         self.update_timers(delta);
         self.update_animations(delta);
         self.update_particles(delta);
@@ -1191,6 +1209,7 @@ impl SceneTree {
     /// Takes `&mut self` because text glyphs are rasterized into the font
     /// atlas the first time they are drawn.
     pub fn draw_list(&mut self) -> DrawList {
+        self.update_themes();
         #[derive(Clone, Copy)]
         struct Ctx2 {
             z: i32,
@@ -1343,6 +1362,30 @@ impl SceneTree {
                 screen_space: ctx.screen,
                 clip: ctx.clip,
                 material: ctx.material,
+            };
+            // A style box's quads (rounded corners, border, shadow).
+            let styled_tinted = |sb: &crate::StyleBox, size: Vec2, offset: Vec2, tint: Color| {
+                sb.quads(size, offset, tint)
+                    .into_iter()
+                    .map(|(s, o, c, shape, params)| {
+                        item(quad(s, o), c, crate::TextureId::WHITE, shape, params)
+                    })
+                    .collect::<Vec<DrawItem>>()
+            };
+            let styled = |sb: &crate::StyleBox, size: Vec2, offset: Vec2| -> Vec<DrawItem> {
+                sb.quads(size, offset, Color::WHITE)
+                    .into_iter()
+                    .map(|(s, o, c, shape, params)| {
+                        item(quad(s, o), c, crate::TextureId::WHITE, shape, params)
+                    })
+                    .collect()
+            };
+            // A focus ring that follows a rounded box.
+            let focus_ring = |sb: &crate::StyleBox, size: Vec2| -> Vec<DrawItem> {
+                let ring = crate::StyleBox::empty()
+                    .with_corner_radius(sb.corner_radius + 3.0)
+                    .with_border(2.0, FOCUS_COLOR);
+                styled(&ring, size + Vec2::splat(6.0), Vec2::splat(-3.0))
             };
             let drawn = match &n.kind {
                 NodeKind::Sprite2D {
@@ -1555,9 +1598,12 @@ impl SceneTree {
                             [0.0, 0.0, 1.0, 1.0],
                         )
                     };
-                    if let Some(color) = c.color {
+                    if c.color.is_some() || !c.stylebox.is_plain() {
                         let tl = c.top_left() + Vec2::new(0.0, bar);
-                        items.push((key, rect(c.size() - Vec2::new(0.0, bar), tl, color)));
+                        let sb = c.stylebox.filled(c.color.unwrap_or(Color::TRANSPARENT));
+                        for d in styled(&sb, c.size() - Vec2::new(0.0, bar), tl) {
+                            items.push((key, d));
+                        }
                     }
                     if c.tabs_visible {
                         let titles = self.tab_titles(id);
@@ -1597,9 +1643,9 @@ impl SceneTree {
                                 font: crate::FontId::DEFAULT,
                                 size: c.tab_font_size,
                                 color: if current {
-                                    Color::WHITE
+                                    c.tab_font_selected_color
                                 } else {
-                                    Color::rgba(1.0, 1.0, 1.0, 0.75)
+                                    c.tab_font_color
                                 },
                                 align: crate::HAlign::Center,
                                 center_in: Some(size),
@@ -1609,15 +1655,15 @@ impl SceneTree {
                     }
                     None
                 }
-                NodeKind::Container(c) => c.color.map(|color| {
-                    item(
-                        quad(c.size(), c.top_left()),
-                        color,
-                        crate::TextureId::WHITE,
-                        DrawShape::Rect,
-                        [0.0, 0.0, 1.0, 1.0],
-                    )
-                }),
+                NodeKind::Container(c) => {
+                    if c.color.is_some() || !c.stylebox.is_plain() {
+                        let sb = c.stylebox.filled(c.color.unwrap_or(Color::TRANSPARENT));
+                        for d in styled(&sb, c.size(), c.top_left()) {
+                            items.push(((ctx.layer, ctx.z, order), d));
+                        }
+                    }
+                    None
+                }
                 NodeKind::RichTextLabel(l) => {
                     // Clipped to its rectangle unless it grows to fit its text.
                     let mut job_ctx = ctx;
@@ -1666,7 +1712,15 @@ impl SceneTree {
                             [0.0, 0.0, 1.0, 1.0],
                         )
                     };
-                    items.push((key, clipped(l.size, Vec2::ZERO, l.color)));
+                    for d in styled(&l.stylebox.filled(l.color), l.size, Vec2::ZERO) {
+                        items.push((
+                            key,
+                            DrawItem {
+                                clip: inner.clip,
+                                ..d
+                            },
+                        ));
+                    }
                     let h = l.item_height();
                     for (i, it) in l.items.iter().enumerate() {
                         let (pos, size) = l.item_rect(i);
@@ -1898,17 +1952,14 @@ impl SceneTree {
                     } else {
                         o.color
                     };
-                    items.push((
-                        key,
-                        item(
-                            quad(o.size, Vec2::ZERO),
-                            base * tint,
-                            crate::TextureId::WHITE,
-                            DrawShape::Rect,
-                            [0.0, 0.0, 1.0, 1.0],
-                        ),
-                    ));
-                    if self.focused == Some(id) {
+                    for d in styled(&o.stylebox.filled(base * tint), o.size, Vec2::ZERO) {
+                        items.push((key, d));
+                    }
+                    if self.focused == Some(id) && !o.stylebox.is_plain() {
+                        for d in focus_ring(&o.stylebox, o.size) {
+                            items.push((key, d));
+                        }
+                    } else if self.focused == Some(id) {
                         let mut rect = |s: Vec2, off: Vec2, c: Color, sh: DrawShape| {
                             items.push((
                                 key,
@@ -2021,6 +2072,21 @@ impl SceneTree {
                 }
                 NodeKind::LineEdit(e) => {
                     let key = (ctx.layer, ctx.z, order);
+                    if !e.stylebox.is_plain() {
+                        // A themed box: its own border, recolored while editing.
+                        let mut sb = e.stylebox.filled(e.color);
+                        if e.editing {
+                            sb = sb.with_border(sb.border_width.max(2.0), e.caret_color);
+                        }
+                        for d in styled(&sb, e.size, Vec2::ZERO) {
+                            items.push((key, d));
+                        }
+                        if self.focused == Some(id) && !e.editing {
+                            for d in focus_ring(&e.stylebox, e.size) {
+                                items.push((key, d));
+                            }
+                        }
+                    }
                     let mut rect = |size: Vec2, offset: Vec2, color: Color| {
                         items.push((
                             key,
@@ -2034,16 +2100,18 @@ impl SceneTree {
                         ));
                     };
                     let alpha = if e.editable { 1.0 } else { 0.6 };
-                    rect(e.size, Vec2::ZERO, e.color);
-                    let mut frame = |size: Vec2, t: f32, color: Color| {
-                        outline(&mut |s, o, c, _| rect(s, o, c), size, t, color)
-                    };
-                    if e.editing {
-                        frame(e.size, 2.0, Color::hex(0x2a9d8f));
-                    } else if self.focused == Some(id) {
-                        frame(e.size, 2.0, FOCUS_COLOR);
-                    } else {
-                        frame(e.size, 1.0, Color::hex(0x3a3f5c));
+                    if e.stylebox.is_plain() {
+                        rect(e.size, Vec2::ZERO, e.color);
+                        let mut frame = |size: Vec2, t: f32, color: Color| {
+                            outline(&mut |s, o, c, _| rect(s, o, c), size, t, color)
+                        };
+                        if e.editing {
+                            frame(e.size, 2.0, Color::hex(0x2a9d8f));
+                        } else if self.focused == Some(id) {
+                            frame(e.size, 2.0, FOCUS_COLOR);
+                        } else {
+                            frame(e.size, 1.0, Color::hex(0x3a3f5c));
+                        }
                     }
                     let (visible, caret_x, selection) =
                         line_views.get(&id).cloned().unwrap_or_default();
@@ -2119,16 +2187,9 @@ impl SceneTree {
                     None
                 }
                 NodeKind::ProgressBar(p) => {
-                    items.push((
-                        (ctx.layer, ctx.z, order),
-                        item(
-                            quad(p.size, Vec2::ZERO),
-                            p.color,
-                            crate::TextureId::WHITE,
-                            DrawShape::Rect,
-                            [0.0, 0.0, 1.0, 1.0],
-                        ),
-                    ));
+                    for d in styled(&p.stylebox.filled(p.color), p.size, Vec2::ZERO) {
+                        items.push(((ctx.layer, ctx.z, order), d));
+                    }
                     if p.show_percentage {
                         texts.push(TextJob {
                             order,
@@ -2144,15 +2205,40 @@ impl SceneTree {
                         });
                     }
                     let (offset, size) = p.fill_rect();
-                    (size.x > 0.0 && size.y > 0.0).then(|| {
-                        item(
-                            quad(size, offset),
-                            p.fill_color,
-                            crate::TextureId::WHITE,
-                            DrawShape::Rect,
-                            [0.0, 0.0, 1.0, 1.0],
-                        )
-                    })
+                    // The fill takes the background's corners, inside its border.
+                    let b = p.stylebox.border_width;
+                    let fill = crate::StyleBox::flat(p.fill_color)
+                        .with_corner_radius((p.stylebox.corner_radius - b).max(0.0));
+                    let inner = (size - Vec2::splat(2.0 * b)).max(Vec2::ZERO);
+                    for d in styled(&fill, inner, offset + Vec2::splat(b)) {
+                        items.push(((ctx.layer, ctx.z, order), d));
+                    }
+                    None
+                }
+                NodeKind::Button(b) if !b.stylebox.is_plain() => {
+                    let key = (ctx.layer, ctx.z, order);
+                    let sb = b.stylebox.filled(b.state_color());
+                    for d in styled_tinted(&sb, b.size, Vec2::ZERO, b.modulate) {
+                        items.push((key, d));
+                    }
+                    if self.focused == Some(id) {
+                        for d in focus_ring(&b.stylebox, b.size) {
+                            items.push((key, d));
+                        }
+                    }
+                    texts.push(TextJob {
+                        order,
+                        global: n.global,
+                        ctx: Ctx2 { ..ctx },
+                        text: b.text.clone(),
+                        font: b.font,
+                        size: b.font_size,
+                        color: b.text_color * b.modulate,
+                        align: crate::HAlign::Center,
+                        center_in: Some(b.size),
+                        inset: 0.0,
+                    });
+                    None
                 }
                 NodeKind::Button(b) => {
                     if self.focused == Some(id) {

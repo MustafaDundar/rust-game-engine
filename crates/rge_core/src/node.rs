@@ -179,6 +179,9 @@ pub struct Button {
     pub hover_color: Color,
     pub pressed_color: Color,
     pub disabled_color: Color,
+    /// Corners, border and shadow of the background (its fill comes from the
+    /// color fields). Set by themes ([`crate::StyleBox`]).
+    pub stylebox: crate::StyleBox,
     pub disabled: bool,
     /// Tint applied to the whole button (animated by `"modulate"` tweens).
     pub modulate: Color,
@@ -222,7 +225,12 @@ impl Button {
     }
 
     pub(crate) fn current_color(&self) -> Color {
-        let base = if self.disabled {
+        self.state_color() * self.modulate
+    }
+
+    /// The fill for the button's state, before `modulate`.
+    pub(crate) fn state_color(&self) -> Color {
+        if self.disabled {
             self.disabled_color
         } else if self.held
             || (self.toggle_mode && self.button_pressed && self.style == ButtonStyle::Normal)
@@ -232,8 +240,7 @@ impl Button {
             self.hover_color
         } else {
             self.color
-        };
-        base * self.modulate
+        }
     }
 }
 
@@ -456,6 +463,10 @@ pub struct NodeData {
     pub material: crate::MaterialId,
     /// Use the parent's material instead (Godot's `use_parent_material`).
     pub use_parent_material: bool,
+    /// Theme, type variation and overrides (see [`crate::Theme`]).
+    pub(crate) theme: Option<Box<crate::NodeTheme>>,
+    /// The control as it was before themes changed it, to restore from.
+    pub(crate) theme_base: Option<Box<NodeKind>>,
     /// When false, `process`/`physics_process` are not called (Godot's process_mode).
     pub processing: bool,
     /// Offsets the position by `anchor * window size`, e.g. `(0.5, 1.0)` is the
@@ -517,6 +528,7 @@ pub struct Node {
     pub(crate) groups: Vec<String>,
     pub(crate) material: crate::MaterialId,
     pub(crate) use_parent_material: bool,
+    pub(crate) theme: Option<Box<crate::NodeTheme>>,
     pub(crate) script: Option<Box<dyn Script>>,
     pub(crate) children: Vec<Node>,
     pub(crate) connections: Vec<(String, String, String)>,
@@ -535,6 +547,7 @@ impl Node {
             groups: Vec::new(),
             material: crate::MaterialId::NONE,
             use_parent_material: false,
+            theme: None,
             script: None,
             children: Vec::new(),
             connections: Vec::new(),
@@ -734,6 +747,7 @@ impl Node {
                 hover_color: Color::hex(0x4b5178),
                 pressed_color: Color::hex(0x2a2e44),
                 disabled_color: Color::hex(0x2b2d38),
+                stylebox: crate::StyleBox::default(),
                 disabled: false,
                 modulate: Color::WHITE,
                 hovered: false,
@@ -1463,6 +1477,41 @@ impl Node {
     pub fn with_material(mut self, material: crate::MaterialId) -> Self {
         self.material = material;
         self
+    }
+
+    /// Gives this node and everything below it a theme (Godot's `theme`).
+    pub fn with_theme(mut self, theme: crate::ThemeId) -> Self {
+        self.theme.get_or_insert_with(Box::default).theme = Some(theme);
+        self
+    }
+
+    /// Looks theme items up in `variation` first (Godot's `theme_type_variation`).
+    pub fn with_theme_type_variation(mut self, variation: &str) -> Self {
+        self.theme.get_or_insert_with(Box::default).type_variation = variation.to_owned();
+        self
+    }
+
+    /// Overrides one theme item on this node (Godot's `theme_override_*`):
+    /// `.with_theme_override("font_color", Color::RED)`,
+    /// `.with_theme_override("normal", StyleBox::flat(...))`.
+    pub fn with_theme_override(mut self, name: &str, value: impl Into<crate::ThemeValue>) -> Self {
+        let t = self.theme.get_or_insert_with(Box::default);
+        let value = value.into();
+        let dt = value.data_type();
+        t.overrides
+            .retain(|(n, v)| !(n == name && v.data_type() == dt));
+        t.overrides.push((name.to_owned(), value));
+        self
+    }
+
+    /// Overrides the `font_size` item (a float can't tell sizes from constants).
+    pub fn with_theme_font_size_override(self, name: &str, size: f32) -> Self {
+        self.with_theme_override(name, crate::ThemeValue::FontSize(size))
+    }
+
+    /// Overrides a constant item (`separation`, `margin_left`...).
+    pub fn with_theme_constant_override(self, name: &str, value: f32) -> Self {
+        self.with_theme_override(name, crate::ThemeValue::Constant(value))
     }
 
     /// Draws it with its parent's material (Godot's `use_parent_material`).

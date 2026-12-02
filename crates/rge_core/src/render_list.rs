@@ -13,6 +13,13 @@ pub enum DrawShape {
     /// A soft round light: brightest in the middle, fading to nothing at the
     /// edge (a `PointLight2D` without a texture).
     Light = 3,
+    /// A rectangle with rounded corners (a [`crate::StyleBox`]). `uv` holds
+    /// `[half width, half height, corner radius, feather]` in the item's own
+    /// pixels; a feather blurs the edge (shadows).
+    RoundRect = 7,
+    /// The outline of a rounded rectangle: `uv` is `[half width, half height,
+    /// corner radius, border width]`.
+    RoundRing = 8,
 }
 
 /// One quad to draw. `transform` maps the unit square `(0,0)..(1,1)` into world space.

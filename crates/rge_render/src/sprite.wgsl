@@ -56,7 +56,16 @@ struct VsOut {
     @location(3) @interpolate(flat) shape: u32,
     // Bit 0: lit by 2D lights; bit 1: LIGHT_ONLY.
     @location(4) @interpolate(flat) flags: u32,
+    // Rounded boxes: the instance's uv rect, unchanged.
+    @location(5) @interpolate(flat) params: vec4<f32>,
 };
+
+// Signed distance to a box of half size `h` with corner radius `r`.
+fn round_box(p: vec2<f32>, h: vec2<f32>, r: f32) -> f32 {
+    let rr = min(r, min(h.x, h.y));
+    let q = abs(p) - (h - vec2(rr));
+    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rr;
+}
 
 @vertex
 fn vs_main(
@@ -88,6 +97,7 @@ fn vs_main(
     out.color = color;
     out.shape = shape;
     out.flags = flags;
+    out.params = uv_rect;
     return out;
 }
 
@@ -97,6 +107,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let texel = textureSample(tex, samp, in.uv);
     let dist = length(in.local);
     let aa = max(fwidth(dist), 1e-4);
+    // Rounded boxes, in the item's pixels.
+    let half = in.params.xy;
+    let bp = in.local * half;
+    // A feathered box (shadow) covers its core plus the feather on each side.
+    let feather = select(0.0, max(in.params.w, 0.0), in.shape == 7u);
+    let bd = round_box(bp, half - vec2(feather), in.params.z);
+    let baa = max(fwidth(bd), 1e-4);
     let screen_uv = (in.clip.xy - globals.screen.xy) / max(globals.screen.zw, vec2(1.0));
 
     load_params();
@@ -113,12 +130,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if in.shape == 1u {
         color.a *= 1.0 - smoothstep(1.0 - aa, 1.0, dist);
     }
+    if in.shape == 7u {
+        if feather > 0.0 {
+            color.a *= 1.0 - smoothstep(-feather, feather, bd);
+        } else {
+            color.a *= clamp(0.5 - bd / baa, 0.0, 1.0);
+        }
+    }
+    if in.shape == 8u {
+        let w = in.params.w;
+        let inner = round_box(bp, half - vec2(w), max(in.params.z - w, 0.0));
+        color.a *= clamp(0.5 - bd / baa, 0.0, 1.0) * clamp(0.5 + inner / baa, 0.0, 1.0);
+    }
     if in.shape == 3u {
         // A soft light: full in the middle, smoothly down to 0 at the edge.
         let falloff = clamp(1.0 - dist, 0.0, 1.0);
         color.a *= falloff * falloff * (3.0 - 2.0 * falloff);
     }
-    if in.shape >= 4u {
+    if in.shape >= 4u && in.shape <= 6u {
         // A shadowed light (color) with its shadows in alpha: shadowed
         // parts keep the fraction of the light given by the instance color.
         // The quad covers the light map, so its own position is the uv; the
@@ -126,7 +155,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let uv = in.local * 0.5 + 0.5;
         let base = textureSampleLevel(tex, samp, uv, 0.0);
         var shadow = base.a;
-        if in.shape >= 5u {
+        if in.shape >= 5u && in.shape <= 6u {
             // Like Godot's PCF: samples around the light, in pixels so the
             // angle is the same across a non-square target.
             let dims = vec2<f32>(textureDimensions(tex));

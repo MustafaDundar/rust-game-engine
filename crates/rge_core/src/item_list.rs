@@ -73,6 +73,10 @@ pub struct ItemList {
     pub color: Color,
     pub hover_color: Color,
     pub selected_color: Color,
+    /// Corners, border and shadow of the background (its fill comes from the
+    /// color fields). Set by themes ([`crate::StyleBox`]).
+    pub stylebox: crate::StyleBox,
+
     pub(crate) current: i32,
     pub(crate) hovered: i32,
     pub(crate) scroll: f32,
@@ -94,6 +98,7 @@ impl ItemList {
             color: Color::hex(0x23263a),
             hover_color: Color::rgba(1.0, 1.0, 1.0, 0.04),
             selected_color: Color::hex(0x2a9d8f),
+            stylebox: crate::StyleBox::default(),
             current: -1,
             hovered: -1,
             scroll: 0.0,
