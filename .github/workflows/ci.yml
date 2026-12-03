@@ -156,6 +156,10 @@ jobs:
           sleep 1
           cat dist/ios/platformer.log
           cp "$shot" dist/ios/platformer-simulator.png
+      # The running game and simulator would slow down the steps after this.
+      - name: Shut down the simulator
+        if: always()
+        run: xcrun simctl shutdown all || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
