@@ -322,7 +322,13 @@ pub enum NodeKind {
     },
     /// Draws its subtree in screen space, ignoring the camera, for HUDs and menus.
     /// The world is layer 0; higher layers draw on top.
-    CanvasLayer { layer: i32 },
+    CanvasLayer {
+        layer: i32,
+        /// The nodes in this layer are placed and anchored in the display's safe
+        /// area (away from notches, rounded corners and the home indicator)
+        /// instead of the whole viewport. See [`SceneTree::viewport_safe_area`](crate::SceneTree::viewport_safe_area).
+        follow_safe_area: bool,
+    },
     /// Plays frame animations from a sprite sheet. Emits `animation_finished`.
     AnimatedSprite2D(Box<AnimatedSprite>),
     /// A clickable button with a centered caption, drawn from its origin (top-left).
@@ -490,7 +496,8 @@ pub struct NodeData {
     /// When false, `process`/`physics_process` are not called (Godot's process_mode).
     pub processing: bool,
     /// Offsets the position by `anchor * window size`, e.g. `(0.5, 1.0)` is the
-    /// bottom-center of the window. Mostly useful inside a `CanvasLayer`.
+    /// bottom-center of the window. Mostly useful inside a `CanvasLayer`, where a
+    /// layer that follows the safe area anchors to that instead.
     pub anchor: Option<Vec2>,
     /// Free-form key/value data, e.g. settings from a scene file (Godot's metadata).
     pub meta: std::collections::BTreeMap<String, crate::Variant>,
@@ -510,13 +517,18 @@ impl NodeData {
         &self.children
     }
 
-    /// Local transform including the anchor offset.
-    pub(crate) fn local_affine(&self, viewport: Vec2) -> glam::Affine2 {
+    /// Local transform including the anchor offset within `area` (the viewport,
+    /// or the safe area inside a `CanvasLayer` that follows it).
+    pub(crate) fn local_affine(&self, area: crate::Rect2) -> glam::Affine2 {
         let mut t = self.transform;
-        if let Some(anchor) = self.anchor {
-            t.position += anchor * viewport;
-        }
+        t.position += self.anchor_offset(area);
         t.to_affine()
+    }
+
+    /// How far the anchor (and the area's corner, for a layer's direct children)
+    /// moves the node within `area`.
+    pub(crate) fn anchor_offset(&self, area: crate::Rect2) -> Vec2 {
+        area.position + self.anchor.unwrap_or(Vec2::ZERO) * area.size
     }
 
     pub fn is_in_group(&self, group: &str) -> bool {
@@ -704,7 +716,25 @@ impl Node {
 
     /// A screen-space layer for UI. Children ignore the camera.
     pub fn canvas_layer(name: impl Into<String>, layer: i32) -> Self {
-        Self::new(name, NodeKind::CanvasLayer { layer })
+        Self::new(
+            name,
+            NodeKind::CanvasLayer {
+                layer,
+                follow_safe_area: false,
+            },
+        )
+    }
+
+    /// For a `CanvasLayer`: anchor its nodes to the display's safe area, so HUDs
+    /// and touch buttons stay clear of notches and rounded corners on phones.
+    pub fn with_follow_safe_area(mut self, on: bool) -> Self {
+        if let NodeKind::CanvasLayer {
+            follow_safe_area, ..
+        } = &mut self.kind
+        {
+            *follow_safe_area = on;
+        }
+        self
     }
 
     /// An animated sprite over a sheet of `hframes` x `vframes` equally sized cells.

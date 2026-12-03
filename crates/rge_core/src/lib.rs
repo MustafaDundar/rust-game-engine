@@ -91,7 +91,7 @@ pub use material::{
     BlendMode, LightMode, Material, MaterialId, Materials, RenderMaterials, Shader, ShaderId,
     ShaderUniform, ShaderValue, UniformType,
 };
-pub use math::{Color, Transform2D};
+pub use math::{Color, Rect2, Transform2D};
 pub use navigation::{
     NavigationAgent, NavigationObstacle, NavigationPolygon, NavigationRegion, NavigationServer,
     NavigationSourceGeometry, NavigationSourceMode, PathPostProcessing,
@@ -132,7 +132,7 @@ pub mod prelude {
         Animation, AnimationNode, AnimationPlayer, AnimationTree, BlendSpace1D, BlendSpace2D,
         Camera, Color, ConfigFile, ContentScale, Ctx, CullMode, Curve2D, Ease, FontId, GamepadAxis,
         GamepadButton, HAlign, IVec2, Input, Key, LineCap, LineJoint, LoopMode, MouseButton, Node,
-        NodeId, NodeKind, RayHit, RayQuery, ScaleMode, SceneTree, Script, Shape2D, SoundId,
+        NodeId, NodeKind, RayHit, RayQuery, Rect2, ScaleMode, SceneTree, Script, Shape2D, SoundId,
         StateMachine, StateMachineTransition, StretchAspect, StretchMode, TextureId, TouchPhase,
         TouchVisibility, Trans, Transform2D, Variant, Vec2, ivec2, synth, vec2,
     };

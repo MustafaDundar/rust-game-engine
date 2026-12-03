@@ -116,3 +116,37 @@ jobs:
         with:
           name: rge-platformer-apk
           path: dist/android/rge-platformer.apk
+
+  ios:
+    name: iOS (simulator)
+    # Xcode 26: winit 0.30 does not use UIKit's scene life cycle, which apps
+    # built with the iOS 27 SDK (Xcode 27) need in order to launch.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: xcodebuild -version && xcrun simctl list runtimes
+      - name: Clippy for iOS
+        run: cargo clippy -p rge --target aarch64-apple-ios --examples -- -D warnings
+      - name: Build for devices (unsigned)
+        run: tools/build_ios.sh platformer --device
+      - name: Build, install and launch in the simulator
+        run: tools/build_ios.sh platformer --run
+      - name: Screenshot
+        run: |
+          sleep 20
+          xcrun simctl io booted screenshot dist/ios/platformer-simulator.png
+          xcrun simctl spawn booted log show --last 3m --style compact \
+            --predicate 'process == "platformer"' > dist/ios/platformer.log || true
+          tail -40 dist/ios/platformer.log
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rge-ios
+          path: |
+            dist/ios/platformer.app
+            dist/ios/platformer-simulator.png
+            dist/ios/platformer.log

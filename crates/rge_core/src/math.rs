@@ -1,5 +1,47 @@
 use glam::{Affine2, Vec2};
 
+/// An axis-aligned rectangle: a top-left `position` and a `size` (Godot's `Rect2`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect2 {
+    pub position: Vec2,
+    pub size: Vec2,
+}
+
+impl Rect2 {
+    pub const fn new(position: Vec2, size: Vec2) -> Self {
+        Self { position, size }
+    }
+
+    /// The bottom-right corner.
+    pub fn end(&self) -> Vec2 {
+        self.position + self.size
+    }
+
+    pub fn center(&self) -> Vec2 {
+        self.position + self.size * 0.5
+    }
+
+    /// Whether `p` is inside (the start edges count, the end edges do not).
+    pub fn has_point(&self, p: Vec2) -> bool {
+        p.x >= self.position.x && p.y >= self.position.y && p.x < self.end().x && p.y < self.end().y
+    }
+
+    /// The overlap of two rectangles (zero-sized when they do not overlap).
+    pub fn intersection(&self, other: &Rect2) -> Rect2 {
+        let start = self.position.max(other.position);
+        let end = self.end().min(other.end());
+        Rect2::new(start, (end - start).max(Vec2::ZERO))
+    }
+
+    /// The rectangle grown by `by` on every side (shrunk when negative).
+    pub fn grow(&self, by: f32) -> Rect2 {
+        Rect2::new(
+            self.position - Vec2::splat(by),
+            self.size + Vec2::splat(2.0 * by),
+        )
+    }
+}
+
 /// An RGBA color in sRGB space with components in `0.0..=1.0`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {

@@ -444,10 +444,10 @@ impl SceneTree {
         let collided = !body.collisions.is_empty();
 
         // Write the new global position back as a local one.
-        let viewport = self.viewport_size();
+        let area = self.anchor_area(id);
         let node = self.node_mut(id).expect("checked above");
-        let parent_global = global * node.local_affine(viewport).inverse();
-        let anchor_offset = node.anchor.map_or(Vec2::ZERO, |a| a * viewport);
+        let parent_global = global * node.local_affine(area).inverse();
+        let anchor_offset = node.anchor_offset(area);
         node.transform.position = parent_global.inverse().transform_point2(pos) - anchor_offset;
         node.kind = NodeKind::CharacterBody2D(Box::new(body));
         self.refresh_globals(id);

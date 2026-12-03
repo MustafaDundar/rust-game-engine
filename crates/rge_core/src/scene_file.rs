@@ -1150,6 +1150,9 @@ pub struct NodeDesc {
     pub drag_margins: Option<(f32, f32, f32, f32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<i32>,
+    /// CanvasLayer: anchor to the display's safe area.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_safe_area: Option<bool>,
 
     // Physics and areas
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2045,6 +2048,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
         }
         "CanvasLayer" => NodeKind::CanvasLayer {
             layer: d.layer.unwrap_or(1),
+            follow_safe_area: d.follow_safe_area.unwrap_or(false),
         },
         // Collision can come from CollisionPolygon2D children alone.
         "Area2D" => NodeKind::Area2D {
@@ -2880,7 +2884,13 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                 c.drag_margins[3],
             ));
         }
-        NodeKind::CanvasLayer { layer } => d.layer = Some(*layer),
+        NodeKind::CanvasLayer {
+            layer,
+            follow_safe_area,
+        } => {
+            d.layer = Some(*layer);
+            d.follow_safe_area = follow_safe_area.then_some(true);
+        }
         NodeKind::Area2D {
             shape: s,
             monitoring,

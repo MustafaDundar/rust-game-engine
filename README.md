@@ -114,7 +114,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **UI containers and focus**: `VBoxContainer`, `HBoxContainer`, `MarginContainer`,
   `CenterContainer` and `PanelContainer` lay out buttons, labels and sliders (with separation,
   alignment and fill like Godot's defaults); `HSlider` with `value_changed`; `CheckBox`, `CheckButton` and radio groups; `LineEdit` text
-  fields (with the on-screen keyboard on Android and in mobile browsers); `ProgressBar`; keyboard/gamepad focus
+  fields (with the on-screen keyboard on Android, iOS and in mobile browsers); `ProgressBar`; keyboard/gamepad focus
   that moves to the nearest control with `ui_up/down/left/right` and presses with `ui_accept`
 - **Instanced wgpu renderer** that batches by texture and draws anti-aliased circles, z-index
   ordering, tiling sprites and pixel-art filtering
@@ -134,6 +134,9 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   Godot's settings format, and `fs::save_ron` / `load_ron` store any `serde` struct
 - **Runs on Android**: the same game code builds into an APK (NativeActivity, so no Java,
   Kotlin or Gradle). `tools/build_android.sh` builds, aligns (16 KB pages) and signs it
+- **Runs on iPhone and iPad**: `tools/build_ios.sh` builds any example into an iOS app (no Xcode
+  project needed) and can launch it in the simulator. HUDs can follow the display's safe area,
+  away from the notch and the home indicator
 - **Runs in the browser**: the same game code compiles to WebAssembly and renders with WebGPU,
   falling back to WebGL2 where WebGPU is missing. Files can be embedded into the binary
   (`embed_files!`, like Godot's exported `.pck`), so scene files and textures work on the web too
@@ -215,6 +218,43 @@ fn android_main(app: rge::android::AndroidApp) {
 
 The window surface is recreated when the app comes back from the background, and the back button
 acts as Escape (`ui_cancel`). Gamepads are not supported on Android yet.
+
+### On iPhone and iPad
+
+On a Mac with Xcode 26:
+
+```bash
+rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+tools/build_ios.sh platformer --run     # build, boot an iPhone simulator, install and launch
+tools/build_ios.sh platformer --device  # a device build in dist/ios/platformer.app
+```
+
+An iOS game is an ordinary example or binary: `rge::run` works unchanged, the script just wraps
+the executable in an app bundle (Info.plist, icon, landscape orientation) and signs it. For a
+real device set `CODESIGN_IDENTITY` and `PROVISIONING_PROFILE` and install with
+`xcrun devicectl device install app`. Every CI run builds the app, starts it in the iOS
+simulator and keeps a screenshot (the `rge-ios` artifact).
+
+Touch controls show from the start, `LineEdit`s open the on-screen keyboard, sound plays through
+Core Audio and save data goes to the app's `Library/Application Support`. Build with Xcode 26
+for now: apps built with the iOS 27 SDK must use UIKit's scene life cycle to launch, and winit
+0.30 does not yet (apps built with Xcode 26 run on iOS 27 too).
+
+### Safe area
+
+Phones have notches, rounded corners and home indicators. `tree.display_safe_area()` (Godot's
+`DisplayServer.get_display_safe_area()`) is the part of the window they leave free, and
+`tree.viewport_safe_area()` is the same in viewport units. A `CanvasLayer` with
+`follow_safe_area` places its nodes in it, so anchors keep the HUD and touch buttons clear:
+
+```rust
+Node::canvas_layer("Hud", 1)
+    .with_follow_safe_area(true) // `follow_safe_area: true` in scene files
+    .with_children([/* anchored as usual */])
+```
+
+On desktops the whole window is safe; set `RGE_SAFE_AREA_INSETS=left,top,right,bottom` (pixels)
+to try a notch.
 
 ## A minimal game
 
@@ -799,8 +839,8 @@ let name = tree.line_edit_text(name_field);
 
 While a `LineEdit` is being edited, keyboard keys type text instead of triggering input actions
 (so typing a space does not make the player jump; check `tree.is_editing_text()` before reading
-raw keys). Text comes from the keyboard layout, including letters like ş and ğ. Android shows
-its on-screen keyboard. In browsers a hidden `<input>` takes the text, as Godot's web export
+raw keys). Text comes from the keyboard layout, including letters like ş and ğ. Android and iOS
+show their on-screen keyboard. In browsers a hidden `<input>` takes the text, as Godot's web export
 does, so phone keyboards and input methods work too.
 
 Text can be selected and copied like in Godot's `LineEdit`: Shift+arrows, Shift+Home / End,
@@ -809,8 +849,8 @@ a word. Typing replaces the selection. Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS) 
 clipboard: [arboard](https://crates.io/crates/arboard) on Windows, macOS and Linux (X11 and
 Wayland), and the browser's own copy / cut / paste events on the web. Secret fields are never
 copied. Scripts can use `tree.clipboard_set(text)` / `clipboard_get()` (Godot's
-`DisplayServer.clipboard_*`) and `line_edit.selected_text()`; on Android the clipboard stays
-inside the game for now. The platformer's menu has a music switch and a saved player name, and its HUD shows coins
+`DisplayServer.clipboard_*`) and `line_edit.selected_text()`; on Android and iOS the clipboard
+stays inside the game for now. The platformer's menu has a music switch and a saved player name, and its HUD shows coins
 on a progress bar.
 
 ### Music and audio buses
@@ -843,8 +883,8 @@ rge::fs::save_ron("user://slot1.ron", &save)?;
 let save: Save = rge::fs::load_ron("user://slot1.ron")?;
 ```
 
-`user://` is `~/.local/share/<game>` on Linux, `~/Library/Application Support/<game>` on macOS,
-`%APPDATA%\<game>` on Windows (the name comes from the window title or
+`user://` is `~/.local/share/<game>` on Linux, `~/Library/Application Support/<game>` on macOS
+(and inside the app's sandbox on iOS), `%APPDATA%\<game>` on Windows (the name comes from the window title or
 `AppConfig::with_app_name`). `PackedScene::save("user://level.ron")` works too, so a level editor
 can save into it. The platformer keeps its best time in `user://platformer.cfg`.
 
@@ -1037,7 +1077,7 @@ handler never runs while another script is mutably borrowed.
 - [x] Android (APK, touch, back button, suspend/resume)
 - [x] Save data (`user://`, `ConfigFile`, serde helpers)
 - [x] Audio buses, looping music
-- [ ] iOS
+- [x] iOS (app bundle, simulator in CI, touch, on-screen keyboard, safe area)
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [ ] An editor
@@ -1088,8 +1128,12 @@ Desteklenenler:
 - Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi, metin seçme, kopyala/kes/yapıştır), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
 - 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile gölgeler (kasalar, platformlar duvara gölge düşürür), Godot'daki gibi yumuşak gölge kenarları (PCF) ve ışığı engelleyen tile'lar (tilemap örneğinde N ile gece modu)
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
-- Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android ve web'de çalışır
+- Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android, iOS ve web'de çalışır
 - Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)
+- iPhone ve iPad: `tools/build_ios.sh` her örneği iOS uygulamasına çevirir, `--run` ile iPhone
+  simülatöründe açar (Mac ve Xcode 26 gerekir). CI her çalışmada uygulamayı simülatörde başlatıp
+  ekran görüntüsü alır. Arayüz katmanları ekranın güvenli alanına (çentik, yuvarlak köşeler ve
+  alt çubuktan uzak) yerleşebilir: `Node::canvas_layer(..).with_follow_safe_area(true)`
 - Web tarayıcısında çalışma (WebAssembly): WebGPU, yoksa WebGL2. `tools/build_web.sh` ile
   derlenir; sahne ve resim dosyaları `embed_files!` ile oyunun içine gömülür
 

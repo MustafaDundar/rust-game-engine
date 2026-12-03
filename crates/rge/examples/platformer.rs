@@ -739,45 +739,52 @@ pub fn main() {
                     Node::audio_player("BgMusic", music)
                         .with_bus("Music")
                         .with_autoplay(true),
-                    Node::canvas_layer("Hud", 1).with_children([
-                        Node::rect("Panel", vec2(200.0, 70.0), Color::rgba(0.0, 0.0, 0.0, 0.35))
+                    // The HUD and touch buttons stay clear of notches on phones.
+                    Node::canvas_layer("Hud", 1)
+                        .with_follow_safe_area(true)
+                        .with_children([
+                            Node::rect(
+                                "Panel",
+                                vec2(200.0, 70.0),
+                                Color::rgba(0.0, 0.0, 0.0, 0.35),
+                            )
                             .with_position(vec2(12.0, 12.0)),
-                        Node::label("Coins", "", 24.0, Color::WHITE)
-                            .with_position(vec2(24.0, 18.0)),
-                        // Godot's ProgressBar: how many coins are collected.
-                        Node::progress_bar("Progress", 0.0, 100.0, 0.0, vec2(176.0, 16.0))
-                            .with_show_percentage(false)
-                            .with_position(vec2(24.0, 54.0)),
-                        // Anchored to the bottom center of the window.
-                        Node::label("Message", "", 30.0, Color::WHITE)
-                            .with_align(HAlign::Center)
-                            .with_anchor(vec2(0.5, 1.0))
-                            .with_position(vec2(0.0, -70.0)),
-                        // Touch controls, shown only on touch screens. They press
-                        // the same actions as the keyboard and gamepad.
-                        Node::touch_button("TouchLeft", vec2(110.0, 110.0), "ui_left")
-                            .with_touch_text("←", 48.0)
-                            .with_passby_press(true)
-                            .with_touch_visibility(TouchVisibility::TouchscreenOnly)
-                            .with_anchor(vec2(0.0, 1.0))
-                            .with_position(vec2(24.0, -134.0)),
-                        Node::touch_button("TouchRight", vec2(110.0, 110.0), "ui_right")
-                            .with_touch_text("→", 48.0)
-                            .with_passby_press(true)
-                            .with_touch_visibility(TouchVisibility::TouchscreenOnly)
-                            .with_anchor(vec2(0.0, 1.0))
-                            .with_position(vec2(146.0, -134.0)),
-                        Node::touch_button_circle("TouchJump", 64.0, "jump")
-                            .with_touch_text("↑", 52.0)
-                            .with_touch_visibility(TouchVisibility::TouchscreenOnly)
-                            .with_anchor(vec2(1.0, 1.0))
-                            .with_position(vec2(-96.0, -96.0)),
-                        Node::touch_button("TouchMenu", vec2(56.0, 56.0), "ui_cancel")
-                            .with_touch_text("‖", 30.0)
-                            .with_touch_visibility(TouchVisibility::TouchscreenOnly)
-                            .with_anchor(vec2(1.0, 0.0))
-                            .with_position(vec2(-68.0, 12.0)),
-                    ]),
+                            Node::label("Coins", "", 24.0, Color::WHITE)
+                                .with_position(vec2(24.0, 18.0)),
+                            // Godot's ProgressBar: how many coins are collected.
+                            Node::progress_bar("Progress", 0.0, 100.0, 0.0, vec2(176.0, 16.0))
+                                .with_show_percentage(false)
+                                .with_position(vec2(24.0, 54.0)),
+                            // Anchored to the bottom center of the window.
+                            Node::label("Message", "", 30.0, Color::WHITE)
+                                .with_align(HAlign::Center)
+                                .with_anchor(vec2(0.5, 1.0))
+                                .with_position(vec2(0.0, -70.0)),
+                            // Touch controls, shown only on touch screens. They press
+                            // the same actions as the keyboard and gamepad.
+                            Node::touch_button("TouchLeft", vec2(110.0, 110.0), "ui_left")
+                                .with_touch_text("←", 48.0)
+                                .with_passby_press(true)
+                                .with_touch_visibility(TouchVisibility::TouchscreenOnly)
+                                .with_anchor(vec2(0.0, 1.0))
+                                .with_position(vec2(24.0, -134.0)),
+                            Node::touch_button("TouchRight", vec2(110.0, 110.0), "ui_right")
+                                .with_touch_text("→", 48.0)
+                                .with_passby_press(true)
+                                .with_touch_visibility(TouchVisibility::TouchscreenOnly)
+                                .with_anchor(vec2(0.0, 1.0))
+                                .with_position(vec2(146.0, -134.0)),
+                            Node::touch_button_circle("TouchJump", 64.0, "jump")
+                                .with_touch_text("↑", 52.0)
+                                .with_touch_visibility(TouchVisibility::TouchscreenOnly)
+                                .with_anchor(vec2(1.0, 1.0))
+                                .with_position(vec2(-96.0, -96.0)),
+                            Node::touch_button("TouchMenu", vec2(56.0, 56.0), "ui_cancel")
+                                .with_touch_text("‖", 30.0)
+                                .with_touch_visibility(TouchVisibility::TouchscreenOnly)
+                                .with_anchor(vec2(1.0, 0.0))
+                                .with_position(vec2(-68.0, 12.0)),
+                        ]),
                     Node::canvas_layer("Menu", 2).with_children([
                         Node::rect(
                             "Dim",

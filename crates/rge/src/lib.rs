@@ -191,19 +191,19 @@ struct App {
     /// Browser text input (a hidden `<input>`) for `LineEdit`s.
     #[cfg(target_arch = "wasm32")]
     web_text: Option<web_text::WebText>,
-    /// Whether the Android on-screen keyboard is shown.
-    #[cfg(target_os = "android")]
+    /// Whether the on-screen keyboard (Android, iOS) is shown.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     soft_keyboard: bool,
     /// Shift, Ctrl, Alt and Super, for text editing keys.
     modifiers: winit::keyboard::ModifiersState,
     /// The system clipboard (created on first use).
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     clipboard: Option<arboard::Clipboard>,
     error: Option<RunError>,
 }
 
 /// The system clipboard, opened on first use (`None` if there is none).
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 fn system_clipboard(slot: &mut Option<arboard::Clipboard>) -> Option<&mut arboard::Clipboard> {
     if slot.is_none() {
         match arboard::Clipboard::new() {
@@ -247,10 +247,10 @@ pub fn run(
         accumulator: 0.0,
         #[cfg(target_arch = "wasm32")]
         web_text: None,
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         soft_keyboard: false,
         modifiers: Default::default(),
-        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         clipboard: None,
         error: None,
     };
@@ -335,6 +335,61 @@ fn web_attributes(attributes: winit::window::WindowAttributes) -> winit::window:
     attributes.with_canvas(canvas).with_append(append)
 }
 
+/// The size of the window's drawing surface in pixels. On iOS winit reports
+/// the safe area (without the notch and home indicator) as the inner size, but
+/// the game draws edge to edge like `Resized` reports, so use the full size.
+#[cfg(target_os = "ios")]
+fn surface_size(window: &Window) -> winit::dpi::PhysicalSize<u32> {
+    window.outer_size()
+}
+
+#[cfg(not(target_os = "ios"))]
+fn surface_size(window: &Window) -> winit::dpi::PhysicalSize<u32> {
+    window.inner_size()
+}
+
+/// The part of the window no notch, rounded corner or home indicator covers,
+/// in physical pixels (`None`: all of it). winit reports it on iOS as the inner
+/// position and size.
+#[cfg(target_os = "ios")]
+fn window_safe_area(window: &Window) -> Option<Rect2> {
+    let origin = window.outer_position().unwrap_or_default();
+    let inner = window.inner_position().unwrap_or_default();
+    let size = window.inner_size();
+    Some(Rect2::new(
+        vec2((inner.x - origin.x) as f32, (inner.y - origin.y) as f32),
+        vec2(size.width as f32, size.height as f32),
+    ))
+}
+
+/// Elsewhere the whole window is safe, unless `RGE_SAFE_AREA_INSETS` is set to
+/// `left,top,right,bottom` in pixels to try a phone's notch on a desktop.
+#[cfg(not(target_os = "ios"))]
+fn window_safe_area(_window: &Window) -> Option<Rect2> {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    {
+        let insets = std::env::var("RGE_SAFE_AREA_INSETS").ok()?;
+        let v: Vec<f32> = insets
+            .split(',')
+            .filter_map(|x| x.trim().parse().ok())
+            .collect();
+        let &[left, top, right, bottom] = v.as_slice() else {
+            log::warn!("RGE_SAFE_AREA_INSETS should be left,top,right,bottom");
+            return None;
+        };
+        let size = _window.inner_size();
+        Some(Rect2::new(
+            vec2(left, top),
+            vec2(
+                size.width as f32 - left - right,
+                size.height as f32 - top - bottom,
+            ),
+        ))
+    }
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    None
+}
+
 impl App {
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: RunError) {
         log::error!("{error}");
@@ -367,7 +422,7 @@ impl App {
         {
             self.web_text = web_text::WebText::new();
         }
-        let size = window.inner_size();
+        let size = surface_size(&window);
         let (width, height) = (size.width.max(1), size.height.max(1));
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -407,13 +462,20 @@ impl App {
         };
         // In the browser the canvas may have been resized while the renderer was
         // being created (those `Resized` events arrived before it existed).
-        let size = window.inner_size();
+        let size = surface_size(&window);
         renderer.resize(size.width, size.height);
         self.tree.set_content_scale(self.config.content_scale);
         self.tree.set_window_size(
             vec2(size.width as f32, size.height as f32),
             window.scale_factor() as f32,
         );
+        self.tree.set_window_safe_area(window_safe_area(&window));
+        // Phones and tablets: show touch controls from the start rather than
+        // after the first touch.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            self.tree.input.touchscreen_available = true;
+        }
 
         // Browsers only allow audio after a user gesture, so start silent there
         // and open the real device on the first key or mouse press.
@@ -474,7 +536,7 @@ impl App {
         self.tree.process_step(delta);
         // Text the game copied goes to the system clipboard.
         if let Some(_text) = self.tree.take_clipboard_update() {
-            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
             if let Some(c) = system_clipboard(&mut self.clipboard)
                 && let Err(e) = c.set_text(_text)
             {
@@ -489,8 +551,8 @@ impl App {
             let canvas = self.window.as_ref().and_then(|w| w.canvas());
             web_text.set_active(self.tree.is_editing_text(), canvas.as_ref());
         }
-        // Android shows its on-screen keyboard while a LineEdit is being edited.
-        #[cfg(target_os = "android")]
+        // Phones show their on-screen keyboard while a LineEdit is being edited.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if let Some(gfx) = &mut self.gfx {
             let want = self.tree.is_editing_text();
             if want != self.soft_keyboard {
@@ -531,7 +593,7 @@ impl ApplicationHandler for App {
         // destroyed, so give the renderer a new surface.
         let Some(gfx) = &mut self.gfx else { return };
         if gfx.renderer.is_suspended() {
-            let size = gfx.window.inner_size();
+            let size = surface_size(&gfx.window);
             if let Err(e) = gfx
                 .renderer
                 .resume(gfx.window.clone(), size.width, size.height)
@@ -568,17 +630,27 @@ impl ApplicationHandler for App {
                     vec2(size.width as f32, size.height as f32),
                     gfx.window.scale_factor() as f32,
                 );
+                self.tree
+                    .set_window_safe_area(window_safe_area(&gfx.window));
             }
             WindowEvent::Focused(false) => self.tree.input.release_all(),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
                     let (mods, tree) = (self.modifiers, &self.tree);
-                    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                    #[cfg(not(any(
+                        target_arch = "wasm32",
+                        target_os = "android",
+                        target_os = "ios"
+                    )))]
                     let clipboard = &mut self.clipboard;
                     let paste = || {
                         // The system clipboard, else what the game copied.
-                        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                        #[cfg(not(any(
+                            target_arch = "wasm32",
+                            target_os = "android",
+                            target_os = "ios"
+                        )))]
                         if let Some(text) =
                             system_clipboard(clipboard).and_then(|c| c.get_text().ok())
                         {

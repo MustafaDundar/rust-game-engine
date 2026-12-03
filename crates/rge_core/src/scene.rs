@@ -111,6 +111,8 @@ pub struct SceneTree {
     content_scale: crate::ContentScale,
     stretch: crate::Stretch,
     window_px: Vec2,
+    /// The safe area in physical window pixels (`None`: all of it).
+    window_safe_area: Option<crate::Rect2>,
     dpi_scale: f32,
     /// Last mouse position reported by the OS, in physical window pixels.
     window_mouse: Option<Vec2>,
@@ -210,6 +212,7 @@ impl SceneTree {
             content_scale: crate::ContentScale::default(),
             stretch: crate::ContentScale::default().compute(Vec2::new(1280.0, 720.0), 1.0),
             window_px: Vec2::new(1280.0, 720.0),
+            window_safe_area: None,
             dpi_scale: 1.0,
             window_mouse: None,
             mouse_finger: None,
@@ -568,7 +571,7 @@ impl SceneTree {
         if !node.kind.is_2d() {
             return Affine2::IDENTITY;
         }
-        let local = node.local_affine(self.viewport_size);
+        let local = node.local_affine(self.anchor_area(id));
         if matches!(node.kind, NodeKind::CanvasLayer { .. }) {
             return local;
         }
@@ -587,19 +590,58 @@ impl SceneTree {
             .and_then(|p| self.node(p))
             .map(|p| p.global)
             .unwrap_or(Affine2::IDENTITY);
-        let viewport = self.viewport_size;
-        let mut stack = vec![(id, parent_global)];
-        while let Some((n, parent_global)) = stack.pop() {
+        let (full, safe) = (self.viewport_rect(), self.viewport_safe_area());
+        let mut stack = vec![(id, parent_global, self.anchor_area(id))];
+        while let Some((n, parent_global, area)) = stack.pop() {
             let Some(d) = self.node_mut(n) else { continue };
             d.global = match d.kind {
-                NodeKind::CanvasLayer { .. } => d.local_affine(viewport),
-                _ if d.kind.is_2d() => parent_global * d.local_affine(viewport),
+                NodeKind::CanvasLayer { .. } => d.local_affine(full),
+                _ if d.kind.is_2d() => parent_global * d.local_affine(area),
                 _ => Affine2::IDENTITY,
+            };
+            // Children of a layer that follows the safe area are placed in it;
+            // deeper nodes are already inside through their parents.
+            let child_area = match d.kind {
+                NodeKind::CanvasLayer {
+                    follow_safe_area: true,
+                    ..
+                } => safe,
+                NodeKind::CanvasLayer { .. } => full,
+                _ => crate::Rect2::new(Vec2::ZERO, area.size),
             };
             let g = d.global;
             let children = d.children.clone();
-            stack.extend(children.into_iter().map(|c| (c, g)));
+            stack.extend(children.into_iter().map(|c| (c, g, child_area)));
         }
+    }
+
+    /// The area that `id` is placed and anchored in: the safe area when its
+    /// nearest `CanvasLayer` ancestor follows it, otherwise the whole viewport.
+    /// Only a layer's direct children are moved to the area's corner.
+    pub(crate) fn anchor_area(&self, id: NodeId) -> crate::Rect2 {
+        let mut cur = self.node(id).and_then(|n| n.parent);
+        let mut direct = true;
+        while let Some(p) = cur {
+            let Some(n) = self.node(p) else { break };
+            if let NodeKind::CanvasLayer {
+                follow_safe_area: true,
+                ..
+            } = n.kind
+            {
+                let safe = self.viewport_safe_area();
+                return if direct {
+                    safe
+                } else {
+                    crate::Rect2::new(Vec2::ZERO, safe.size)
+                };
+            }
+            if matches!(n.kind, NodeKind::CanvasLayer { .. }) {
+                break;
+            }
+            direct = false;
+            cur = n.parent;
+        }
+        self.viewport_rect()
     }
 
     /// Updates every cached global transform. Called automatically each step.
@@ -1337,7 +1379,7 @@ impl SceneTree {
             }
             let ctx = match n.kind {
                 // A CanvasLayer starts a fresh screen-space context.
-                NodeKind::CanvasLayer { layer } => Ctx2 {
+                NodeKind::CanvasLayer { layer, .. } => Ctx2 {
                     z: 0,
                     layer,
                     screen: true,
@@ -2733,6 +2775,43 @@ impl SceneTree {
 
     pub fn viewport_size(&self) -> Vec2 {
         self.viewport_size
+    }
+
+    /// The whole viewport, from the origin to [`Self::viewport_size`].
+    pub fn viewport_rect(&self) -> crate::Rect2 {
+        crate::Rect2::new(Vec2::ZERO, self.viewport_size)
+    }
+
+    /// Called by the platform layer: the part of the window, in physical
+    /// pixels, that no notch, rounded corner or home indicator covers. `None`
+    /// means the whole window is safe.
+    pub fn set_window_safe_area(&mut self, safe: Option<crate::Rect2>) {
+        if self.window_safe_area != safe {
+            self.window_safe_area = safe;
+            self.update_transforms();
+        }
+    }
+
+    /// The safe area of the display in window pixels (Godot's
+    /// `DisplayServer.get_display_safe_area()`): where UI can go without being
+    /// hidden by a notch, rounded corners or the home indicator. The whole window
+    /// on desktops.
+    pub fn display_safe_area(&self) -> crate::Rect2 {
+        let window = crate::Rect2::new(Vec2::ZERO, self.window_px);
+        self.window_safe_area
+            .map_or(window, |s| s.intersection(&window))
+    }
+
+    /// [`Self::display_safe_area`] in viewport coordinates, clipped to the
+    /// viewport. Anchors inside a `CanvasLayer` with `follow_safe_area` use this.
+    pub fn viewport_safe_area(&self) -> crate::Rect2 {
+        let full = self.viewport_rect();
+        let Some(safe) = self.window_safe_area else {
+            return full;
+        };
+        let a = self.stretch.window_to_viewport(safe.position);
+        let b = self.stretch.window_to_viewport(safe.end());
+        crate::Rect2::new(a.min(b), (b - a).abs()).intersection(&full)
     }
 
     /// Sets the window size in logical pixels (with an OS scale factor of 1).
