@@ -4,6 +4,7 @@
 #   tools/build_ios.sh                     # platformer for the simulator -> dist/ios/platformer.app
 #   tools/build_ios.sh ui --run            # build, boot a simulator, install and launch
 #   tools/build_ios.sh platformer --device # an iPhone/iPad build (aarch64-apple-ios)
+#   tools/build_ios.sh --boot              # just start booting the simulator
 #
 # Needs:
 #   rustup target add aarch64-apple-ios-sim aarch64-apple-ios
@@ -27,6 +28,29 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# The named simulator (SIM_DEVICE), or the newest available iPhone.
+pick_simulator() {
+  local udid
+  udid=$(xcrun simctl list devices available --json | python3 -c '
+import json, sys
+want = sys.argv[1]
+found = []
+for runtime, devices in json.load(sys.stdin)["devices"].items():
+    if "iOS" not in runtime:
+        continue
+    for d in devices:
+        if (want and d["name"] == want) or (not want and d["name"].startswith("iPhone")):
+            found.append((runtime, d["name"], d["udid"]))
+if found:
+    print(sorted(found)[-1][2])
+' "${SIM_DEVICE:-}")
+  if [ -z "$udid" ]; then
+    echo "no iPhone simulator found; create one in Xcode or with xcrun simctl create" >&2
+    exit 1
+  fi
+  echo "$udid"
+}
+
 EXAMPLE=platformer
 DEVICE=0
 RUN=0
@@ -35,8 +59,16 @@ for arg in "$@"; do
     --device) DEVICE=1 ;;
     --simulator) DEVICE=0 ;;
     --run) RUN=1 ;;
+    --boot)
+      # Only start booting the simulator (it takes a while the first time),
+      # e.g. while the game builds.
+      UDID=$(pick_simulator)
+      echo "Booting simulator $UDID"
+      xcrun simctl boot "$UDID" 2> /dev/null || true
+      exit 0
+      ;;
     -h | --help)
-      sed -n '2,28p' "$0"
+      sed -n '2,29p' "$0"
       exit 0
       ;;
     -*)
@@ -157,24 +189,7 @@ fi
 echo "Built $APP"
 
 if [ "$RUN" = 1 ]; then
-  # The named simulator, or the newest available iPhone.
-  UDID=$(xcrun simctl list devices available --json | python3 -c '
-import json, sys
-want = sys.argv[1]
-found = []
-for runtime, devices in json.load(sys.stdin)["devices"].items():
-    if "iOS" not in runtime:
-        continue
-    for d in devices:
-        if (want and d["name"] == want) or (not want and d["name"].startswith("iPhone")):
-            found.append((runtime, d["name"], d["udid"]))
-if found:
-    print(sorted(found)[-1][2])
-' "${SIM_DEVICE:-}")
-  if [ -z "$UDID" ]; then
-    echo "no iPhone simulator found; create one in Xcode or with xcrun simctl create" >&2
-    exit 1
-  fi
+  UDID=$(pick_simulator)
   echo "Simulator: $UDID"
   xcrun simctl boot "$UDID" 2> /dev/null || true # already booted is fine
   xcrun simctl bootstatus "$UDID" -b > /dev/null

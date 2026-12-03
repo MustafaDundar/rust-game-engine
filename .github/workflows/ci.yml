@@ -131,6 +131,9 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: xcodebuild -version && xcrun simctl list runtimes
+      # Booting takes minutes the first time, so it runs while the game builds.
+      - name: Start booting a simulator
+        run: tools/build_ios.sh --boot
       - name: Clippy for iOS
         run: cargo clippy -p rge --target aarch64-apple-ios --examples -- -D warnings
       - name: Build for devices (unsigned)
@@ -141,18 +144,24 @@ jobs:
         env:
           # The game's log (stdout and stderr) goes here.
           SIM_LOG: dist/ios/platformer.log
-      - name: Screenshot
-        timeout-minutes: 5
+      - name: Screenshots
+        if: always()
+        timeout-minutes: 6
         run: |
           sleep 20
           # perl's alarm: macOS has no `timeout` command.
           limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
-          limit 120 xcrun simctl io booted screenshot dist/ios/platformer-simulator.png
+          limit 90 xcrun simctl io booted screenshot dist/ios/platformer-simulator.png ||
+            echo "simctl screenshot failed"
+          # The runner's desktop with the Simulator window.
+          limit 60 screencapture -x dist/ios/desktop.png || echo "screencapture failed"
           tail -40 dist/ios/platformer.log || true
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: rge-ios
+          if-no-files-found: ignore
           path: |
             dist/ios/platformer.app
-            dist/ios/platformer-simulator.png
+            dist/ios/*.png
             dist/ios/platformer.log
