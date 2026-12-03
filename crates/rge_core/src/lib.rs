@@ -70,8 +70,8 @@ pub use animation_tree::{
 };
 pub use astar::{AStar2D, AStarGrid2D, CellShape, DiagonalMode, Heuristic};
 pub use audio::{
-    Audio, AudioBus, AudioCommand, MASTER_BUS, SILENT_DB, SoundId, SoundSource, db_to_linear,
-    linear_to_db, synth,
+    Audio, AudioBus, AudioCommand, MASTER_BUS, SILENT_DB, SoundId, SoundSource, Spatial2D,
+    db_to_linear, linear_to_db, synth,
 };
 pub use body::{CharacterBody, MotionMode, PlatformOnLeave, SlideCollision};
 pub use camera::{Camera, CameraState};

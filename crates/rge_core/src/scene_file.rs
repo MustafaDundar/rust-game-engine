@@ -1180,6 +1180,18 @@ pub struct NodeDesc {
     pub pitch_scale: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub autoplay: Option<AutoplayDesc>,
+    /// AudioStreamPlayer2D: silent beyond this distance (default 2000).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_distance: Option<f32>,
+    /// AudioStreamPlayer2D: the fade curve exponent (default 1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attenuation: Option<f32>,
+    /// AudioStreamPlayer2D: panning strength (default 1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panning_strength: Option<f32>,
+    /// AudioListener2D: whether it is the current listener.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_listener: Option<bool>,
     /// AudioStreamPlayer bus name (default `"Master"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bus: Option<String>,
@@ -2114,6 +2126,9 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             r.collide_with_bodies = d.collide_with_bodies.unwrap_or(true);
             NodeKind::RayCast2D(Box::new(r))
         }
+        "AudioListener2D" => NodeKind::AudioListener2D {
+            current: d.current_listener.unwrap_or(true),
+        },
         "Timer" => NodeKind::Timer {
             wait_time: d.wait_time.unwrap_or(1.0),
             one_shot: d.one_shot.unwrap_or(false),
@@ -2121,7 +2136,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             time_left: 0.0,
             running: false,
         },
-        "AudioStreamPlayer" => {
+        "AudioStreamPlayer" | "AudioStreamPlayer2D" => {
             let stream = d
                 .stream
                 .as_ref()
@@ -2135,6 +2150,14 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 pitch_scale: d.pitch_scale.unwrap_or(1.0),
                 autoplay: matches!(d.autoplay, Some(AutoplayDesc::Flag(true))),
                 playing: false,
+                spatial: (type_name == "AudioStreamPlayer2D").then(|| {
+                    let def = crate::Spatial2D::default();
+                    Box::new(crate::Spatial2D {
+                        max_distance: d.max_distance.unwrap_or(def.max_distance),
+                        attenuation: d.attenuation.unwrap_or(def.attenuation),
+                        panning_strength: d.panning_strength.unwrap_or(def.panning_strength),
+                    })
+                }),
                 bus: d
                     .bus
                     .clone()
@@ -2946,6 +2969,9 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.collide_with_areas = r.collide_with_areas.then_some(true);
             d.collide_with_bodies = (!r.collide_with_bodies).then_some(false);
         }
+        NodeKind::AudioListener2D { current } => {
+            d.current_listener = (!current).then_some(false);
+        }
         NodeKind::Timer {
             wait_time,
             one_shot,
@@ -2962,8 +2988,16 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             pitch_scale,
             autoplay,
             bus,
+            spatial,
             ..
         } => {
+            if let Some(sp) = spatial {
+                let def = crate::Spatial2D::default();
+                d.max_distance = (sp.max_distance != def.max_distance).then_some(sp.max_distance);
+                d.attenuation = (sp.attenuation != def.attenuation).then_some(sp.attenuation);
+                d.panning_strength =
+                    (sp.panning_strength != def.panning_strength).then_some(sp.panning_strength);
+            }
             d.stream = stream.and_then(|s| relative_asset(tree.audio.path_of(s), base));
             d.bus = (bus != crate::audio::MASTER_BUS).then(|| bus.clone());
             d.looping = stream.and_then(|s| tree.audio.loop_start(s)).map(|_| true);

@@ -827,6 +827,7 @@ impl SceneTree {
         self.update_path_follows();
         self.update_transforms();
         self.update_cameras(delta);
+        self.update_audio_2d();
         self.time += delta as f64;
     }
 
@@ -2584,8 +2585,9 @@ impl SceneTree {
         }
     }
 
-    /// Starts an `AudioStreamPlayer`.
+    /// Starts an `AudioStreamPlayer` (or `AudioStreamPlayer2D`).
     pub fn play_audio(&mut self, id: NodeId) {
+        let mix = self.audio_mix_2d(id);
         let Some(NodeKind::AudioStreamPlayer {
             stream: Some(sound),
             volume_db,
@@ -2598,14 +2600,107 @@ impl SceneTree {
             return;
         };
         *playing = true;
+        let (volume_db, panning) = mix.unwrap_or((*volume_db, 0.0));
         let command = crate::AudioCommand::Play {
             sound: *sound,
-            volume_db: *volume_db,
+            volume_db,
             pitch: *pitch_scale,
             player: Some(id),
             bus: bus.clone(),
+            panning,
         };
+        if mix.is_some() {
+            self.audio.last_mix.insert(id, (volume_db, panning));
+        }
         self.audio.push(command);
+    }
+
+    /// Where positional sounds are heard from: the current `AudioListener2D`
+    /// (position, rotation) or the screen center, and the canvas zoom.
+    pub fn audio_listener_2d(&self) -> (Vec2, f32, Vec2, bool) {
+        let (center, zoom) = self.camera_view();
+        let listener = self.tree_order().into_iter().find(|&id| {
+            matches!(
+                self.node(id).map(|n| (&n.kind, n.is_ready)),
+                Some((NodeKind::AudioListener2D { current: true }, true))
+            )
+        });
+        match listener {
+            Some(l) => {
+                let g = self.global_transform(l);
+                let angle = g.matrix2.x_axis.y.atan2(g.matrix2.x_axis.x);
+                (g.translation, angle, zoom, true)
+            }
+            None => (center, 0.0, zoom, false),
+        }
+    }
+
+    /// Makes `id` the current `AudioListener2D` (Godot's `make_current`).
+    pub fn make_audio_listener_current(&mut self, id: NodeId) {
+        for other in self.tree_order() {
+            if let Some(NodeKind::AudioListener2D { current }) =
+                self.node_mut(other).map(|n| &mut n.kind)
+            {
+                *current = other == id;
+            }
+        }
+    }
+
+    /// The volume (dB) and panning a positional player is heard with now;
+    /// `None` for non-positional players.
+    pub fn audio_mix_2d(&self, id: NodeId) -> Option<(f32, f32)> {
+        let n = self.node(id)?;
+        let NodeKind::AudioStreamPlayer {
+            spatial: Some(spatial),
+            volume_db,
+            ..
+        } = &n.kind
+        else {
+            return None;
+        };
+        let pos = self.global_transform(id).translation;
+        let (listener, angle, zoom, _) = self.audio_listener_2d();
+        let rel = Vec2::from_angle(-angle).rotate(pos - listener) * zoom;
+        let (gain, pan) = spatial.mix(
+            pos.distance(listener),
+            rel.x,
+            self.viewport_size.x,
+            self.audio.panning_strength_2d,
+        );
+        let db = if gain <= 0.0 {
+            crate::audio::SILENT_DB
+        } else {
+            (volume_db + crate::linear_to_db(gain)).max(crate::audio::SILENT_DB)
+        };
+        Some((db, pan))
+    }
+
+    /// Sends new mixes for positional players that moved (each frame).
+    pub(crate) fn update_audio_2d(&mut self) {
+        if self.audio.last_mix.is_empty() {
+            return;
+        }
+        let players: Vec<NodeId> = self.audio.last_mix.keys().copied().collect();
+        for id in players {
+            let playing = matches!(
+                self.node(id).map(|n| &n.kind),
+                Some(NodeKind::AudioStreamPlayer { playing: true, .. })
+            );
+            let mix = if playing { self.audio_mix_2d(id) } else { None };
+            let Some((db, pan)) = mix else {
+                self.audio.last_mix.remove(&id);
+                continue;
+            };
+            let (last_db, last_pan) = self.audio.last_mix[&id];
+            if (db - last_db).abs() > 0.05 || (pan - last_pan).abs() > 0.002 {
+                self.audio.last_mix.insert(id, (db, pan));
+                self.audio.push(crate::AudioCommand::SetMix {
+                    player: id,
+                    volume_db: db,
+                    panning: pan,
+                });
+            }
+        }
     }
 
     pub fn stop_audio(&mut self, id: NodeId) {

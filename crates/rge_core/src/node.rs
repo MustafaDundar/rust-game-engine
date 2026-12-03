@@ -384,7 +384,13 @@ pub enum NodeKind {
         playing: bool,
         /// Bus to play on (see [`crate::Audio::add_bus`]); `"Master"` by default.
         bus: String,
+        /// Set for Godot's `AudioStreamPlayer2D`: the sound fades with its
+        /// distance from the listener and pans left or right.
+        spatial: Option<Box<crate::Spatial2D>>,
     },
+    /// Where positional sounds are heard from when `current` (Godot's
+    /// `AudioListener2D`); without one, the center of the screen.
+    AudioListener2D { current: bool },
 }
 
 impl NodeKind {
@@ -393,7 +399,9 @@ impl NodeKind {
     pub fn is_2d(&self) -> bool {
         !matches!(
             self,
-            NodeKind::Node | NodeKind::Timer { .. } | NodeKind::AudioStreamPlayer { .. }
+            NodeKind::Node
+                | NodeKind::Timer { .. }
+                | NodeKind::AudioStreamPlayer { spatial: None, .. }
         )
     }
 
@@ -420,7 +428,9 @@ impl NodeKind {
             NodeKind::Label { .. } => "Label",
             NodeKind::CanvasLayer { .. } => "CanvasLayer",
             NodeKind::AnimatedSprite2D(_) => "AnimatedSprite2D",
-            NodeKind::AudioStreamPlayer { .. } => "AudioStreamPlayer",
+            NodeKind::AudioStreamPlayer { spatial: None, .. } => "AudioStreamPlayer",
+            NodeKind::AudioStreamPlayer { .. } => "AudioStreamPlayer2D",
+            NodeKind::AudioListener2D { .. } => "AudioListener2D",
             NodeKind::Button(b) => match b.style {
                 ButtonStyle::Normal => "Button",
                 ButtonStyle::CheckBox => "CheckBox",
@@ -737,8 +747,32 @@ impl Node {
                 autoplay: false,
                 playing: false,
                 bus: crate::audio::MASTER_BUS.into(),
+                spatial: None,
             },
         )
+    }
+
+    /// Godot's `AudioStreamPlayer2D`: a sound player with a position, heard
+    /// quieter with distance from the listener and panned left or right.
+    pub fn audio_player_2d(name: impl Into<String>, stream: SoundId) -> Self {
+        let mut n = Self::audio_player(name, stream);
+        if let NodeKind::AudioStreamPlayer { spatial, .. } = &mut n.kind {
+            *spatial = Some(Box::default());
+        }
+        n
+    }
+
+    /// Godot's `AudioListener2D`, already current.
+    pub fn audio_listener(name: impl Into<String>) -> Self {
+        Self::new(name, NodeKind::AudioListener2D { current: true })
+    }
+
+    /// Distance falloff and panning of an `AudioStreamPlayer2D`.
+    pub fn with_spatial(mut self, settings: crate::Spatial2D) -> Self {
+        if let NodeKind::AudioStreamPlayer { spatial, .. } = &mut self.kind {
+            *spatial = Some(Box::new(settings));
+        }
+        self
     }
 
     // ----- builder methods -----

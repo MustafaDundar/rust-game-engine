@@ -8,7 +8,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 `process` / `physics_process` callbacks, and connect nodes with **signals**.
 
 **Try it in the browser:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
-(13 demos, built and published by CI on every push).
+(14 demos, built and published by CI on every push).
 
 | Tilemap (auto-tiled terrain, painted with the mouse, hot reloaded) | Debug overlay: F3 stats, F4 collision shapes |
 |---|---|
@@ -33,7 +33,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **Built-in nodes**: `Node`, `Node2D`, `Sprite2D`, `AnimatedSprite2D`, `ColorRect`, `Circle2D`,
   `Label`, `Button`, `Camera2D`, `CanvasLayer`, `Area2D`, `StaticBody2D`, `CharacterBody2D`,
   `RigidBody2D`, `RayCast2D`, `AnimationPlayer`, `AnimationTree`, `CPUParticles2D`, `Timer`,
-  `AudioStreamPlayer`
+  `AudioStreamPlayer`, `AudioStreamPlayer2D`, `AudioListener2D`, `NavigationRegion2D`,
+  `NavigationAgent2D`, `NavigationObstacle2D`
 - **Scene files**: the engine's version of Godot's `.tscn` and `PackedScene`. You describe a tree
   in a readable RON file and load it with `tree.load_scene(parent, "level.ron")`. Scenes can be
   instanced inside other scenes, and a live tree can be saved back with `PackedScene::pack`.
@@ -63,7 +64,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **Sprite-sheet animation**: `AnimatedSprite2D` with named animations, looping or one-shot, and
   `flip_h`
 - **Images**: load PNG or JPEG with `textures.load("player.png", pixelated)`
-- **Audio**: one-shot sounds and `AudioStreamPlayer` with volume and pitch, played through kira.
+- **Audio**: one-shot sounds and `AudioStreamPlayer` with volume and pitch, played through kira;
+  positional `AudioStreamPlayer2D` with distance falloff and panning, and `AudioListener2D`.
   Supports WAV, OGG, MP3 and FLAC. A `synth` module generates retro sound effects in code. If no
   audio device is found, the game runs silently
 - **Input map**: named actions (`ui_left`, `jump`, …) with `get_axis`, `get_vector` and
@@ -152,6 +154,7 @@ cargo run --example pathfinding      # AStarGrid2D maze: click to walk, slimes c
 cargo run --example shaders          # materials: flash, outline, dissolve, wave, blend modes
 cargo run --example animation_tree   # knight: state machine, walk/run blend space, look at the mouse
 cargo run --example navigation       # a crowd of bots: navigation mesh, paths, avoidance
+cargo run --example positional_audio # walk around a camp: sounds fade with distance and pan
 cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -669,6 +672,27 @@ and content margins (drawn with anti-aliased rounded shapes). Items by type: `Bu
 `theme: "theme.ron"`, `theme_type_variation` and `theme_overrides`. The `ui` example has a
 theme picker: Default, two themes made in code, and a light theme loaded from a file.
 
+### Positional audio
+
+```rust
+let fire = tree.audio.load_file("fire.ogg");
+tree.audio.set_looping(fire, true);
+let campfire = Node::audio_player_2d("Crackle", fire)
+    .with_spatial(Spatial2D { max_distance: 600.0, attenuation: 1.5, panning_strength: 1.0 })
+    .with_autoplay(true);
+let player = Node::character_body("Player", shape).with_child(Node::audio_listener("Ears"));
+```
+
+Like Godot's `AudioStreamPlayer2D`: the volume falls off as `(1 - distance / max_distance)^attenuation`
+(silent beyond `max_distance`) and the sound pans by its horizontal position on screen
+(`panning_strength` times `tree.audio.panning_strength_2d`, Godot's 0.5 default). Sounds are
+heard from the current `AudioListener2D`, turned with its rotation, or from the center of the
+screen (following the `Camera2D` and its zoom). The mix follows moving sounds and listeners every
+frame with a short glide, and `tree.audio_mix_2d(player)` tells what a player sounds like now.
+In browsers, looping sounds started before the first click wait for it instead of being dropped.
+Scene files take `AudioStreamPlayer2D` (`max_distance`, `attenuation`, `panning_strength`) and
+`AudioListener2D`. Not yet: `Area2D` audio bus overrides and Doppler.
+
 ### Navigation
 
 ```rust
@@ -970,6 +994,7 @@ handler never runs while another script is mutably borrowed.
 - [x] Text rendering (`Label`) with a bundled font
 - [x] Screen-space UI layers (`CanvasLayer`)
 - [x] Audio (`AudioStreamPlayer`, one-shot sounds, generated effects)
+- [x] Positional audio (`AudioStreamPlayer2D`, `AudioListener2D`)
 - [x] Sprite sheets and `AnimatedSprite2D`
 - [x] Physics bodies: `CharacterBody2D` with `move_and_slide`, and `StaticBody2D`
 - [x] Collision layers and masks, `body_entered` and `body_exited`
@@ -1026,7 +1051,7 @@ düğümlerden (node) oluşan bir sahne ağacıyla kurulur. Düğümlere `ready`
 `physics_process` çağrıları alan script'ler eklenir, düğümler birbiriyle sinyallerle konuşur.
 
 **Tarayıcıda dene:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
-(13 demo; her güncellemede CI tarafından otomatik yayınlanır).
+(14 demo; her güncellemede CI tarafından otomatik yayınlanır).
 
 Desteklenenler:
 
@@ -1048,6 +1073,7 @@ Desteklenenler:
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
 - Godot'daki gibi `AnimationPlayer`: anahtar karelerle (keyframe) konum, dönüş, boyut ve renk animasyonu, belirli anlarda fonksiyon çağırma
+- Godot'daki gibi konumsal ses (`AudioStreamPlayer2D`, `AudioListener2D`): sesler uzaklaştıkça kısılır, sağdan/soldan duyulur — `positional_audio` örneği
 - Godot'daki gibi navigasyon: duvarların etrafından otomatik çıkarılan navigasyon ağı (`NavigationRegion2D`), yol bulan ve birbirine çarpmadan geçen ajanlar (`NavigationAgent2D`, RVO kaçınma), hareketli engeller — `navigation` örneği
 - Godot'daki gibi temalar (`Theme`): arayüzün renkleri, yazı boyutları ve kutu stilleri (yuvarlak köşe, kenarlık, gölge) tek yerden; alt düğümlere aktarılır, düğüm başına değiştirilebilir, dosyadan yüklenebilir — `ui` örneğinde tema seçici
 - Godot'daki gibi `AnimationTree`: durum makinesi (Boşta/Yürü/Zıpla/Düş/Saldır), koşullu ve yumuşak geçişler (cross-fade), animasyon bitince geçiş, `travel` ile en kısa yoldan duruma gitme; hıza göre boşta-yürü-koş karışımı (BlendSpace1D) ve fareye bakan kafa (BlendSpace2D) — `animation_tree` örneği
@@ -1080,6 +1106,7 @@ cargo run --example pathfinding
 cargo run --example shaders
 cargo run --example animation_tree
 cargo run --example navigation
+cargo run --example positional_audio
 cargo run --example coin_collector
 cargo run --example showcase
 ```

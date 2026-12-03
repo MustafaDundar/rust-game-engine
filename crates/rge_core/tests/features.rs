@@ -143,6 +143,7 @@ fn audio_players_queue_commands_and_emit_finished() {
             pitch: 1.0,
             player: Some(music),
             bus: "Master".into(),
+            panning: 0.0,
         }]
     );
 

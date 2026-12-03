@@ -54,10 +54,65 @@ pub enum AudioCommand {
         player: Option<NodeId>,
         /// Bus name; unknown names play on `"Master"` (like Godot).
         bus: String,
+        /// Stereo position, -1 (left) to 1 (right).
+        panning: f32,
     },
     Stop {
         player: NodeId,
     },
+    /// New volume and panning for a positional player's sounds (sent as it
+    /// or the listener moves).
+    SetMix {
+        player: NodeId,
+        volume_db: f32,
+        panning: f32,
+    },
+}
+
+/// How an `AudioStreamPlayer2D` fades with distance and pans (Godot's
+/// properties of that node).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spatial2D {
+    /// Silent beyond this distance from the listener (Godot: 2000).
+    pub max_distance: f32,
+    /// Fade curve exponent: volume × (1 − distance / max_distance)^attenuation.
+    pub attenuation: f32,
+    /// Multiplies [`Audio::panning_strength_2d`].
+    pub panning_strength: f32,
+}
+
+impl Default for Spatial2D {
+    fn default() -> Self {
+        Self {
+            max_distance: 2000.0,
+            attenuation: 1.0,
+            panning_strength: 1.0,
+        }
+    }
+}
+
+impl Spatial2D {
+    /// Godot's formula: the volume factor (0..1) and the panning (-1..1) of a
+    /// sound at `offset` from the listener, `rel_x` pixels right of it on a
+    /// screen `screen_width` wide.
+    pub fn mix(
+        &self,
+        distance: f32,
+        rel_x: f32,
+        screen_width: f32,
+        global_strength: f32,
+    ) -> (f32, f32) {
+        if self.max_distance <= 0.0 || distance > self.max_distance {
+            return (0.0, 0.0);
+        }
+        let gain = (1.0 - distance / self.max_distance)
+            .max(0.0)
+            .powf(self.attenuation);
+        let pan = (rel_x / screen_width.max(1.0)).clamp(-1.0, 1.0)
+            * self.panning_strength
+            * global_strength;
+        (gain, pan.clamp(-1.0, 1.0))
+    }
 }
 
 /// A mixer channel (Godot's audio bus).
@@ -86,6 +141,11 @@ pub struct Audio {
     bus_version: u64,
     /// Looping sounds and where the loop starts (seconds).
     loops: HashMap<SoundId, f64>,
+    /// How far positional sounds pan at the screen's edge (Godot's project
+    /// setting `audio/general/2d_panning_strength`, 0.5).
+    pub panning_strength_2d: f32,
+    /// The mix last sent for each positional player.
+    pub(crate) last_mix: HashMap<NodeId, (f32, f32)>,
 }
 
 impl Default for Audio {
@@ -101,6 +161,8 @@ impl Default for Audio {
             }],
             bus_version: 0,
             loops: HashMap::new(),
+            panning_strength_2d: 0.5,
+            last_mix: HashMap::new(),
         }
     }
 }
@@ -185,6 +247,7 @@ impl Audio {
             pitch,
             player: None,
             bus: bus.to_owned(),
+            panning: 0.0,
         });
     }
 
@@ -298,6 +361,12 @@ impl Audio {
         self.commands.push(command);
     }
 
+    /// Queues commands again (backends use it to replay sounds held back
+    /// while no audio device was open).
+    pub fn requeue(&mut self, commands: impl IntoIterator<Item = AudioCommand>) {
+        self.commands.extend(commands);
+    }
+
     /// Hands queued commands to the backend.
     pub fn take_commands(&mut self) -> Vec<AudioCommand> {
         std::mem::take(&mut self.commands)
@@ -408,6 +477,7 @@ mod tests {
                 pitch: 1.0,
                 player: None,
                 bus: MASTER_BUS.into(),
+                panning: 0.0,
             }]
         );
         assert!(audio.take_commands().is_empty());

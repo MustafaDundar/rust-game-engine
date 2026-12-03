@@ -440,7 +440,10 @@ impl App {
     /// Called on user input; in the browser this unlocks audio.
     fn on_user_gesture(&mut self) {
         #[cfg(target_arch = "wasm32")]
-        if self.audio.as_ref().is_some_and(|a| a.is_silent()) {
+        if let Some(old) = self.audio.as_mut().filter(|a| a.is_silent()) {
+            // Start the loops that were waiting for a device.
+            let held = old.take_held();
+            self.tree.audio.requeue(held);
             self.audio = Some(audio::AudioBackend::new());
         }
     }
