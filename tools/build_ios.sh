@@ -13,6 +13,7 @@
 # Options (environment variables):
 #   BUNDLE_ID                   app id (default io.github.rge.<example>)
 #   IPHONEOS_DEPLOYMENT_TARGET  oldest iOS version (default 15.0)
+#   PROFILE                     cargo profile (default mobile: small and fast; dev builds quicker)
 #   SIM_DEVICE                  simulator to use with --run (default: the newest iPhone)
 #   SIM_LOG                     --run: write the game's output to this file
 #   CODESIGN_IDENTITY           --device: e.g. "Apple Development: you@example.com (TEAMID)"
@@ -68,7 +69,7 @@ for arg in "$@"; do
       exit 0
       ;;
     -h | --help)
-      sed -n '2,29p' "$0"
+      sed -n '2,30p' "$0"
       exit 0
       ;;
     -*)
@@ -111,11 +112,13 @@ OUT=dist/ios
 APP=$OUT/$EXAMPLE.app
 echo "Building $TITLE ($BUNDLE_ID) for $TARGET, iOS $IPHONEOS_DEPLOYMENT_TARGET+ (SDK $SDK_VERSION)"
 
-cargo build -p rge --example "$EXAMPLE" --target "$TARGET" --profile mobile
+PROFILE=${PROFILE:-mobile}
+cargo build -p rge --example "$EXAMPLE" --target "$TARGET" --profile "$PROFILE"
+[ "$PROFILE" = dev ] && PROFILE_DIR=debug || PROFILE_DIR=$PROFILE
 
 rm -rf "$APP"
 mkdir -p "$APP"
-cp "target/$TARGET/mobile/examples/$EXAMPLE" "$APP/$EXAMPLE"
+cp "target/$TARGET/$PROFILE_DIR/examples/$EXAMPLE" "$APP/$EXAMPLE"
 
 # The app icon (the Android launcher icon, scaled for iPhone and iPad).
 ICON=android/res/mipmap-xxxhdpi/ic_launcher.png

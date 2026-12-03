@@ -428,9 +428,13 @@ impl App {
             .with_title(&self.config.title)
             .with_resizable(self.config.resizable);
         // In the browser a stretched game takes the canvas size from the page's
-        // CSS (e.g. the whole browser window) instead of a fixed size.
-        let fixed_size = !cfg!(target_arch = "wasm32")
-            || self.config.content_scale.mode == StretchMode::Disabled;
+        // CSS (e.g. the whole browser window) instead of a fixed size. Phones and
+        // tablets always use the whole screen (iOS would otherwise make the
+        // window exactly the requested size).
+        let mobile = cfg!(any(target_os = "ios", target_os = "android"));
+        let fixed_size = !mobile
+            && (!cfg!(target_arch = "wasm32")
+                || self.config.content_scale.mode == StretchMode::Disabled);
         if fixed_size {
             attributes =
                 attributes.with_inner_size(LogicalSize::new(self.config.width, self.config.height));
