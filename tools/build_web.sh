@@ -50,7 +50,7 @@ hint_of() {
     dialogue) echo "Space or click to go on · click a choice or press 1 / 2" ;;
     pathfinding) echo "click to walk · right click: wall on/off · D: diagonals · J: jump points" ;;
     shaders) echo "click a slime to flash it · Space: dissolve · L: lights out" ;;
-    animation_tree) echo "←/→ move · Shift: run · Space: jump · X or click: attack · mouse: look" ;;
+    animation_tree) echo "←/→ move · Shift: run · Space: jump · X or click: attack · T: slow motion · mouse: look" ;;
     navigation) echo "click: send the crowd · right click / S: scatter · A: avoidance · N: mesh · P: paths" ;;
     positional_audio) echo "click or WASD: walk (the first click starts the sound) · L: listener on/off" ;;
     *) echo "" ;;
@@ -69,7 +69,7 @@ blurb_of() {
     dialogue) echo "RichTextLabel: BBCode, wave / shake / rainbow effects, a typewriter, [url] choices." ;;
     pathfinding) echo "AStarGrid2D over a TileMapLayer maze: slimes chase you; build walls to block them." ;;
     shaders) echo "Materials: WGSL fragment shaders with uniforms, blend modes, unshaded items." ;;
-    animation_tree) echo "A state machine with cross-fades and conditions, plus 1D and 2D blend spaces." ;;
+    animation_tree) echo "A blend tree: a state machine with cross-fades, blend spaces, a filtered OneShot slash and slow motion." ;;
     navigation) echo "A navigation mesh baked around walls, agents that follow paths and avoid each other." ;;
     positional_audio) echo "AudioStreamPlayer2D: sounds fade with distance and pan as you walk around a camp." ;;
     *) echo "" ;;

@@ -1,12 +1,14 @@
 //! AnimationTree — a knight built from shapes, animated by Godot's
-//! AnimationTree: a state machine (Move, Jump, Fall, Land, Attack) with
-//! cross-fades, conditions and at-end transitions; a 1D blend space blending
-//! idle, walk and run by speed; and a second tree with a 2D blend space that
-//! turns the head toward the mouse. The panel draws the state machine live.
+//! AnimationTree. The root is a blend tree: a state machine (Move, Jump, Fall,
+//! Land) with cross-fades, conditions and at-end transitions, whose Move state
+//! is a 1D blend space of idle, walk and run; a OneShot that plays the sword
+//! slash over it on the arms only (the legs keep running); and a TimeScale for
+//! slow motion. A second tree with a 2D blend space turns the head toward the
+//! mouse. The panel draws the state machine live.
 //!
 //! Run with: `cargo run --example animation_tree`
 //! Controls: ←/→ or A/D: move · Shift: run · Space/W/↑: jump · X/K or left
-//! click: attack · mouse: look · Esc: quit
+//! click: attack · T: slow motion · mouse: look · Esc: quit
 
 use rge::prelude::*;
 use rge::rge_core::{AnimationProcess, Interpolation, Keyframe, LoopMode, SyncMode, UpdateMode};
@@ -197,12 +199,19 @@ fn look_animations() -> Vec<(&'static str, Animation)> {
 }
 
 /// Graph positions (also used by `travel` to rank routes).
-const GRAPH: [(&str, Vec2); 5] = [
-    ("Move", vec2(80.0, 105.0)),
-    ("Jump", vec2(205.0, 40.0)),
-    ("Fall", vec2(330.0, 105.0)),
-    ("Land", vec2(205.0, 170.0)),
-    ("Attack", vec2(80.0, 205.0)),
+const GRAPH: [(&str, Vec2); 4] = [
+    ("Move", vec2(80.0, 125.0)),
+    ("Jump", vec2(205.0, 60.0)),
+    ("Fall", vec2(330.0, 125.0)),
+    ("Land", vec2(205.0, 190.0)),
+];
+
+/// The blend tree's nodes as the panel draws them, left to right.
+const BLEND_NODES: [(&str, &str); 4] = [
+    ("Locomotion", "StateMachine"),
+    ("Slash", "OneShot"),
+    ("Speed", "TimeScale"),
+    ("output", ""),
 ];
 
 fn state_machine() -> StateMachine {
@@ -248,12 +257,24 @@ fn state_machine() -> StateMachine {
             "Move",
             StateMachineTransition::at_end().with_xfade(0.1),
         )
-        .with_transition("Move", "Attack", t().with_xfade(0.05))
-        .with_transition(
-            "Attack",
-            "Move",
-            StateMachineTransition::at_end().with_xfade(0.15),
-        )
+}
+
+/// The root: Locomotion → Slash (the attack over the arms) → Speed → output.
+fn blend_tree() -> BlendTree {
+    // The slash only takes the arms and the method track (on the Hero itself);
+    // the legs and body keep doing whatever Locomotion says.
+    let slash = OneShot::new()
+        .with_fades(0.05, 0.15)
+        .with_filters([ARM_F, ARM_B, "."]);
+    BlendTree::new()
+        .with_node("Locomotion", state_machine())
+        .with_node("Attack", AnimationNode::animation("attack"))
+        .with_node("Slash", slash)
+        .with_node("Speed", AnimationNode::time_scale())
+        .with_connection("Slash", 0, "Locomotion")
+        .with_connection("Slash", 1, "Attack")
+        .with_connection("Speed", 0, "Slash")
+        .with_connection(BlendTree::OUTPUT, 0, "Speed")
 }
 
 fn look_space() -> BlendSpace2D {
@@ -297,11 +318,14 @@ impl Hero {
         let Some(at) = ctx.tree.animation_tree(tree_id) else {
             return;
         };
-        let pb = at.playback("").cloned().unwrap_or_default();
-        let sm = match &at.tree_root {
-            AnimationNode::StateMachine(sm) => (**sm).clone(),
+        let pb = at.playback("Locomotion").cloned().unwrap_or_default();
+        let sm = match at.tree_root.find("Locomotion") {
+            Some(AnimationNode::StateMachine(sm)) => (**sm).clone(),
             _ => return,
         };
+        let slashing = at.get("Slash/active") == Variant::Bool(true);
+        let slash_in = at.get("Slash/internal_active") == Variant::Bool(true);
+        let scale = at.get("Speed/scale").as_float().unwrap_or(1.0);
         let look = at.get("Look/blend_position");
         let fade = if pb.fading_length() > 0.0 {
             (pb.fading_position() / pb.fading_length()).min(1.0)
@@ -348,6 +372,20 @@ impl Hero {
             };
             set_color(ctx.tree, id, c);
         }
+        // The blend tree: Slash lights up while it plays (dimmer as it fades out).
+        for (name, _) in BLEND_NODES {
+            let Some(id) = ctx.get_node(&format!("../Hud/Panel/Tree/{name}")) else {
+                continue;
+            };
+            let c = match name {
+                "Slash" if slash_in => lit,
+                "Slash" if slashing => base.lerp(lit, 0.5),
+                "Speed" if scale < 0.99 => Color::hex(0x8ecae6).lerp(base, 0.3),
+                _ => base,
+            };
+            set_color(ctx.tree, id, c);
+        }
+        ctx.set_text("../Hud/Panel/Tree/Speed/Value", format!("scale {scale:.2}"));
         // Blend space markers.
         if let Some(m) = ctx.get_node("../Hud/Panel/Blend/Marker") {
             ctx.tree.node_mut(m).unwrap().transform.position.x = self.blend * 200.0;
@@ -381,7 +419,13 @@ impl Script for Hero {
         let Some(t) = ctx.get_node("Tree") else {
             return;
         };
-        for signal in ["state_started", "state_finished", "animation_finished"] {
+        for signal in [
+            "state_started",
+            "state_finished",
+            "animation_finished",
+            "one_shot_started",
+            "one_shot_finished",
+        ] {
             ctx.connect(t, signal, signal);
         }
     }
@@ -412,37 +456,33 @@ impl Script for Hero {
         let running = input.is_key_pressed(Key::LeftShift) || input.is_key_pressed(Key::RightShift);
         let jump = input.is_action_just_pressed("jump");
         let attack = input.is_action_just_pressed("attack");
+        let slow = input.is_key_just_pressed(Key::T);
         if input.is_action_just_pressed("ui_cancel") {
             ctx.tree.quit();
         }
         let Some(tree_id) = ctx.get_node("Tree") else {
             return;
         };
-        let state = ctx
-            .tree
-            .animation_tree(tree_id)
-            .and_then(|t| t.playback(""))
-            .map(|p| p.current_node().to_owned())
-            .unwrap_or_default();
-        let attacking = state == "Attack";
 
+        // The slash is a OneShot over the arms, so running and jumping go on.
         let body = ctx.body();
         let speed = if running { RUN } else { WALK };
-        let target = if attacking { 0.0 } else { dir * speed };
+        let target = dir * speed;
         let accel = if body.is_on_floor() { 2200.0 } else { 1200.0 };
         body.velocity.x += (target - body.velocity.x).clamp(-accel * delta, accel * delta);
         body.velocity.y = (body.velocity.y + GRAVITY * delta).min(1000.0);
-        if jump && body.is_on_floor() && !attacking {
+        if jump && body.is_on_floor() {
             body.velocity.y = -JUMP;
         }
         ctx.move_and_slide(delta);
         let body = ctx.body();
         let (vel, on_floor) = (body.velocity, body.is_on_floor());
-        if dir != 0.0 && !attacking {
+        if dir != 0.0 {
             self.facing = dir.signum();
         }
 
-        // Feed the tree: conditions, the blend position, and travel to attack.
+        // Feed the tree: conditions, the blend position, the slash request
+        // and the time scale.
         let target_blend = if on_floor {
             (vel.x.abs() / RUN).min(1.0)
         } else {
@@ -450,12 +490,16 @@ impl Script for Hero {
         };
         self.blend += (target_blend - self.blend) * (1.0 - (-12.0 * delta).exp());
         let at = ctx.tree.animation_tree_mut(tree_id).unwrap();
-        at.set("conditions/on_floor", on_floor);
-        at.set("conditions/jumping", !on_floor && vel.y < 0.0);
-        at.set("conditions/falling", !on_floor && vel.y > 0.0);
-        at.set("Move/blend_position", self.blend);
-        if attack && state == "Move" {
-            at.playback_mut("").travel("Attack");
+        at.set("Locomotion/conditions/on_floor", on_floor);
+        at.set("Locomotion/conditions/jumping", !on_floor && vel.y < 0.0);
+        at.set("Locomotion/conditions/falling", !on_floor && vel.y > 0.0);
+        at.set("Locomotion/Move/blend_position", self.blend);
+        if attack && at.get("Slash/active") != Variant::Bool(true) {
+            at.set("Slash/request", OneShotRequest::Fire);
+        }
+        if slow {
+            let scale = at.get("Speed/scale").as_float().unwrap_or(1.0);
+            at.set("Speed/scale", if scale < 1.0 { 1.0 } else { 0.3 });
         }
 
         // Look at the mouse (in the facing direction).
@@ -570,13 +614,13 @@ fn panel() -> Node {
     let mut nodes = vec![
         Node::rect(
             "Bg",
-            vec2(420.0, 430.0),
+            vec2(420.0, 530.0),
             Color::hex(0x0d1b2a).with_alpha(0.8),
         )
         .with_position(vec2(-10.0, -10.0)),
         Node::label(
             "Title",
-            "AnimationTree · root StateMachine",
+            "AnimationTree · Locomotion (StateMachine)",
             16.0,
             Color::hex(0x8ecae6),
         ),
@@ -611,13 +655,60 @@ fn panel() -> Node {
                 ),
         );
     }
+    // The root blend tree, as a row of boxes with the attack feeding Slash.
+    let mut row = vec![
+        Node::label(
+            "L",
+            "root BlendTree (X: Slash/request · T: Speed/scale)",
+            13.0,
+            Color::hex(0x8ecae6),
+        )
+        .with_position(vec2(0.0, -22.0)),
+    ];
+    for (i, (name, kind)) in BLEND_NODES.iter().enumerate() {
+        let x = i as f32 * 100.0;
+        if i > 0 {
+            row.push(
+                Node::rect(format!("Link{i}"), vec2(14.0, 2.0), Color::hex(0x8d99ae))
+                    .with_position(vec2(x - 14.0, 17.0)),
+            );
+        }
+        let mut b = Node::rect(*name, vec2(86.0, 36.0), Color::hex(0x3d4f6b))
+            .with_position(vec2(x, 0.0))
+            .with_child(
+                Node::label("Name", *name, 13.0, Color::WHITE)
+                    .with_align(HAlign::Center)
+                    .with_position(vec2(43.0, 2.0)),
+            );
+        let sub = if *name == "Speed" { "scale 1.00" } else { kind };
+        b = b.with_child(
+            Node::label("Value", sub, 11.0, Color::hex(0xc9d6df))
+                .with_align(HAlign::Center)
+                .with_position(vec2(43.0, 19.0)),
+        );
+        row.push(b);
+    }
+    row.push(
+        Node::label(
+            "Shot",
+            "attack → shot (arms only)",
+            11.0,
+            Color::hex(0xc9d6df),
+        )
+        .with_position(vec2(96.0, 40.0)),
+    );
+    nodes.push(
+        Node::node2d("Tree")
+            .with_position(vec2(0.0, 252.0))
+            .with_children(row),
+    );
     nodes.push(
         Node::node2d("Blend")
-            .with_position(vec2(20.0, 262.0))
+            .with_position(vec2(20.0, 348.0))
             .with_children([
                 Node::label(
                     "L",
-                    "Move/blend_position: idle · walk · run",
+                    "Locomotion/Move/blend_position",
                     13.0,
                     Color::hex(0x8ecae6),
                 )
@@ -632,7 +723,7 @@ fn panel() -> Node {
     );
     nodes.push(
         Node::node2d("Look")
-            .with_position(vec2(330.0, 262.0))
+            .with_position(vec2(330.0, 348.0))
             .with_children([
                 Node::rect("Pad", vec2(80.0, 80.0), Color::hex(0x1b263b))
                     .with_position(vec2(-40.0, -40.0)),
@@ -645,7 +736,7 @@ fn panel() -> Node {
                 Node::circle("Marker", 6.0, Color::hex(0xf4a261)),
             ]),
     );
-    nodes.push(Node::label("Info", "", 13.0, Color::WHITE).with_position(vec2(0.0, 290.0)));
+    nodes.push(Node::label("Info", "", 13.0, Color::WHITE).with_position(vec2(0.0, 396.0)));
     Node::node2d("Panel")
         .with_position(vec2(W - 420.0, 20.0))
         .with_children(nodes)
@@ -663,7 +754,7 @@ fn main() {
         tree.input.add_action("ui_right", [Key::D]);
         tree.input.add_action("attack", [MouseButton::Left]);
 
-        let mut main = AnimationTree::new(state_machine());
+        let mut main = AnimationTree::new(blend_tree());
         for (name, anim) in animations() {
             main.add_animation(name, anim);
         }
@@ -724,7 +815,7 @@ fn main() {
                     panel(),
                     Node::label(
                         "Help",
-                        "←/→ move · Shift run · Space jump · X / click attack · mouse look",
+                        "←/→ move · Shift run · Space jump · X / click attack · T slow motion · mouse look",
                         16.0,
                         Color::hex(0xe0e1dd),
                     )

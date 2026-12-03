@@ -1,6 +1,7 @@
 //! Godot's `AnimationTree`: blends the animations of a library through a tree
-//! of animation nodes, which are state machines, 1D and 2D blend spaces and
-//! plain animations.
+//! of animation nodes, which are state machines, 1D and 2D blend spaces, blend
+//! trees (with `Blend2`, `Add2`, `OneShot`, `TimeScale`… nodes) and plain
+//! animations.
 //!
 //! The tree reads its animations from its own library, or from an
 //! `AnimationPlayer` named by [`AnimationTree::anim_player`]. Its
@@ -12,6 +13,7 @@
 //!   (a float for 1D, a `Vec2` for 2D)
 //! - `"conditions/on_floor"`: an advance condition of the root state machine
 //! - `"Air/conditions/landed"`: a condition of the nested state machine `Air`
+//! - `"Slash/request"`: fire the `OneShot` node `Slash` of a blend tree
 //!
 //! A state machine is driven through its playback ([`AnimationTree::playback_mut`],
 //! Godot's `parameters/playback`): `travel` walks the shortest path of
@@ -25,6 +27,12 @@ use glam::Vec2;
 use crate::animation::{Animation, AnimationProcess, LoopMode, TrackKind, UpdateMode};
 use crate::tween::{TweenProperty, TweenValue};
 use crate::{NodeId, NodeKind, SceneTree, Variant};
+
+mod blend_tree;
+pub use blend_tree::{
+    AnimationNodeTransition, BlendTree, BlendTreeNode, Filters, MixNode, OneShot, OneShotMixMode,
+    OneShotRequest, TransitionInput,
+};
 
 /// Godot's `CMP_EPSILON`: the smallest weight that still counts as blended.
 const EPS: f32 = 1e-5;
@@ -92,6 +100,25 @@ pub enum AnimationNode {
     BlendSpace1D(Box<BlendSpace1D>),
     BlendSpace2D(Box<BlendSpace2D>),
     StateMachine(Box<StateMachine>),
+    BlendTree(Box<BlendTree>),
+    /// Only inside a [`BlendTree`]; see [`AnimationNode::blend2`].
+    Blend2(MixNode),
+    /// Only inside a [`BlendTree`]; see [`AnimationNode::blend3`].
+    Blend3(MixNode),
+    /// Only inside a [`BlendTree`]; see [`AnimationNode::add2`].
+    Add2(MixNode),
+    /// Only inside a [`BlendTree`]; see [`AnimationNode::add3`].
+    Add3(MixNode),
+    /// Only inside a [`BlendTree`]; see [`AnimationNode::sub2`].
+    Sub2(MixNode),
+    /// Only inside a [`BlendTree`].
+    OneShot(Box<OneShot>),
+    /// Only inside a [`BlendTree`]; see [`AnimationNode::time_scale`].
+    TimeScale,
+    /// Only inside a [`BlendTree`]; see [`AnimationNode::time_seek`].
+    TimeSeek,
+    /// Only inside a [`BlendTree`].
+    Transition(Box<AnimationNodeTransition>),
 }
 
 impl Default for AnimationNode {
@@ -141,7 +168,8 @@ impl AnimationNode {
             Self::StateMachine(sm) => sm.states.get(name).map(|s| &s.node),
             Self::BlendSpace1D(b) => b.points.iter().find(|p| p.name == name).map(|p| &p.node),
             Self::BlendSpace2D(b) => b.points.iter().find(|p| p.name == name).map(|p| &p.node),
-            Self::Animation(_) => None,
+            Self::BlendTree(b) => b.node(name),
+            _ => None,
         }
     }
 
@@ -158,7 +186,8 @@ impl AnimationNode {
                 .iter_mut()
                 .find(|p| p.name == name)
                 .map(|p| &mut p.node),
-            Self::Animation(_) => None,
+            Self::BlendTree(b) => b.node_mut(name),
+            _ => None,
         }
     }
 
@@ -173,7 +202,8 @@ impl AnimationNode {
                 }
                 b.points.iter_mut().for_each(|p| p.node.prepare());
             }
-            Self::Animation(_) => {}
+            Self::BlendTree(b) => b.nodes.values_mut().for_each(|n| n.node.prepare()),
+            _ => {}
         }
     }
 }
@@ -900,6 +930,8 @@ impl StateMachine {
 struct TimeInfo {
     length: f32,
     position: f32,
+    /// How far the node's time moved this frame.
+    delta: f32,
     loop_mode: LoopMode,
     will_end: bool,
     is_infinity: bool,
@@ -1072,6 +1104,8 @@ struct Contribution {
     animation: String,
     time: f32,
     weight: f32,
+    /// Filters that scale some tracks' weights.
+    layer: Option<u32>,
     /// Times passed, for method keys: `(lo, hi, include_lo)`.
     spans: Vec<(f32, f32, bool)>,
 }
@@ -1102,6 +1136,10 @@ pub struct AnimationTree {
     params: BTreeMap<String, Variant>,
     instances: HashMap<String, Instance>,
     playbacks: BTreeMap<String, StateMachinePlayback>,
+    /// OneShot and Transition states, by node path.
+    node_states: HashMap<String, blend_tree::NodeState>,
+    /// For OneShot's random restart delays.
+    rng: u64,
     started: bool,
     cache: Option<TrackCache>,
 }
@@ -1119,6 +1157,8 @@ impl Default for AnimationTree {
             params: BTreeMap::new(),
             instances: HashMap::new(),
             playbacks: BTreeMap::new(),
+            node_states: HashMap::new(),
+            rng: 0x9E37_79B9_7F4A_7C15,
             started: true,
             cache: None,
         }
@@ -1189,9 +1229,17 @@ impl AnimationTree {
 
     /// A parameter's value, `Nil` if it was never set. The read-only
     /// `"<node>/current_position"` and `"<node>/current_length"` give a node's
-    /// playback time, as in Godot.
+    /// playback time, as in Godot; a OneShot's `active` and
+    /// `internal_active` and a Transition's `current_state` and
+    /// `current_index` its state.
     pub fn get(&self, path: &str) -> Variant {
         let key = param_key(path);
+        let (node, name) = key.rsplit_once('/').unwrap_or(("", key));
+        if let Some(state) = self.node_states.get(node)
+            && let Some(v) = blend_tree::node_state_value(state, name, self.tree_root.find(node))
+        {
+            return v;
+        }
         for (suffix, length) in [("current_position", false), ("current_length", true)] {
             if let Some(node) = key.strip_suffix(suffix) {
                 let node = node.trim_end_matches('/');
@@ -1245,14 +1293,22 @@ struct PlaybackInfo {
     seeked: bool,
     /// The absolute weight of the node (its parents' weights multiplied in).
     weight: f32,
+    /// Filters applied on the way down, which scale some tracks' weights.
+    layer: Option<u32>,
 }
 
 /// Everything a node's processing reads and writes.
 struct Eval<'a> {
     lib: &'a BTreeMap<String, Animation>,
-    params: &'a BTreeMap<String, Variant>,
+    params: &'a mut BTreeMap<String, Variant>,
     instances: &'a mut HashMap<String, Instance>,
     playbacks: &'a mut BTreeMap<String, StateMachinePlayback>,
+    node_states: &'a mut HashMap<String, blend_tree::NodeState>,
+    rng: &'a mut u64,
+    /// Filters applied this frame (see [`PlaybackInfo::layer`]).
+    layers: Vec<blend_tree::FilterLayer>,
+    /// How deep blend tree nodes are nested, against runaway graphs.
+    depth: u32,
     out: Vec<Contribution>,
     signals: Vec<(&'static str, Vec<Variant>)>,
 }
@@ -1344,6 +1400,18 @@ impl Eval<'_> {
         pi: PlaybackInfo,
         test_only: bool,
     ) -> TimeInfo {
+        self.process_in(node, path, pi, test_only, None)
+    }
+
+    /// [`Self::process`] for a node that may sit in a blend tree.
+    fn process_in(
+        &mut self,
+        node: &AnimationNode,
+        path: &str,
+        pi: PlaybackInfo,
+        test_only: bool,
+        at: Option<blend_tree::InTree<'_>>,
+    ) -> TimeInfo {
         let inst = self.instances.get(path).copied().unwrap_or_default();
         let mut pi = pi;
         if !pi.seeked {
@@ -1359,6 +1427,8 @@ impl Eval<'_> {
             AnimationNode::BlendSpace1D(b) => self.process_blend_1d(b, path, inst, pi, test_only),
             AnimationNode::BlendSpace2D(b) => self.process_blend_2d(b, path, inst, pi, test_only),
             AnimationNode::StateMachine(sm) => self.process_state_machine(sm, path, pi, test_only),
+            AnimationNode::BlendTree(bt) => self.process_blend_tree(bt, path, pi, test_only),
+            other => self.process_tree_node(other, path, inst, pi, test_only, at),
         };
         if !test_only {
             let e = self.instances.entry(path.to_owned()).or_default();
@@ -1413,6 +1483,7 @@ impl Eval<'_> {
         let nti = TimeInfo {
             length: len,
             position: time,
+            delta: if pi.seeked { time - prev } else { pi.delta },
             loop_mode,
             will_end,
             is_infinity: false,
@@ -1439,7 +1510,7 @@ impl Eval<'_> {
                 self.signal("animation_finished", vec![node.animation.as_str().into()]);
             }
         }
-        if pi.weight <= 0.0 {
+        if self.max_weight(&pi) <= 0.0 {
             return nti;
         }
         // The animation's own timeline (Backward plays it from the end).
@@ -1456,6 +1527,7 @@ impl Eval<'_> {
             animation: node.animation.clone(),
             time: to_anim(time),
             weight: pi.weight,
+            layer: pi.layer,
             spans,
         });
         nti
@@ -1803,6 +1875,7 @@ impl Eval<'_> {
                         delta,
                         seeked: true,
                         weight: 0.0,
+                        layer: None,
                     };
                     let current = pb.current.clone();
                     self.blend_state(sm, path, &current, pi, test_only);
@@ -1831,6 +1904,7 @@ impl Eval<'_> {
                     delta,
                     seeked: true,
                     weight: 0.0,
+                    layer: None,
                 };
                 self.blend_state(sm, path, &to, pi, test_only);
             }
@@ -1840,6 +1914,7 @@ impl Eval<'_> {
                 delta,
                 seeked: s.reset,
                 weight: 0.0,
+                layer: None,
             };
             pb.current_nti = self.blend_state(sm, path, &to, pi, true);
             if pb.fading_time > 0.0 {
@@ -1968,6 +2043,7 @@ impl Eval<'_> {
                 delta,
                 seeked: true,
                 weight: 0.0,
+                layer: None,
             };
             pb.current_nti = self.blend_state(sm, path, &current, probe, true);
             self.transition_to_next(sm, pb, path, delta, test_only);
@@ -2468,17 +2544,27 @@ impl SceneTree {
             delta,
             seeked: first,
             weight: 1.0,
+            layer: None,
         };
         let mut eval = Eval {
             lib: lib_ref,
-            params: &tree.params,
+            params: &mut tree.params,
             instances: &mut tree.instances,
             playbacks: &mut tree.playbacks,
+            node_states: &mut tree.node_states,
+            rng: &mut tree.rng,
+            layers: Vec::new(),
+            depth: 0,
             out: Vec::new(),
             signals: Vec::new(),
         };
         eval.process(&tree.tree_root, "", pi, false);
-        let Eval { out, signals, .. } = eval;
+        let Eval {
+            out,
+            signals,
+            layers,
+            ..
+        } = eval;
 
         let cache = tree.cache.as_mut()?;
         for t in &mut cache.tracks {
@@ -2498,6 +2584,18 @@ impl SceneTree {
                 if !track.enabled {
                     continue;
                 }
+                let weight = match c.layer {
+                    None => c.weight,
+                    layer => {
+                        c.weight
+                            * blend_tree::track_factor(
+                                &layers,
+                                layer,
+                                &track.node_path,
+                                &track.property_path,
+                            )
+                    }
+                };
                 match &track.kind {
                     TrackKind::Value {
                         keys,
@@ -2520,17 +2618,17 @@ impl SceneTree {
                         };
                         let t = &mut cache.tracks[*ci];
                         if *update == UpdateMode::Discrete {
-                            if t.dominant.is_none_or(|(w, _)| c.weight > w) {
-                                t.dominant = Some((c.weight, v));
+                            if t.dominant.is_none_or(|(w, _)| weight > w) {
+                                t.dominant = Some((weight, v));
                             }
-                        } else {
-                            t.acc = tv_add_weighted(t.acc, v, t.init, c.weight);
-                            t.total += c.weight;
+                        } else if weight != 0.0 {
+                            t.acc = tv_add_weighted(t.acc, v, t.init, weight);
+                            t.total += weight;
                             t.continuous = true;
                         }
                     }
                     TrackKind::Method { calls: keys } => {
-                        if c.weight < EPS {
+                        if weight < EPS {
                             continue;
                         }
                         let Some(target) = self.get_node_from(root, &track.node_path) else {

@@ -95,7 +95,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   easing curve, linear and ping-pong loops, `play_backwards`, `pause`, `seek`, `queue`,
   `autoplay` and Godot's signals. Animations can be written in scene files
 - **AnimationTree**: Godot's state machine (travel, conditions, cross-fades, at-end
-  transitions, priorities, nested machines) and 1D/2D blend spaces that blend animations
+  transitions, priorities, nested machines), 1D/2D blend spaces and blend trees (`Blend2/3`,
+  `Add2/3`, `Sub2`, `OneShot`, `TimeScale`, `TimeSeek`, `Transition`) with track filters
 - **Ray casts**: a `RayCast2D` node updates every physics frame like Godot's. `intersect_ray`
   and `intersect_point` query the world directly, with masks, exclusions, areas and
   `hit_from_inside`
@@ -678,8 +679,50 @@ Blending is deterministic by default: properties no active animation touches go 
 `RESET` pose. Signals: `state_started`, `state_finished`, `animation_started`,
 `animation_finished`; method tracks still call scripts. A new `"frame"` track property drives
 an `AnimatedSprite2D`'s sheet cell for frame-by-frame animation. Scene files take
-`type: "AnimationTree"` with a `tree_root`. Not yet: BlendTree nodes (Add2, OneShot, …),
-grouped state machines and advance expressions.
+`type: "AnimationTree"` with a `tree_root`. Not yet: grouped state machines and advance
+expressions.
+
+#### Blend trees
+
+```rust
+// Attack over the arms only: the legs keep running (Godot's OneShot with a filter).
+let root = BlendTree::new()
+    .with_node("Locomotion", sm)
+    .with_node("Attack", AnimationNode::animation("attack"))
+    .with_node("Slash", OneShot::new().with_fades(0.05, 0.15).with_filters(["Body/Arm", "."]))
+    .with_node("Speed", AnimationNode::time_scale())
+    .with_connection("Slash", 0, "Locomotion")   // input 0: "in"
+    .with_connection("Slash", 1, "Attack")       // input 1: "shot"
+    .with_connection("Speed", 0, "Slash")
+    .with_connection(BlendTree::OUTPUT, 0, "Speed");
+t.set("Slash/request", OneShotRequest::Fire);
+t.set("Speed/scale", 0.3);                         // slow motion
+t.playback_mut("Locomotion").travel("Jump");       // nested machines by path
+```
+
+A blend tree is Godot's `AnimationNodeBlendTree`: named nodes whose inputs are connected to
+other nodes, one of them connected to the output (`connect_node` refuses loops). The nodes
+work like Godot's, with the same parameters:
+
+| Node | Inputs | Parameters |
+|---|---|---|
+| `blend2()` | in, blend | `blend_amount` 0…1 |
+| `blend3()` | -blend, in, +blend | `blend_amount` -1…1 |
+| `add2()` / `add3()` | in, add / -add, in, +add | `add_amount` (adds on top of `in`) |
+| `sub2()` | in, sub | `sub_amount` |
+| `OneShot` | in, shot | `request` (Fire, Abort, FadeOut); read-only `active`, `internal_active` |
+| `time_scale()` | in | `scale` (1; 0 freezes, negative plays backwards) |
+| `time_seek()` | in | `seek_request` (back to -1 after the jump) |
+| `AnimationNodeTransition` | one per state | `transition_request`; read-only `current_state`, `current_index` |
+
+Filters (`with_filters(["Body/Arm", "Body:modulate"])`) limit `Blend2`, `Add2/3`, `Sub2` and
+`OneShot` to some tracks: a node path takes all its properties, `node:property` one of them.
+`OneShot` fades in and out (with ease curves), can add instead of replace, restarts by
+itself after a (random) delay, and emits `one_shot_started` / `one_shot_finished`.
+`AnimationNodeTransition` cross-fades between its inputs, can move on by itself when an input
+ends, and emits `state_started` / `state_finished`. Blend trees, state machines and blend
+spaces nest inside each other in any order. The `animation_tree` example slashes while running
+and has a slow-motion key.
 
 ### Themes
 
@@ -1070,7 +1113,7 @@ handler never runs while another script is mutably borrowed.
 - [x] `AnimationPlayer` with value and method tracks
 - [x] `AnimationTree`: state machines, 1D/2D blend spaces
 - [x] Navigation: baked navigation polygons, `NavigationAgent2D`, RVO avoidance
-- [ ] `AnimationTree` blend trees (Add2, OneShot, TimeScale)
+- [x] `AnimationTree` blend trees (Blend2/3, Add2/3, Sub2, OneShot, TimeScale, TimeSeek, Transition, filters)
 - [x] 2D lighting: `CanvasModulate`, `PointLight2D` and `LightOccluder2D` shadows
 - [x] Soft shadows (PCF5 / PCF13) and tiles that block light
 - [ ] Normal maps, `DirectionalLight2D`
@@ -1124,7 +1167,7 @@ Desteklenenler:
 - Godot'daki gibi konumsal ses (`AudioStreamPlayer2D`, `AudioListener2D`): sesler uzaklaştıkça kısılır, sağdan/soldan duyulur — `positional_audio` örneği
 - Godot'daki gibi navigasyon: duvarların etrafından otomatik çıkarılan navigasyon ağı (`NavigationRegion2D`), yol bulan ve birbirine çarpmadan geçen ajanlar (`NavigationAgent2D`, RVO kaçınma), hareketli engeller — `navigation` örneği
 - Godot'daki gibi temalar (`Theme`): arayüzün renkleri, yazı boyutları ve kutu stilleri (yuvarlak köşe, kenarlık, gölge) tek yerden; alt düğümlere aktarılır, düğüm başına değiştirilebilir, dosyadan yüklenebilir — `ui` örneğinde tema seçici
-- Godot'daki gibi `AnimationTree`: durum makinesi (Boşta/Yürü/Zıpla/Düş/Saldır), koşullu ve yumuşak geçişler (cross-fade), animasyon bitince geçiş, `travel` ile en kısa yoldan duruma gitme; hıza göre boşta-yürü-koş karışımı (BlendSpace1D) ve fareye bakan kafa (BlendSpace2D) — `animation_tree` örneği
+- Godot'daki gibi `AnimationTree`: durum makinesi (Yürü/Zıpla/Düş/Yere in), koşullu ve yumuşak geçişler (cross-fade), animasyon bitince geçiş, `travel` ile en kısa yoldan duruma gitme; hıza göre boşta-yürü-koş karışımı (BlendSpace1D) ve fareye bakan kafa (BlendSpace2D); karışım ağacı (BlendTree): koşarken sadece kollarla kılıç savurma (filtreli OneShot), ağır çekim (TimeScale), Blend2/Add2/Transition — `animation_tree` örneği
 - Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
 - Gerçek fizik (RigidBody2D): kutular, toplar ve çokgen kayalar düşer, üst üste durur, devrilir, yuvarlanır, seker
 - Fizik eklemleri: pim (PinJoint2D, motor ve dönüş sınırı), yay (DampedSpringJoint2D), ray (GrooveJoint2D) — zincirler, sarkaçlar, yıkım topu
