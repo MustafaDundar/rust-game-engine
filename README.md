@@ -233,12 +233,20 @@ An iOS game is an ordinary example or binary: `rge::run` works unchanged, the sc
 the executable in an app bundle (Info.plist, icon, landscape orientation) and signs it. For a
 real device set `CODESIGN_IDENTITY` and `PROVISIONING_PROFILE` and install with
 `xcrun devicectl device install app`. Every CI run builds the app, starts it in the iOS
-simulator and keeps a screenshot (the `rge-ios` artifact).
+simulator and keeps the screenshot the game takes of itself (the `rge-ios` artifact).
 
 Touch controls show from the start, `LineEdit`s open the on-screen keyboard, sound plays through
 Core Audio and save data goes to the app's `Library/Application Support`. Build with Xcode 26
 for now: apps built with the iOS 27 SDK must use UIKit's scene life cycle to launch, and winit
 0.30 does not yet (apps built with Xcode 26 run on iOS 27 too).
+
+### Screenshots
+
+`tree.save_screenshot("user://shot.png")` saves the next frame as a PNG, like Godot's
+`get_viewport().get_texture().get_image().save_png(..)`. Setting `RGE_SCREENSHOT=path[@seconds]`
+makes any game save one by itself (after a second by default), which is how CI photographs the
+game in the iOS simulator. In-memory frames are `rge_core::Image` values. Browsers do not
+support screenshots yet.
 
 ### Safe area
 
@@ -1134,6 +1142,8 @@ Desteklenenler:
   simülatöründe açar (Mac ve Xcode 26 gerekir). CI her çalışmada uygulamayı simülatörde başlatıp
   ekran görüntüsü alır. Arayüz katmanları ekranın güvenli alanına (çentik, yuvarlak köşeler ve
   alt çubuktan uzak) yerleşebilir: `Node::canvas_layer(..).with_follow_safe_area(true)`
+- Ekran görüntüsü: `tree.save_screenshot("user://ekran.png")` sonraki kareyi PNG olarak kaydeder;
+  `RGE_SCREENSHOT=yol@saniye` ile her oyun kendi fotoğrafını çeker
 - Web tarayıcısında çalışma (WebAssembly): WebGPU, yoksa WebGL2. `tools/build_web.sh` ile
   derlenir; sahne ve resim dosyaları `embed_files!` ile oyunun içine gömülür
 

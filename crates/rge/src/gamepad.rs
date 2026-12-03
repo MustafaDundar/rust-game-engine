@@ -52,6 +52,11 @@ impl Gamepads {
                 }
                 Some(g)
             }
+            // iOS and Android: gilrs has no backend there yet.
+            Err(e @ gilrs::Error::NotImplemented(_)) => {
+                log::info!("gamepads disabled: {e}");
+                None
+            }
             Err(e) => {
                 log::warn!("gamepads disabled: {e}");
                 None

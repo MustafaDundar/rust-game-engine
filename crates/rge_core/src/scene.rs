@@ -145,6 +145,7 @@ pub struct SceneTree {
     time: f64,
     quit_requested: bool,
     window_title: Option<String>,
+    screenshot_requests: Vec<std::path::PathBuf>,
 }
 
 impl Default for SceneTree {
@@ -232,6 +233,7 @@ impl SceneTree {
             time: 0.0,
             quit_requested: false,
             window_title: None,
+            screenshot_requests: Vec::new(),
         }
     }
 
@@ -2897,6 +2899,18 @@ impl SceneTree {
     /// Used by the platform layer to apply a pending title change.
     pub fn take_window_title(&mut self) -> Option<String> {
         self.window_title.take()
+    }
+
+    /// Saves the next frame as a PNG file (`user://` paths work), like Godot's
+    /// `get_viewport().get_texture().get_image().save_png(path)`. The whole
+    /// window is captured, black bars included. Not available in browsers.
+    pub fn save_screenshot(&mut self, path: impl Into<std::path::PathBuf>) {
+        self.screenshot_requests.push(path.into());
+    }
+
+    /// Used by the platform layer: where to save the frame being drawn.
+    pub fn take_screenshot_requests(&mut self) -> Vec<std::path::PathBuf> {
+        std::mem::take(&mut self.screenshot_requests)
     }
 
     /// Prints the tree like Godot's `print_tree_pretty()`.

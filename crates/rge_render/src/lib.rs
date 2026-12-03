@@ -242,6 +242,15 @@ type Batch = (
     u32,
 );
 
+/// A frame copied into a CPU-readable buffer for a screenshot.
+struct Readback {
+    buffer: wgpu::Buffer,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
+    bgra: bool,
+}
+
 pub struct Renderer {
     instance: wgpu::Instance,
     /// `None` while the app is suspended (Android destroys the window surface).
@@ -249,6 +258,10 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+    /// Save the next frame (see [`Renderer::capture_next_frame`]).
+    capture: bool,
+    /// The last captured frame, until taken.
+    captured: Option<rge_core::Image>,
     /// Format of the views we render into (an sRGB view of the surface if needed).
     target_format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
@@ -345,6 +358,10 @@ impl Renderer {
             config.format
         );
         config.present_mode = wgpu::PresentMode::AutoVsync;
+        // Screenshots copy the frame out of the surface texture.
+        if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         surface.configure(&device, &config);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -524,6 +541,8 @@ impl Renderer {
             device,
             queue,
             config,
+            capture: false,
+            captured: None,
             target_format,
             pipeline,
             add_pipeline,
@@ -1347,7 +1366,115 @@ impl Renderer {
             let full = [origin[0], origin[1], game_size.0, game_size.1];
             draw_all(&mut pass, full, origin);
         }
+        let readback = self
+            .capture
+            .then(|| self.copy_frame(&mut encoder, &frame.texture))
+            .flatten();
+        self.capture = false;
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        if let Some(readback) = readback {
+            self.captured = self.read_frame(readback);
+        }
+    }
+
+    /// Captures the next rendered frame; get it with [`Renderer::take_capture`].
+    pub fn capture_next_frame(&mut self) {
+        self.capture = true;
+    }
+
+    /// The frame captured after [`Renderer::capture_next_frame`], once drawn.
+    pub fn take_capture(&mut self) -> Option<rge_core::Image> {
+        self.captured.take()
+    }
+
+    /// Records a copy of the frame into a buffer the CPU can read.
+    fn copy_frame(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) -> Option<Readback> {
+        use wgpu::TextureFormat as F;
+        let bgra = match self.config.format {
+            F::Bgra8Unorm | F::Bgra8UnormSrgb => true,
+            F::Rgba8Unorm | F::Rgba8UnormSrgb => false,
+            other => {
+                log::warn!("screenshots of a {other:?} surface are not supported");
+                return None;
+            }
+        };
+        if !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+            log::warn!("this surface cannot be copied, so no screenshot");
+            return None;
+        }
+        let (width, height) = (texture.width(), texture.height());
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let bytes_per_row = (width * 4).div_ceil(align) * align;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rge screenshot"),
+            size: u64::from(bytes_per_row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            texture.size(),
+        );
+        Some(Readback {
+            buffer,
+            width,
+            height,
+            bytes_per_row,
+            bgra,
+        })
+    }
+
+    /// Waits for the copy and turns it into an RGBA image.
+    fn read_frame(&self, r: Readback) -> Option<rge_core::Image> {
+        let slice = r.buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |result| {
+            if let Err(e) = result {
+                log::warn!("screenshot readback failed: {e}");
+            }
+        });
+        if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("screenshot readback failed: {e}");
+            return None;
+        }
+        let data = match slice.get_mapped_range() {
+            Ok(data) => data,
+            Err(e) => {
+                log::warn!("screenshot readback failed: {e}");
+                return None;
+            }
+        };
+        let row = (r.width * 4) as usize;
+        let mut rgba = Vec::with_capacity(row * r.height as usize);
+        for y in 0..r.height as usize {
+            let start = y * r.bytes_per_row as usize;
+            rgba.extend_from_slice(&data[start..start + row]);
+        }
+        drop(data);
+        r.buffer.unmap();
+        // The surface may not keep alpha; a saved picture should be opaque.
+        for px in rgba.as_chunks_mut::<4>().0 {
+            if r.bgra {
+                px.swap(0, 2);
+            }
+            px[3] = 255;
+        }
+        Some(rge_core::Image {
+            width: r.width,
+            height: r.height,
+            rgba,
+        })
     }
 }

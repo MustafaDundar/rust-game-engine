@@ -178,6 +178,11 @@ type PendingRenderer = std::rc::Rc<std::cell::RefCell<Option<Result<Renderer, Re
 
 struct App {
     config: AppConfig,
+    /// Where to save the frame being captured (`SceneTree::save_screenshot`).
+    screenshots: Vec<std::path::PathBuf>,
+    /// `RGE_SCREENSHOT=path[@seconds]`: save one screenshot after that much game
+    /// time (for CI, store pages and the iOS simulator).
+    auto_screenshot: Option<(std::path::PathBuf, f64)>,
     audio: Option<audio::AudioBackend>,
     gamepads: Option<gamepad::Gamepads>,
     setup: Option<Setup>,
@@ -244,6 +249,8 @@ pub fn run(
         #[cfg(target_arch = "wasm32")]
         pending: Default::default(),
         last_frame: None,
+        screenshots: Vec::new(),
+        auto_screenshot: auto_screenshot(),
         accumulator: 0.0,
         #[cfg(target_arch = "wasm32")]
         web_text: None,
@@ -333,6 +340,24 @@ fn web_attributes(attributes: winit::window::WindowAttributes) -> winit::window:
         .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok());
     let append = canvas.is_none();
     attributes.with_canvas(canvas).with_append(append)
+}
+
+/// Reads `RGE_SCREENSHOT=path[@seconds]` (one second by default).
+fn auto_screenshot() -> Option<(std::path::PathBuf, f64)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let value = std::env::var("RGE_SCREENSHOT").ok()?;
+        let (path, seconds) = match value.rsplit_once('@') {
+            Some((path, s)) => match s.parse::<f64>() {
+                Ok(s) => (path, s),
+                Err(_) => (value.as_str(), 1.0),
+            },
+            None => (value.as_str(), 1.0),
+        };
+        Some((path.into(), seconds))
+    }
+    #[cfg(target_arch = "wasm32")]
+    None
 }
 
 /// The size of the window's drawing surface in pixels. On iOS winit reports
@@ -564,14 +589,42 @@ impl App {
             audio.update(&mut self.tree);
         }
 
+        if let Some((path, at)) = self.auto_screenshot.take() {
+            if self.tree.time() >= at {
+                self.tree.save_screenshot(path);
+            } else {
+                self.auto_screenshot = Some((path, at));
+            }
+        }
+        self.screenshots
+            .extend(self.tree.take_screenshot_requests());
         let list = self.tree.draw_list();
         let uploads = self.tree.textures.take_pending();
         if let Some(gfx) = &mut self.gfx {
             if let Some(title) = self.tree.take_window_title() {
                 gfx.window.set_title(&title);
             }
+            if !self.screenshots.is_empty() {
+                gfx.renderer.capture_next_frame();
+            }
             gfx.window.pre_present_notify();
             gfx.renderer.render(&list, uploads);
+            if let Some(image) = gfx.renderer.take_capture() {
+                for path in self.screenshots.drain(..) {
+                    match image.save_png(&path) {
+                        Ok(()) => log::info!(
+                            "saved a {}x{} screenshot to {}",
+                            image.width,
+                            image.height,
+                            path.display()
+                        ),
+                        Err(e) => log::warn!("could not save {}: {e}", path.display()),
+                    }
+                }
+            } else if cfg!(target_arch = "wasm32") && !self.screenshots.is_empty() {
+                log::warn!("screenshots are not available in browsers");
+                self.screenshots.clear();
+            }
         }
         self.tree.input.end_frame();
 

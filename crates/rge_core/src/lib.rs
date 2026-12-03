@@ -111,7 +111,7 @@ pub use scene_file::{PackedScene, SceneError};
 pub use script::{Ctx, Script, ScriptRegistry};
 pub use stretch::{ContentScale, ScaleMode, Stretch, StretchAspect, StretchMode};
 pub use text::{FontId, Fonts, HAlign, PlacedGlyph};
-pub use texture::{TextureId, TextureUpload, Textures};
+pub use texture::{Image, TextureId, TextureUpload, Textures};
 pub use theme::{NodeTheme, StyleBox, Theme, ThemeDataType, ThemeId, ThemeValue, Themes};
 pub use tilemap::{
     AtlasCoords, Cell, Terrain, TileAnimation, TileAnimationMode, TileChoice, TileCollider,

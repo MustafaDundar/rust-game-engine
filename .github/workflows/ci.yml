@@ -144,18 +144,18 @@ jobs:
         env:
           # The game's log (stdout and stderr) goes here.
           SIM_LOG: dist/ios/platformer.log
-      - name: Screenshots
-        if: always()
-        timeout-minutes: 6
+          # simctl passes SIMCTL_CHILD_* variables to the app: the game saves
+          # a screenshot of itself into its save folder after 6 seconds.
+          SIMCTL_CHILD_RGE_SCREENSHOT: user://screenshot.png@6
+      - name: Screenshot
+        timeout-minutes: 3
         run: |
-          sleep 20
-          # perl's alarm: macOS has no `timeout` command.
-          limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
-          limit 90 xcrun simctl io booted screenshot dist/ios/platformer-simulator.png ||
-            echo "simctl screenshot failed"
-          # The runner's desktop with the Simulator window.
-          limit 60 screencapture -x dist/ios/desktop.png || echo "screencapture failed"
-          tail -40 dist/ios/platformer.log || true
+          data=$(xcrun simctl get_app_container booted io.github.rge.platformer data)
+          shot="$data/Library/Application Support/RGE Platformer/screenshot.png"
+          for _ in $(seq 60); do [ -f "$shot" ] && break; sleep 2; done
+          sleep 1
+          cat dist/ios/platformer.log
+          cp "$shot" dist/ios/platformer-simulator.png
       - uses: actions/upload-artifact@v7
         if: always()
         with:

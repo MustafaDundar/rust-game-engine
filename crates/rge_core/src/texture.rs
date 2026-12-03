@@ -18,6 +18,54 @@ pub struct TextureUpload {
     pub pixelated: bool,
 }
 
+/// An RGBA8 picture in memory, like Godot's `Image`: what a screenshot gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    /// Tightly packed RGBA8 (sRGB) pixels, row by row from the top.
+    pub rgba: Vec<u8>,
+}
+
+impl Image {
+    /// The color of pixel (`x`, `y`), or `None` outside the image.
+    pub fn get_pixel(&self, x: u32, y: u32) -> Option<crate::Color> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let i = ((y * self.width + x) * 4) as usize;
+        let p = &self.rgba[i..i + 4];
+        Some(crate::Color::rgba(
+            p[0] as f32 / 255.0,
+            p[1] as f32 / 255.0,
+            p[2] as f32 / 255.0,
+            p[3] as f32 / 255.0,
+        ))
+    }
+
+    /// Encodes the image as PNG.
+    #[cfg(feature = "image")]
+    pub fn to_png(&self) -> Result<Vec<u8>, image::ImageError> {
+        let img = image::RgbaImage::from_raw(self.width, self.height, self.rgba.clone())
+            .ok_or_else(|| {
+                image::ImageError::Parameter(image::error::ParameterError::from_kind(
+                    image::error::ParameterErrorKind::DimensionMismatch,
+                ))
+            })?;
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+        Ok(png)
+    }
+
+    /// Saves the image as a PNG file (`user://` paths work), like Godot's
+    /// `Image.save_png`.
+    #[cfg(feature = "image")]
+    pub fn save_png(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        let png = self.to_png().map_err(std::io::Error::other)?;
+        crate::fs::write(path, png)
+    }
+}
+
 /// Texture registry. Game code creates textures here; the renderer uploads them.
 #[derive(Debug)]
 pub struct Textures {
