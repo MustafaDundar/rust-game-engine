@@ -119,6 +119,7 @@ jobs:
 
   ios:
     name: iOS (simulator)
+    timeout-minutes: 60
     # Xcode 26: winit 0.30 does not use UIKit's scene life cycle, which apps
     # built with the iOS 27 SDK (Xcode 27) need in order to launch.
     runs-on: macos-26
@@ -135,14 +136,19 @@ jobs:
       - name: Build for devices (unsigned)
         run: tools/build_ios.sh platformer --device
       - name: Build, install and launch in the simulator
+        timeout-minutes: 30
         run: tools/build_ios.sh platformer --run
+        env:
+          # The game's log (stdout and stderr) goes here.
+          SIM_LOG: dist/ios/platformer.log
       - name: Screenshot
+        timeout-minutes: 5
         run: |
           sleep 20
-          xcrun simctl io booted screenshot dist/ios/platformer-simulator.png
-          xcrun simctl spawn booted log show --last 3m --style compact \
-            --predicate 'process == "platformer"' > dist/ios/platformer.log || true
-          tail -40 dist/ios/platformer.log
+          # perl's alarm: macOS has no `timeout` command.
+          limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          limit 120 xcrun simctl io booted screenshot dist/ios/platformer-simulator.png
+          tail -40 dist/ios/platformer.log || true
       - uses: actions/upload-artifact@v7
         with:
           name: rge-ios

@@ -13,6 +13,7 @@
 #   BUNDLE_ID                   app id (default io.github.rge.<example>)
 #   IPHONEOS_DEPLOYMENT_TARGET  oldest iOS version (default 15.0)
 #   SIM_DEVICE                  simulator to use with --run (default: the newest iPhone)
+#   SIM_LOG                     --run: write the game's output to this file
 #   CODESIGN_IDENTITY           --device: e.g. "Apple Development: you@example.com (TEAMID)"
 #   PROVISIONING_PROFILE        --device: path to a .mobileprovision for BUNDLE_ID
 #
@@ -35,7 +36,7 @@ for arg in "$@"; do
     --simulator) DEVICE=0 ;;
     --run) RUN=1 ;;
     -h | --help)
-      sed -n '2,27p' "$0"
+      sed -n '2,28p' "$0"
       exit 0
       ;;
     -*)
@@ -179,5 +180,11 @@ if found:
   xcrun simctl bootstatus "$UDID" -b > /dev/null
   open -a Simulator --args -CurrentDeviceUDID "$UDID" 2> /dev/null || true
   xcrun simctl install "$UDID" "$APP"
-  xcrun simctl launch "$UDID" "$BUNDLE_ID"
+  if [ -n "${SIM_LOG:-}" ]; then
+    case $SIM_LOG in /*) LOG=$SIM_LOG ;; *) LOG=$PWD/$SIM_LOG ;; esac
+    : > "$LOG"
+    xcrun simctl launch --stdout="$LOG" --stderr="$LOG" "$UDID" "$BUNDLE_ID"
+  else
+    xcrun simctl launch "$UDID" "$BUNDLE_ID"
+  fi
 fi
