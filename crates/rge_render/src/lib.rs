@@ -48,16 +48,20 @@ struct Instance {
     basis: [f32; 4],
     translation: [f32; 2],
     shape: u32,
-    /// Bit 0: lit by 2D lights; bit 1: light only.
+    /// Bit 0: lit by 2D lights; bit 1: light only; bit 2: has a normal map;
+    /// bit 3: a light shading normal maps (with `extra`).
     flags: u32,
     color: [f32; 4],
     uv: [f32; 4],
+    /// Lights: `[x, y, height, kind]`, kind 1 a point at (x, y), kind 2 a
+    /// direction (x, y) toward the light.
+    extra: [f32; 4],
 }
 
 impl Instance {
     // Offsets are spelled out (not `vertex_attr_array!`): `shape` and `flags`
     // are separate u32s.
-    const ATTRIBUTES: [wgpu::VertexAttribute; 6] = [
+    const ATTRIBUTES: [wgpu::VertexAttribute; 7] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x4,
             offset: std::mem::offset_of!(Instance, basis) as u64,
@@ -87,6 +91,11 @@ impl Instance {
             format: wgpu::VertexFormat::Float32x4,
             offset: std::mem::offset_of!(Instance, uv) as u64,
             shader_location: 4,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(Instance, extra) as u64,
+            shader_location: 6,
         },
     ];
 
@@ -174,6 +183,9 @@ pub fn validate_wgsl(source: &str) -> Result<(), String> {
 }
 
 /// An offscreen image to render into and then draw.
+/// The normal buffer stores unit normals as `n * 0.5 + 0.5`, so not sRGB.
+const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 /// Shader shape (beyond [`rge_core::DrawShape`]) that adds a shadowed light
 /// to the light map: color where alpha is 0, color times the instance color
 /// where alpha is 1 (shadow).
@@ -195,6 +207,8 @@ struct LightTargets {
     light: Target,
     /// One shadow-casting light at a time: light in color, shadow in alpha.
     scratch: Target,
+    /// The world's normals (from normal maps) for lights to shade by.
+    normal: Target,
 }
 
 /// Render target for [`rge_core::StretchMode::Viewport`].
@@ -268,6 +282,8 @@ pub struct Renderer {
     /// Lighting: adds lights into the light map.
     add_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
+    /// Writes the normal buffer.
+    normal_pipeline: wgpu::RenderPipeline,
     pipeline_layout: wgpu::PipelineLayout,
     base_shader: wgpu::ShaderModule,
     /// Material shaders by id (`None`: it failed to compile; drawn plainly).
@@ -511,6 +527,32 @@ impl Renderer {
                 alpha: keep_alpha,
             },
         );
+        // Writes normal-mapped items' normals into the normal buffer.
+        let normal_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rge normal pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(Instance::layout())],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_normal"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: NORMAL_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         // Marks shadowed pixels in alpha, leaving the light's color alone.
         let shadow_pipeline = make_pipeline_masked(
             "rge shadow mask pipeline",
@@ -547,6 +589,7 @@ impl Renderer {
             pipeline,
             add_pipeline,
             shadow_pipeline,
+            normal_pipeline,
             pipeline_layout,
             base_shader: shader,
             shader_modules: HashMap::new(),
@@ -850,6 +893,15 @@ impl Renderer {
     }
 
     fn create_target(&self, size: (u32, u32), label: &str) -> Target {
+        self.create_target_with_format(size, label, self.target_format)
+    }
+
+    fn create_target_with_format(
+        &self,
+        size: (u32, u32),
+        label: &str,
+        format: wgpu::TextureFormat,
+    ) -> Target {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
@@ -860,7 +912,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: self.target_format,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -890,6 +942,7 @@ impl Renderer {
             size,
             light: self.create_target(size, "rge light map"),
             scratch: self.create_target(size, "rge shadowed light"),
+            normal: self.create_target_with_format(size, "rge normal buffer", NORMAL_FORMAT),
         });
     }
 
@@ -1119,9 +1172,15 @@ impl Renderer {
                 flags,
                 color: item.color.to_linear(),
                 uv: item.uv,
+                extra: [0.0; 4],
             });
             texture
         };
+        // Textures with a normal map, while lighting is on.
+        let normal_maps: HashMap<TextureId, TextureId> = lighting
+            .map(|l| l.normal_maps.iter().copied().collect())
+            .unwrap_or_default();
+        let mut any_normals = false;
         for item in &list.items {
             // World items are lit (canvas layers are not), unless their
             // material is unshaded.
@@ -1129,11 +1188,15 @@ impl Renderer {
                 .materials
                 .get(item.material)
                 .map_or(rge_core::LightMode::Normal, |m| m.light_mode);
-            let flags = match (lighting.is_some() && !item.screen_space, mode) {
+            let mut flags = match (lighting.is_some() && !item.screen_space, mode) {
                 (false, _) | (true, rge_core::LightMode::Unshaded) => 0,
                 (true, rge_core::LightMode::Normal) => 1,
                 (true, rge_core::LightMode::LightOnly) => 3,
             };
+            if flags != 0 && normal_maps.contains_key(&item.texture) {
+                flags |= 4;
+                any_normals = true;
+            }
             let texture = push(&mut self.instances, item, &self.textures, flags);
             let index = (self.instances.len() - 1) as u32;
             let key = (
@@ -1168,13 +1231,24 @@ impl Renderer {
         // Shadow-casting lights: (light texture, light instance, shadow
         // triangles, the instance that adds the result to the light map).
         let mut shadowed: Vec<(TextureId, u32, std::ops::Range<u32>, u32)> = Vec::new();
+        // Lights shade normal maps from where they are.
+        let light_extra = |l: &rge_core::Lighting, i: usize| match l.light_normals.get(i) {
+            Some(rge_core::LightNormal::Point { position, height }) => {
+                [position.x, position.y, *height, 1.0]
+            }
+            Some(rge_core::LightNormal::Directional { toward, height }) => {
+                [toward.x, toward.y, *height, 2.0]
+            }
+            None => [0.0; 4],
+        };
         if let Some(l) = lighting {
             for (i, item) in l.lights.iter().enumerate() {
                 if l.shadows.iter().any(|s| s.light == i) {
                     continue;
                 }
-                let texture = push(&mut self.instances, item, &self.textures, 0);
+                let texture = push(&mut self.instances, item, &self.textures, 8);
                 let index = (self.instances.len() - 1) as u32;
+                self.instances[index as usize].extra = light_extra(l, i);
                 light_batches.push((
                     (texture, false, None, rge_core::MaterialId::NONE),
                     index,
@@ -1185,8 +1259,9 @@ impl Renderer {
                 let Some(item) = l.lights.get(shadow.light) else {
                     continue;
                 };
-                let texture = push(&mut self.instances, item, &self.textures, 0);
+                let texture = push(&mut self.instances, item, &self.textures, 8);
                 let light = (self.instances.len() - 1) as u32;
+                self.instances[light as usize].extra = light_extra(l, shadow.light);
                 for t in &shadow.triangles {
                     push(&mut self.instances, t, &self.textures, 0);
                 }
@@ -1226,6 +1301,7 @@ impl Renderer {
                     flags: 0,
                     color: [k(0), k(1), k(2), step],
                     uv: [at.x, at.y, at.x, at.y],
+                    extra: [0.0; 4],
                 });
                 shadowed.push((texture, light, triangles, compose));
             }
@@ -1244,6 +1320,7 @@ impl Renderer {
             flags: 0,
             color: extra_color,
             uv: [0.0, 0.0, 1.0, 1.0],
+            extra: [0.0; 4],
         });
 
         if self.instances.len() > self.instance_capacity {
@@ -1274,6 +1351,39 @@ impl Renderer {
         if let Some(l) = lighting {
             self.ensure_light_targets(game_size);
             let targets = self.light_targets.as_ref().expect("created above");
+            // The normal buffer: "no normal map" everywhere, then the normals
+            // of normal-mapped items (and what covers them), in draw order.
+            let flat = wgpu::Color {
+                r: 0.5,
+                g: 0.5,
+                b: 1.0,
+                a: 0.0,
+            };
+            let mut pass = Self::begin_pass(&mut encoder, &targets.normal.view, flat);
+            if any_normals {
+                pass.set_pipeline(&self.normal_pipeline);
+                pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                pass.set_bind_group(0, &self.world_globals.1, &[]);
+                pass.set_bind_group(3, &self.no_material, &[]);
+                for &((texture, screen_space, clip, _), start, end) in &batches {
+                    if screen_space {
+                        continue;
+                    }
+                    let [x, y, w, h] = clip.unwrap_or(full_game);
+                    if w == 0 || h == 0 {
+                        continue;
+                    }
+                    pass.set_scissor_rect(x, y, w, h);
+                    let normal = normal_maps.get(&texture).copied();
+                    let normal = normal
+                        .filter(|n| self.textures.contains_key(n))
+                        .unwrap_or(TextureId::WHITE);
+                    pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
+                    pass.set_bind_group(2, &self.textures[&normal].bind_group, &[]);
+                    pass.draw(0..6, start..end);
+                }
+            }
+            drop(pass);
             let ambient = l.ambient.to_linear();
             // Stored at half strength so lights can brighten up to 2x.
             let half = [ambient[0] * 0.5, ambient[1] * 0.5, ambient[2] * 0.5, 1.0];
@@ -1281,6 +1391,7 @@ impl Renderer {
             pass.set_pipeline(&self.add_pipeline);
             pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
             self.bind_unused(&mut pass);
+            pass.set_bind_group(2, &targets.normal.bind_group, &[]);
             pass.set_bind_group(0, &self.world_globals.1, &[]);
             for &((texture, _, _, _), start, end) in &light_batches {
                 pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
@@ -1295,6 +1406,7 @@ impl Renderer {
                 let mut pass = Self::begin_pass(&mut encoder, &targets.scratch.view, transparent);
                 pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
                 self.bind_unused(&mut pass);
+                pass.set_bind_group(2, &targets.normal.bind_group, &[]);
                 pass.set_bind_group(0, &self.world_globals.1, &[]);
                 pass.set_pipeline(&self.add_pipeline);
                 pass.set_bind_group(1, &self.textures[texture].bind_group, &[]);

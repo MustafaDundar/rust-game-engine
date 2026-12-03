@@ -793,6 +793,10 @@ pub struct NodeDesc {
     pub color: Option<ColorValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture: Option<String>,
+    /// Sprite2D / AnimatedSprite2D: a normal map for the texture (Godot's
+    /// `CanvasTexture.normal_texture`), shaded by 2D lights.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normal_map: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pixelated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -870,9 +874,13 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_cap_mode: Option<crate::LineCap>,
 
-    // PointLight2D
+    // PointLight2D, DirectionalLight2D (with `max_distance`)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub energy: Option<f32>,
+    /// Light height for normal maps: pixels for PointLight2D, 0 to 1 for
+    /// DirectionalLight2D.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture_scale: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1600,6 +1608,9 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
         "Node2D" => NodeKind::Node2D,
         "Sprite2D" => {
             let tex = texture(&d.texture)?.unwrap_or(TextureId::WHITE);
+            if let Some(normal) = texture(&d.normal_map)? {
+                tree.textures.set_normal_map(tex, Some(normal));
+            }
             let size = d
                 .size
                 .map(v2)
@@ -1621,6 +1632,9 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
         }
         "AnimatedSprite2D" => {
             let tex = texture(&d.texture)?.unwrap_or(TextureId::WHITE);
+            if let Some(normal) = texture(&d.normal_map)? {
+                tree.textures.set_normal_map(tex, Some(normal));
+            }
             let (h, v) = (d.hframes.unwrap_or(1), d.vframes.unwrap_or(1));
             let size = d.size.map(v2).unwrap_or_else(|| {
                 tree.textures
@@ -1917,6 +1931,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             };
             l.radius = d.radius.unwrap_or(l.radius);
             l.offset = d.offset.map(v2).unwrap_or(Vec2::ZERO);
+            l.height = d.height.unwrap_or(0.0);
             l.shadow_enabled = d.shadow_enabled.unwrap_or(false);
             l.shadow_color = color(&d.shadow_color, Color::TRANSPARENT)?;
             l.shadow_item_cull_mask = d.shadow_item_cull_mask.unwrap_or(1);
@@ -1924,6 +1939,18 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             l.shadow_filter_smooth = d.shadow_filter_smooth.unwrap_or(0.0);
             NodeKind::PointLight2D(Box::new(l))
         }
+        "DirectionalLight2D" => NodeKind::DirectionalLight2D(Box::new(crate::DirectionalLight {
+            enabled: d.enabled.unwrap_or(true),
+            color: color(&d.color, Color::WHITE)?,
+            energy: d.energy.unwrap_or(1.0),
+            height: d.height.unwrap_or(0.0),
+            max_distance: d.max_distance.unwrap_or(10000.0),
+            shadow_enabled: d.shadow_enabled.unwrap_or(false),
+            shadow_color: color(&d.shadow_color, Color::TRANSPARENT)?,
+            shadow_item_cull_mask: d.shadow_item_cull_mask.unwrap_or(1),
+            shadow_filter: d.shadow_filter.unwrap_or_default(),
+            shadow_filter_smooth: d.shadow_filter_smooth.unwrap_or(0.0),
+        })),
         "LightOccluder2D" => {
             let mut o = crate::LightOccluder::new(points());
             o.closed = d.closed.unwrap_or(true);
@@ -2492,6 +2519,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             uv_rect,
         } => {
             d.texture = tex(*texture);
+            d.normal_map = tree.textures.normal_map(*texture).and_then(tex);
             d.size = Some(t2(*size));
             d.color = (*modulate != Color::WHITE).then(|| ColorValue::from_color(*modulate));
             d.centered = (!centered).then_some(false);
@@ -2500,6 +2528,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
         }
         NodeKind::AnimatedSprite2D(s) => {
             d.texture = tex(s.texture);
+            d.normal_map = tree.textures.normal_map(s.texture).and_then(tex);
             d.size = Some(t2(s.size));
             d.hframes = Some(s.hframes);
             d.vframes = Some(s.vframes);
@@ -2713,6 +2742,24 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.texture_scale = (l.texture_scale != def.texture_scale).then_some(l.texture_scale);
             d.radius = (l.radius != def.radius).then_some(l.radius);
             d.offset = (l.offset != Vec2::ZERO).then(|| t2(l.offset));
+            d.height = (l.height != 0.0).then_some(l.height);
+            d.shadow_enabled = l.shadow_enabled.then_some(true);
+            d.shadow_color = (l.shadow_color != def.shadow_color)
+                .then(|| ColorValue::from_color(l.shadow_color));
+            d.shadow_item_cull_mask =
+                (l.shadow_item_cull_mask != 1).then_some(l.shadow_item_cull_mask);
+            d.shadow_filter =
+                (l.shadow_filter != crate::ShadowFilter::None).then_some(l.shadow_filter);
+            d.shadow_filter_smooth =
+                (l.shadow_filter_smooth != 0.0).then_some(l.shadow_filter_smooth);
+        }
+        NodeKind::DirectionalLight2D(l) => {
+            let def = crate::DirectionalLight::default();
+            d.enabled = (!l.enabled).then_some(false);
+            d.color = (l.color != def.color).then(|| ColorValue::from_color(l.color));
+            d.energy = (l.energy != def.energy).then_some(l.energy);
+            d.height = (l.height != def.height).then_some(l.height);
+            d.max_distance = (l.max_distance != def.max_distance).then_some(l.max_distance);
             d.shadow_enabled = l.shadow_enabled.then_some(true);
             d.shadow_color = (l.shadow_color != def.shadow_color)
                 .then(|| ColorValue::from_color(l.shadow_color));

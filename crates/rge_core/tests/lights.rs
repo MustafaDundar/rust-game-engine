@@ -461,3 +461,222 @@ fn tile_occluders_and_filters_in_scene_files() {
         assert!(saved.contains(needle), "missing {needle} in {saved}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// DirectionalLight2D and normal maps
+// ---------------------------------------------------------------------------
+
+use rge_core::{Image, LightNormal};
+
+#[test]
+fn directional_lights_cover_the_view_and_shine_along_y() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    // Rotated a quarter turn: +y becomes -x, so it shines to the left.
+    tree.add_child(
+        root,
+        Node::directional_light("Sun", Color::rgb(1.0, 0.9, 0.8), 0.8)
+            .with_rotation(std::f32::consts::FRAC_PI_2)
+            .with_directional_light(|l| l.height = 0.25),
+    );
+    tree.process_step(0.016);
+    let lighting = tree.draw_list().lighting.unwrap();
+    assert_eq!(lighting.lights.len(), 1);
+    let quad = &lighting.lights[0];
+    assert!((quad.color.a - 0.4).abs() < 1e-6, "half the energy");
+    // The quad covers the whole view (and then some).
+    let view = tree.viewport_size();
+    let (min, max) = (
+        quad.transform.translation,
+        quad.transform.translation + quad.transform.matrix2 * Vec2::ONE,
+    );
+    assert!(min.x <= 0.0 && min.y <= 0.0 && max.x >= view.x && max.y >= view.y);
+    match lighting.light_normals[0] {
+        LightNormal::Directional { toward, height } => {
+            assert!(toward.distance(vec2(1.0, 0.0)) < 1e-5, "{toward}");
+            assert_eq!(height, 0.25);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn directional_shadows_stretch_along_the_light() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    tree.add_child(
+        root,
+        Node::directional_light("Sun", Color::WHITE, 1.0).with_directional_light(|l| {
+            l.shadow_enabled = true;
+            l.max_distance = 300.0;
+        }),
+    );
+    tree.add_child(
+        root,
+        Node::light_occluder("Box", square(10.0)).with_position(vec2(400.0, 100.0)),
+    );
+    tree.process_step(0.016);
+    let lighting = tree.draw_list().lighting.unwrap();
+    // Shining down: below the box is dark up to max_distance, above is not.
+    assert!(shaded(&lighting, vec2(400.0, 200.0)));
+    assert!(shaded(&lighting, vec2(400.0, 390.0)));
+    assert!(!shaded(&lighting, vec2(400.0, 450.0)));
+    assert!(!shaded(&lighting, vec2(400.0, 50.0)));
+    assert!(!shaded(&lighting, vec2(450.0, 200.0)));
+    // A crate that stays lit itself: only edges facing away cast.
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    tree.add_child(
+        root,
+        Node::directional_light("Sun", Color::WHITE, 1.0)
+            .with_directional_light(|l| l.shadow_enabled = true),
+    );
+    tree.add_child(
+        root,
+        Node::light_occluder("Box", square(10.0))
+            .with_position(vec2(400.0, 100.0))
+            .with_occluder(|o| o.cull_mode = CullMode::CounterClockwise),
+    );
+    tree.process_step(0.016);
+    let lighting = tree.draw_list().lighting.unwrap();
+    assert!(!shaded(&lighting, vec2(400.0, 95.0)));
+    assert!(shaded(&lighting, vec2(400.0, 150.0)));
+}
+
+#[test]
+fn point_lights_report_their_height() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    tree.add_child(
+        root,
+        Node::point_light("Torch", 100.0, Color::WHITE)
+            .with_position(vec2(50.0, 60.0))
+            .with_light(|l| {
+                l.height = 40.0;
+                l.offset = vec2(10.0, 0.0);
+            }),
+    );
+    tree.process_step(0.016);
+    let lighting = tree.draw_list().lighting.unwrap();
+    assert_eq!(
+        lighting.light_normals,
+        [LightNormal::Point {
+            position: vec2(60.0, 60.0),
+            height: 40.0
+        }]
+    );
+    assert!(lighting.normal_maps.is_empty());
+}
+
+#[test]
+fn textures_carry_normal_maps_to_the_renderer() {
+    let mut tree = SceneTree::new();
+    let tex = tree.textures.create_rgba(1, 1, vec![255; 4], false);
+    let normal = tree
+        .textures
+        .create_rgba(1, 1, vec![128, 128, 255, 255], false);
+    tree.textures.set_normal_map(tex, Some(normal));
+    assert_eq!(tree.textures.normal_map(tex), Some(normal));
+    let root = tree.root();
+    tree.add_child(root, Node::point_light("L", 50.0, Color::WHITE));
+    tree.process_step(0.016);
+    assert_eq!(
+        tree.draw_list().lighting.unwrap().normal_maps,
+        [(tex, normal)]
+    );
+    tree.textures.set_normal_map(tex, None);
+    assert_eq!(tree.textures.normal_map(tex), None);
+}
+
+#[test]
+fn bump_maps_become_normal_maps_like_godot() {
+    // A ramp rising to the right: normals lean left (red below 128), and a
+    // flat row stays straight (128, 128, 255).
+    let mut img = Image {
+        width: 4,
+        height: 1,
+        rgba: [0u8, 64, 128, 192]
+            .iter()
+            .flat_map(|&h| [h, h, h, 255])
+            .collect(),
+    };
+    img.bump_map_to_normal_map(4.0);
+    let px = |x: usize| &img.rgba[x * 4..x * 4 + 4];
+    assert!(px(0)[0] < 100, "{:?}", px(0));
+    assert_eq!(px(0)[1], 127, "{:?}", px(0));
+    assert_eq!(px(0)[3], 255);
+    // Wrapping: the last pixel steps down to the first, so leans right.
+    assert!(px(3)[0] > 155, "{:?}", px(3));
+    // Rising downward (toward the next row) leans up: green above 128.
+    let mut img = Image {
+        width: 1,
+        height: 2,
+        rgba: vec![0, 0, 0, 255, 200, 200, 200, 255],
+    };
+    img.bump_map_to_normal_map(2.0);
+    assert!(img.rgba[1] > 150, "{:?}", img.rgba);
+    let flat_img = |v| Image {
+        width: 2,
+        height: 2,
+        rgba: vec![v; 16],
+    };
+    let mut flat = flat_img(90);
+    flat.bump_map_to_normal_map(5.0);
+    assert_eq!(&flat.rgba[..4], &[127, 127, 255, 255]);
+}
+
+#[cfg(all(feature = "scene", feature = "image"))]
+#[test]
+fn directional_lights_and_normal_maps_in_scene_files() {
+    use rge_core::PackedScene;
+    let dir = std::env::temp_dir().join("rge_normal_map_scene");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut png = Image {
+        width: 1,
+        height: 1,
+        rgba: vec![200, 100, 50, 255],
+    };
+    std::fs::write(dir.join("rock.png"), png.to_png().unwrap()).unwrap();
+    png.rgba = vec![128, 128, 255, 255];
+    std::fs::write(dir.join("rock_n.png"), png.to_png().unwrap()).unwrap();
+    let text = r##"(
+        name: "Level", type: "Node2D",
+        children: [
+            (name: "Sun", type: "DirectionalLight2D", rotation_degrees: 30, color: "#ffeecc",
+             energy: 0.7, height: 0.3, max_distance: 500, shadow_enabled: true),
+            (name: "Torch", type: "PointLight2D", height: 64),
+            (name: "Rock", type: "Sprite2D", texture: "rock.png", normal_map: "rock_n.png"),
+        ],
+    )"##;
+    let scene = PackedScene::parse(text, &dir).unwrap();
+    let mut tree = SceneTree::new();
+    let node = scene.instantiate(&mut tree).unwrap();
+    let root = tree.root();
+    let level = tree.add_child(root, node);
+    let sun = tree.get_node_from(level, "Sun").unwrap();
+    let l = tree.directional_light(sun).unwrap();
+    assert_eq!(
+        (l.energy, l.height, l.max_distance, l.shadow_enabled),
+        (0.7, 0.3, 500.0, true)
+    );
+    let torch = tree.get_node_from(level, "Torch").unwrap();
+    assert_eq!(tree.point_light(torch).unwrap().height, 64.0);
+    let rock = tree.get_node_from(level, "Rock").unwrap();
+    let NodeKind::Sprite2D { texture, .. } = tree.node(rock).unwrap().kind else {
+        panic!("not a sprite");
+    };
+    assert!(tree.textures.normal_map(texture).is_some());
+    let saved = PackedScene::pack(&tree, level, &dir)
+        .unwrap()
+        .to_ron()
+        .unwrap();
+    for needle in [
+        "type: \"DirectionalLight2D\"",
+        "max_distance: 500.0",
+        "height: 0.3",
+        "height: 64.0",
+        "normal_map: \"rock_n.png\"",
+    ] {
+        assert!(saved.contains(needle), "missing {needle} in {saved}");
+    }
+}

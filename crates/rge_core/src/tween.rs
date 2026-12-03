@@ -252,7 +252,7 @@ pub enum TweenProperty {
     ModulateAlpha,
     /// `"progress"` (float): pixels along the path, for a `PathFollow2D`
     Progress,
-    /// `"energy"` (float): brightness of a `PointLight2D`
+    /// `"energy"` (float): brightness of a `PointLight2D` or `DirectionalLight2D`
     Energy,
     /// `"progress_ratio"` (float): 0..1 along the path, for a `PathFollow2D`
     ProgressRatio,
@@ -297,6 +297,7 @@ impl TweenProperty {
             NodeKind::Polygon2D(p) => Some(&mut p.color),
             NodeKind::CanvasModulate { color } => Some(color),
             NodeKind::PointLight2D(l) => Some(&mut l.color),
+            NodeKind::DirectionalLight2D(l) => Some(&mut l.color),
             NodeKind::Line2D(l) => Some(&mut l.default_color),
             _ => None,
         }
@@ -314,6 +315,7 @@ impl TweenProperty {
             Self::ModulateAlpha => Self::color_mut(node)?.a.into(),
             Self::Energy => match &node.kind {
                 NodeKind::PointLight2D(l) => l.energy.into(),
+                NodeKind::DirectionalLight2D(l) => l.energy.into(),
                 _ => return None,
             },
             Self::Frame => match &node.kind {
@@ -368,11 +370,11 @@ impl TweenProperty {
                     s.frame = v.max(0.0).floor() as usize;
                 }
             }
-            (Self::Energy, TweenValue::Float(v)) => {
-                if let NodeKind::PointLight2D(l) = &mut node.kind {
-                    l.energy = v;
-                }
-            }
+            (Self::Energy, TweenValue::Float(v)) => match &mut node.kind {
+                NodeKind::PointLight2D(l) => l.energy = v,
+                NodeKind::DirectionalLight2D(l) => l.energy = v,
+                _ => {}
+            },
             (Self::Progress, TweenValue::Float(v)) => {
                 if let NodeKind::PathFollow2D(f) = &mut node.kind {
                     f.set_progress(v);

@@ -80,8 +80,22 @@ pub struct Lighting {
     pub ambient: Color,
     /// Lights as world-space items; alpha holds half the energy.
     pub lights: Vec<DrawItem>,
+    /// For each light, how it shades normal-mapped items.
+    pub light_normals: Vec<LightNormal>,
+    /// Textures that have a normal map, with it.
+    pub normal_maps: Vec<(crate::TextureId, crate::TextureId)>,
     /// Shadows of the lights that cast them.
     pub shadows: Vec<LightShadow>,
+}
+
+/// Where a light comes from, for normal maps (Godot's light vector).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LightNormal {
+    /// A light at `position` (world space), `height` pixels above the canvas.
+    Point { position: Vec2, height: f32 },
+    /// Light coming from `toward` (a unit vector pointing at the light),
+    /// raised toward the viewer by `height` (0 to 1).
+    Directional { toward: Vec2, height: f32 },
 }
 
 /// Where a shadow-casting light (`lights[light]`) doesn't reach: the

@@ -58,6 +58,12 @@ struct VsOut {
     @location(4) @interpolate(flat) flags: u32,
     // Rounded boxes: the instance's uv rect, unchanged.
     @location(5) @interpolate(flat) params: vec4<f32>,
+    // World position (for lights shading normal maps).
+    @location(6) world: vec2<f32>,
+    // Lights: where the light comes from (see `light_factor`).
+    @location(7) @interpolate(flat) extra: vec4<f32>,
+    // Normal-mapped items: the texture's x and y axes in world space.
+    @location(8) @interpolate(flat) frame: vec4<f32>,
 };
 
 // Signed distance to a box of half size `h` with corner radius `r`.
@@ -77,6 +83,7 @@ fn vs_main(
     @location(5) flags: u32,
     @location(3) color: vec4<f32>,
     @location(4) uv_rect: vec4<f32>,
+    @location(6) extra: vec4<f32>,
 ) -> VsOut {
     var corners = array<vec2<f32>, 6>(
         vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
@@ -98,7 +105,68 @@ fn vs_main(
     out.shape = shape;
     out.flags = flags;
     out.params = uv_rect;
+    out.world = world;
+    out.extra = extra;
+    // Flipped sprites (uv running backwards) flip their normals too.
+    let flip = vec2(
+        select(1.0, -1.0, uv_rect.z < uv_rect.x),
+        select(1.0, -1.0, uv_rect.w < uv_rect.y),
+    );
+    let ax = basis.xy / max(length(basis.xy), 1e-6) * flip.x;
+    let ay = basis.zw / max(length(basis.zw), 1e-6) * flip.y;
+    out.frame = vec4(ax, ay);
     return out;
+}
+
+// For a light drawn into the light map (flags bit 3): how much of it reaches
+// this pixel, by the normal there (the normal buffer is bound as light_tex;
+// alpha 0 means no normal map: fully lit). Godot's light_normal_compute.
+fn light_factor(in: VsOut) -> f32 {
+    let dims = vec2<f32>(textureDimensions(light_tex));
+    let nb = textureSampleLevel(light_tex, light_samp, in.clip.xy / dims, 0.0);
+    if nb.a < 0.5 {
+        return 1.0;
+    }
+    let n = normalize(nb.xyz * 2.0 - 1.0);
+    var lv: vec3<f32>;
+    if in.extra.w > 1.5 {
+        // Directional: toward the light, raised toward the viewer by height.
+        lv = normalize(mix(vec3(in.extra.xy, 0.0), vec3(0.0, 0.0, 1.0), in.extra.z));
+    } else {
+        lv = normalize(vec3(in.extra.xy - in.world, in.extra.z));
+    }
+    return max(dot(n, lv), 0.0);
+}
+
+// Linear to sRGB-encoded values (the inverse of sampling an sRGB texture).
+fn srgb_encode(c: vec2<f32>) -> vec2<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(max(c, vec2(0.0)), vec2(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec2(0.0031308));
+}
+
+// The normal buffer: each lit world item writes its normal (from its normal
+// map, turned with the item) where it is opaque, or "no normal map".
+@fragment
+fn fs_normal(in: VsOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(tex, samp, in.uv);
+    // The item's normal map is bound in place of the light map.
+    let nm = textureSample(light_tex, light_samp, in.uv);
+    if (in.flags & 1u) == 0u || texel.a * in.color.a < 0.5 {
+        discard;
+    }
+    if (in.flags & 4u) == 0u {
+        return vec4(0.5, 0.5, 1.0, 0.0);
+    }
+    // Textures are sampled as sRGB; normal maps hold plain numbers, so undo
+    // that. Then OpenGL convention (green up) into y-down screen space, like
+    // Godot.
+    let raw = srgb_encode(nm.xy);
+    let xy = raw * vec2(2.0, -2.0) - vec2(1.0, -1.0);
+    let z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
+    let w = in.frame.xy * xy.x + in.frame.zw * xy.y;
+    let n = normalize(vec3(w, z));
+    return vec4(n * 0.5 + 0.5, 1.0);
 }
 
 @fragment
@@ -171,6 +239,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             shadow = sum / f32(2 * n + 1);
         }
         color = vec4(base.rgb * mix(vec3(1.0), in.color.rgb, shadow), 1.0);
+    }
+    if (in.flags & 8u) != 0u {
+        color.a *= light_factor(in);
     }
     if (in.flags & 3u) != 0u {
         // Lit by the light map (twice its stored value).

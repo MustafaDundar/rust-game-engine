@@ -364,6 +364,9 @@ pub enum NodeKind {
     CanvasModulate { color: Color },
     /// A light that brightens the world around it (see [`crate::PointLight`]).
     PointLight2D(Box<crate::PointLight>),
+    /// Light from one direction over the whole world, like the sun (see
+    /// [`crate::DirectionalLight`]).
+    DirectionalLight2D(Box<crate::DirectionalLight>),
     /// An outline that casts shadows from lights with `shadow_enabled`
     /// (see [`crate::LightOccluder`]).
     LightOccluder2D(Box<crate::LightOccluder>),
@@ -463,6 +466,7 @@ impl NodeKind {
             NodeKind::Polygon2D(_) => "Polygon2D",
             NodeKind::CanvasModulate { .. } => "CanvasModulate",
             NodeKind::PointLight2D(_) => "PointLight2D",
+            NodeKind::DirectionalLight2D(_) => "DirectionalLight2D",
             NodeKind::LightOccluder2D(_) => "LightOccluder2D",
             NodeKind::Joint2D(j) => j.kind.class_name(),
             NodeKind::Path2D(_) => "Path2D",
@@ -1283,6 +1287,29 @@ impl Node {
                 ..Default::default()
             })),
         )
+    }
+
+    /// Light from one direction over the whole world, like the sun (Godot's
+    /// `DirectionalLight2D`). It shines along the node's +y axis: down
+    /// unrotated, rotate the node to aim it. Use
+    /// [`Node::with_directional_light`] for shadows and height.
+    pub fn directional_light(name: impl Into<String>, color: Color, energy: f32) -> Self {
+        Self::new(
+            name,
+            NodeKind::DirectionalLight2D(Box::new(crate::DirectionalLight {
+                color,
+                energy,
+                ..Default::default()
+            })),
+        )
+    }
+
+    /// Runs `f` on a `DirectionalLight2D`.
+    pub fn with_directional_light(mut self, f: impl FnOnce(&mut crate::DirectionalLight)) -> Self {
+        if let NodeKind::DirectionalLight2D(l) = &mut self.kind {
+            f(l);
+        }
+        self
     }
 
     /// Runs `f` on a `PointLight2D`.

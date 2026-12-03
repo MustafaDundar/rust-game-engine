@@ -8,7 +8,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 `process` / `physics_process` callbacks, and connect nodes with **signals**.
 
 **Try it in the browser:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
-(14 demos, built and published by CI on every push).
+(15 demos, built and published by CI on every push).
 
 | Tilemap (auto-tiled terrain, painted with the mouse, hot reloaded) | Debug overlay: F3 stats, F4 collision shapes |
 |---|---|
@@ -159,6 +159,7 @@ cargo run --example shaders          # materials: flash, outline, dissolve, wave
 cargo run --example animation_tree   # knight: state machine, walk/run blend space, look at the mouse
 cargo run --example navigation       # a crowd of bots: navigation mesh, paths, avoidance
 cargo run --example positional_audio # walk around a camp: sounds fade with distance and pan
+cargo run --example lights           # normal-mapped bricks under a torch and a low sun with shadows
 cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -605,6 +606,36 @@ tile_set: (texture: "tileset.png", tile_size: (16, 16),
 Whole-tile occluders merge: sides shared by two of them are dropped, so a wall of tiles throws
 one shadow. In the `tilemap` example, N turns on night mode: torches (found through their
 `"light"` custom data) and the player's lantern cast soft shadows from the terrain.
+
+#### Normal maps and the sun
+
+```rust
+// A normal map for a texture, like Godot's CanvasTexture (OpenGL style, green up).
+tree.textures.set_normal_map(bricks, Some(bricks_normal));
+// Or make one from a height map (white is high), like Godot's Image method.
+let mut bumps: Image = height_map;
+bumps.bump_map_to_normal_map(6.0);
+
+Node::point_light("Torch", 400.0, Color::hex(0xffb36b))
+    .with_light(|l| l.height = 90.0),            // pixels above the wall: lights bumps from the front
+Node::directional_light("Sun", Color::hex(0xbcd4ff), 0.6)   // Godot's DirectionalLight2D
+    .with_rotation(-0.5)                         // shines along +y: down, here from the upper left
+    .with_directional_light(|l| {
+        l.height = 0.35;                         // 0: from the side, 1: from the front
+        l.shadow_enabled = true;                 // shadows stretch max_distance away
+    }),
+```
+
+Normal-mapped textures are shaded by where each light comes from, with Godot's formulas: a
+point light's `height` lifts it above the canvas, a directional light's `height` turns it
+toward the viewer. Normals turn and flip with the sprite, sprite sheet cells and tiled
+textures work, and things without a normal map stay fully lit as before. The renderer writes
+the world's normals into a buffer and shades each light by it as it draws the light map, so
+shadows and normal maps combine. A `DirectionalLight2D` lights the whole world from one
+direction; its shadows run from every occluder along the light, up to `max_distance`. Scene
+files take `normal_map: "bricks_n.png"` on sprites, `height` on lights and
+`type: "DirectionalLight2D"`. The `lights` example has a brick wall, shields and crates under
+a torch that follows the mouse and a low sun you can turn. Not yet: specular maps.
 
 ### Materials and shaders
 
@@ -1116,7 +1147,7 @@ handler never runs while another script is mutably borrowed.
 - [x] `AnimationTree` blend trees (Blend2/3, Add2/3, Sub2, OneShot, TimeScale, TimeSeek, Transition, filters)
 - [x] 2D lighting: `CanvasModulate`, `PointLight2D` and `LightOccluder2D` shadows
 - [x] Soft shadows (PCF5 / PCF13) and tiles that block light
-- [ ] Normal maps, `DirectionalLight2D`
+- [x] Normal maps, `DirectionalLight2D`
 - [x] Text selection and the clipboard in `LineEdit`
 - [x] `RichTextLabel` with BBCode, text effects and a typewriter
 - [x] Path finding: `AStarGrid2D` (with jump point search) and `AStar2D`
@@ -1142,7 +1173,7 @@ düğümlerden (node) oluşan bir sahne ağacıyla kurulur. Düğümlere `ready`
 `physics_process` çağrıları alan script'ler eklenir, düğümler birbiriyle sinyallerle konuşur.
 
 **Tarayıcıda dene:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
-(14 demo; her güncellemede CI tarafından otomatik yayınlanır).
+(15 demo; her güncellemede CI tarafından otomatik yayınlanır).
 
 Desteklenenler:
 
@@ -1177,7 +1208,7 @@ Desteklenenler:
 - Yol bulma: Godot'daki gibi `AStarGrid2D` (köşegen modları, ağırlıklar, jump point search) ve `AStar2D`; tilemap'ten hazır ızgara (`pathfinding` örneği: labirentte kovalayan slime'lar)
 - Godot'daki gibi `RichTextLabel`: BBCode ile renkli, kalın, eğik, altı çizili yazı; dalga, sallanma, gökkuşağı, nabız, solma efektleri; daktilo gibi harf harf gösterme; tıklanabilir seçenekler (`dialogue` örneği: NPC konuşması)
 - Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi, metin seçme, kopyala/kes/yapıştır), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
-- 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile gölgeler (kasalar, platformlar duvara gölge düşürür), Godot'daki gibi yumuşak gölge kenarları (PCF) ve ışığı engelleyen tile'lar (tilemap örneğinde N ile gece modu)
+- 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile gölgeler (kasalar, platformlar duvara gölge düşürür), Godot'daki gibi yumuşak gölge kenarları (PCF) ve ışığı engelleyen tile'lar (tilemap örneğinde N ile gece modu); normal map'ler (tuğlalar ve kalkanlar ışığa göre kabartmalı görünür, yükseklik haritasından normal map üretme) ve güneş gibi `DirectionalLight2D` ile uzun gölgeler — `lights` örneği
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android, iOS ve web'de çalışır
 - Android: aynı oyun kodu APK'ya derlenir (`tools/build_android.sh`, Java/Gradle gerekmez)
@@ -1204,6 +1235,7 @@ cargo run --example shaders
 cargo run --example animation_tree
 cargo run --example navigation
 cargo run --example positional_audio
+cargo run --example lights
 cargo run --example coin_collector
 cargo run --example showcase
 ```

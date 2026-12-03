@@ -88,7 +88,7 @@ pub use input::{
 };
 pub use item_list::{ItemList, ListItem, SelectMode};
 pub use joints::{Joint, JointKind};
-pub use lights::{CullMode, LightOccluder, PointLight, ShadowFilter};
+pub use lights::{CullMode, DirectionalLight, LightOccluder, PointLight, ShadowFilter};
 pub use material::{
     BlendMode, LightMode, Material, MaterialId, Materials, RenderMaterials, Shader, ShaderId,
     ShaderUniform, ShaderValue, UniformType,
@@ -104,7 +104,7 @@ pub use node::{
 pub use particles::{EmissionShape, Particles};
 pub use physics::CollisionPolygon;
 pub use raycast::{RayCast, RayHit, RayQuery};
-pub use render_list::{DrawItem, DrawList, DrawShape, LightShadow, Lighting};
+pub use render_list::{DrawItem, DrawList, DrawShape, LightNormal, LightShadow, Lighting};
 pub use rich_text::{RichText, RichTextLabel, TextFx, TextStyle};
 pub use rigid::{PhysicsSettings, RigidBody};
 pub use scene::{NodeId, SceneTree};

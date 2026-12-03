@@ -43,6 +43,37 @@ impl Image {
         ))
     }
 
+    /// Turns a height map (its red channel, white is high) into a normal map
+    /// in place, like Godot's `Image.bump_map_to_normal_map`: steeper with a
+    /// larger `bump_scale`. The edges wrap around, so tiling textures stay
+    /// seamless.
+    pub fn bump_map_to_normal_map(&mut self, bump_scale: f32) {
+        let (w, h) = (self.width as usize, self.height as usize);
+        if w == 0 || h == 0 {
+            return;
+        }
+        let height = |x: usize, y: usize| self.rgba[(y * w + x) * 4] as f32 / 255.0;
+        let mut out = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            let below = (y + 1) % h;
+            for x in 0..w {
+                let right = (x + 1) % w;
+                let here = height(x, y);
+                // Godot: across (1, 0, dx) × up (0, 1, dy).
+                let dx = (height(right, y) - here) * bump_scale;
+                let dy = (here - height(x, below)) * bump_scale;
+                let n = glam::Vec3::new(-dx, -dy, 1.0).normalize();
+                out.extend_from_slice(&[
+                    (127.5 + n.x * 127.5) as u8,
+                    (127.5 + n.y * 127.5) as u8,
+                    (127.5 + n.z * 127.5) as u8,
+                    255,
+                ]);
+            }
+        }
+        self.rgba = out;
+    }
+
     /// Encodes the image as PNG.
     #[cfg(feature = "image")]
     pub fn to_png(&self) -> Result<Vec<u8>, image::ImageError> {
@@ -73,6 +104,8 @@ pub struct Textures {
     pending: Vec<TextureUpload>,
     sizes: Vec<(u32, u32)>,
     paths: std::collections::HashMap<std::path::PathBuf, TextureId>,
+    /// Normal maps of textures (Godot's `CanvasTexture.normal_texture`).
+    normal_maps: std::collections::HashMap<TextureId, TextureId>,
 }
 
 impl Default for Textures {
@@ -82,6 +115,7 @@ impl Default for Textures {
             pending: Vec::new(),
             sizes: vec![(1, 1)],
             paths: std::collections::HashMap::new(),
+            normal_maps: std::collections::HashMap::new(),
         }
     }
 }
@@ -219,6 +253,32 @@ impl Textures {
             }
         }
         self.create_rgba(size, size, rgba, true)
+    }
+
+    /// Gives `texture` a normal map, like Godot's `CanvasTexture`: wherever the
+    /// texture is drawn and lit, 2D lights shade it by the normal map's
+    /// bumps. The normal map uses the same layout (and so the same sprite
+    /// sheet cells) as the texture, in OpenGL convention (green points up),
+    /// as Godot expects. `None` removes it.
+    pub fn set_normal_map(&mut self, texture: TextureId, normal_map: Option<TextureId>) {
+        match normal_map {
+            Some(n) => {
+                self.normal_maps.insert(texture, n);
+            }
+            None => {
+                self.normal_maps.remove(&texture);
+            }
+        }
+    }
+
+    /// The normal map of `texture`, if it has one.
+    pub fn normal_map(&self, texture: TextureId) -> Option<TextureId> {
+        self.normal_maps.get(&texture).copied()
+    }
+
+    /// Every texture that has a normal map, with it.
+    pub fn normal_maps(&self) -> impl Iterator<Item = (TextureId, TextureId)> + '_ {
+        self.normal_maps.iter().map(|(k, v)| (*k, *v))
     }
 
     /// Size in pixels of a registered texture.

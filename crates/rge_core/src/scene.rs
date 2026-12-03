@@ -2440,7 +2440,10 @@ impl SceneTree {
             viewport: self.viewport_size,
             stretch: self.stretch,
             items,
-            lighting: self.lighting(),
+            lighting: self.lighting({
+                let half = self.viewport_size * 0.5 / camera_zoom;
+                (camera_center - half, camera_center + half)
+            }),
             materials: self.materials.snapshot(),
             time: self.time as f32,
         }
