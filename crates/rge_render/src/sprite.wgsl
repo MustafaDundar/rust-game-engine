@@ -1,6 +1,6 @@
 // Instanced 2D quads: solid rectangles, textured sprites, anti-aliased circles,
-// triangles (polygons and lines are built from them), soft lights, and
-// shadowed lights being added to the light map.
+// triangles (polygons and lines are built from them), glyphs from distance
+// fields, soft lights, and shadowed lights being added to the light map.
 //
 // Materials with a shader replace the block between `@fragment-begin` and
 // `@fragment-end` with their uniforms and `fn fragment`.
@@ -60,7 +60,8 @@ struct VsOut {
     @location(5) @interpolate(flat) params: vec4<f32>,
     // World position (for lights shading normal maps).
     @location(6) world: vec2<f32>,
-    // Lights: where the light comes from (see `light_factor`).
+    // Lights: where the light comes from (see `light_factor`). MSDF glyphs:
+    // x is the width of the field's distance range, in texels.
     @location(7) @interpolate(flat) extra: vec4<f32>,
     // Normal-mapped items: the texture's x and y axes in world space.
     @location(8) @interpolate(flat) frame: vec4<f32>,
@@ -118,6 +119,33 @@ fn vs_main(
     return out;
 }
 
+// The item's texture color. For a glyph of an MSDF font (shape 9), whose
+// texture holds distances to its outline, white with the glyph's coverage.
+// Takes derivatives, so it must be called in uniform control flow.
+fn item_texel(in: VsOut) -> vec4<f32> {
+    let texel = textureSample(tex, samp, in.uv);
+    // Texels crossed by a step to the next screen pixel.
+    let at = in.uv * vec2<f32>(textureDimensions(tex));
+    let dx = dpdx(at);
+    let dy = dpdy(at);
+    // Which way the outline is, in texels, from how the plain distance (alpha)
+    // changes on the screen. It only matters for stretched text, whose
+    // vertical and horizontal edges need different amounts of smoothing.
+    let slope = vec2(dpdx(texel.a), dpdy(texel.a));
+    let n = vec2(slope.x * dy.y - slope.y * dx.y, slope.y * dx.x - slope.x * dy.x);
+    let along = vec2(dot(dx, n), dot(dy, n));
+    // Field texels per screen pixel: across the outline, or on average.
+    let per_axis = max(vec2(length(vec2(dx.x, dy.x)), length(vec2(dx.y, dy.y))), vec2(1e-6));
+    let average = 2.0 / (1.0 / per_axis.x + 1.0 / per_axis.y);
+    let len = length(n);
+    let texels = select(average, length(along) / max(len, 1e-12), len > 1e-9);
+    // The distance range in screen pixels (Chlumsky's screenPxRange).
+    let range = max(in.extra.x / max(texels, 1e-6), 1.0);
+    let median = max(min(texel.r, texel.g), min(max(texel.r, texel.g), texel.b));
+    let coverage = clamp(range * (median - 0.5) + 0.5, 0.0, 1.0);
+    return select(texel, vec4(1.0, 1.0, 1.0, coverage), in.shape == 9u);
+}
+
 // For a light drawn into the light map (flags bit 3): how much of it reaches
 // this pixel, by the normal there (the normal buffer is bound as light_tex;
 // alpha 0 means no normal map: fully lit). Godot's light_normal_compute.
@@ -149,7 +177,7 @@ fn srgb_encode(c: vec2<f32>) -> vec2<f32> {
 // map, turned with the item) where it is opaque, or "no normal map".
 @fragment
 fn fs_normal(in: VsOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(tex, samp, in.uv);
+    let texel = item_texel(in);
     // The item's normal map is bound in place of the light map.
     let nm = textureSample(light_tex, light_samp, in.uv);
     if (in.flags & 1u) == 0u || texel.a * in.color.a < 0.5 {
@@ -172,7 +200,7 @@ fn fs_normal(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Sample and take derivatives in uniform control flow, before branching.
-    let texel = textureSample(tex, samp, in.uv);
+    let texel = item_texel(in);
     let dist = length(in.local);
     let aa = max(fwidth(dist), 1e-4);
     // Rounded boxes, in the item's pixels.

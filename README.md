@@ -162,6 +162,7 @@ cargo run --example animation_tree   # knight: state machine, walk/run blend spa
 cargo run --example navigation       # a crowd of bots: navigation mesh, paths, avoidance
 cargo run --example positional_audio # walk around a camp: sounds fade with distance and pan
 cargo run --example lights           # normal-mapped bricks under a torch and a low sun with shadows
+cargo run --example star_map         # zoom into a sky full of labels that stay sharp (MSDF fonts)
 cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -886,6 +887,32 @@ reveal it a character at a time. As in Godot, `bbcode_enabled` is off by default
 `Node::rich_text` turns it on. The new `dialogue` example is an NPC conversation with a
 typewriter, effects and clickable choices. Bold is drawn twice a pixel apart and italic is a
 slant, since only one font is bundled; `[rainbow]` uses plain HSV rather than Godot's OK HSV.
+
+### Crisp zoomed text (MSDF fonts)
+
+```rust
+let sharp = tree.fonts.msdf(FontId::DEFAULT);       // or of any loaded font
+Node::label("City", "İstanbul", 14.0, Color::WHITE).with_font(sharp),
+// Scene files: (type: "Label", text: "İstanbul", font: "fonts/map.ttf", msdf: true)
+```
+
+Glyphs are normally drawn at the label's size, so a label in the world blurs when a `Camera2D`
+zooms in or its node is scaled. `Fonts::msdf` returns a variant of a font that draws from distance
+fields instead, like Godot's `multichannel_signed_distance_field` import option: edges and corners
+stay sharp at any zoom, rotation or stretch, and one small picture of each glyph serves every size.
+The variant works wherever a font does (`Label`, `Button`, `LineEdit`, `RichTextLabel` with its
+effects, themes, containers) and measures like the original, which stays available for the HUD:
+plain text at its own size is a little crisper there, as its glyphs sit on whole pixels. Any node
+with a `font` in a scene file, and theme files, can say `msdf: true`.
+
+The fields are generated on first use, on the CPU (about 2 ms a glyph in a debug build), at 48
+pixels per em with a distance range of 8 pixels; Godot's defaults are 48 and 16, and the smaller
+range keeps more precision and fits more glyphs in an atlas. A material sees the finished glyph in
+`f.color`, but sampling `tex` itself gives distances, as in Godot. Not supported yet: other sizes
+and ranges per font, outlines made from the field (they are copies of the glyph, as for normal
+fonts), and mipmaps, so text much smaller than 8 pixels gets rough. Hairlines and gaps thinner
+than about 1/40 of the font size come out uneven when enlarged. The `star_map` example zooms from
+the whole sky to the small print of a star, and switches between both kinds of fonts.
 
 ### Tabs and item lists
 

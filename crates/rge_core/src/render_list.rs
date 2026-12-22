@@ -20,6 +20,9 @@ pub enum DrawShape {
     /// The outline of a rounded rectangle: `uv` is `[half width, half height,
     /// corner radius, border width]`.
     RoundRing = 8,
+    /// A glyph of an MSDF font (see [`crate::Fonts::msdf`]): the texture holds
+    /// distances to its outline.
+    Msdf = 9,
 }
 
 /// One quad to draw. `transform` maps the unit square `(0,0)..(1,1)` into world space.

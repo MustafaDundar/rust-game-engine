@@ -12,6 +12,7 @@ authors.workspace = true
 glam.workspace = true
 log.workspace = true
 fontdue.workspace = true
+ttf-parser.workspace = true
 image = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 ron = { workspace = true, optional = true }

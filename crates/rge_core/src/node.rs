@@ -1574,10 +1574,18 @@ impl Node {
         self
     }
 
-    /// Sets a `Label`'s font.
+    /// Sets the font of a `Label` or another node with text.
     pub fn with_font(mut self, font: FontId) -> Self {
-        if let NodeKind::Label { font: f, .. } = &mut self.kind {
-            *f = font;
+        match &mut self.kind {
+            NodeKind::Label { font: f, .. } => *f = font,
+            NodeKind::RichTextLabel(l) => l.font = font,
+            NodeKind::Button(b) => b.font = font,
+            NodeKind::OptionButton(o) => o.font = font,
+            NodeKind::LineEdit(e) => e.font = font,
+            NodeKind::ItemList(l) => l.font = font,
+            NodeKind::ProgressBar(p) => p.font = font,
+            NodeKind::TouchScreenButton(b) => b.font = font,
+            _ => {}
         }
         self
     }

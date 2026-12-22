@@ -23,6 +23,8 @@ log = "0.4.35"
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 env_logger = "0.11.12"
 fontdue = "0.9.5"
+# Glyph outlines for MSDF fonts; the version fontdue uses.
+ttf-parser = { version = "0.25.1", default-features = false }
 gilrs = "0.11.2"
 serde = { version = "1.0.229", features = ["derive"] }
 ron = "0.12.3"

@@ -36,6 +36,7 @@ mod joints;
 mod lights;
 mod material;
 mod math;
+mod msdf;
 mod navigation;
 mod node;
 mod particles;
@@ -96,6 +97,7 @@ pub use material::{
     ShaderUniform, ShaderValue, UniformType,
 };
 pub use math::{Color, Rect2, Transform2D};
+pub use msdf::{MSDF_PIXEL_RANGE, MSDF_SIZE};
 pub use navigation::{
     NavigationAgent, NavigationObstacle, NavigationPolygon, NavigationRegion, NavigationServer,
     NavigationSourceGeometry, NavigationSourceMode, PathPostProcessing,

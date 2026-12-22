@@ -2250,6 +2250,7 @@ dependencies = [
  "log",
  "ron",
  "serde",
+ "ttf-parser",
 ]
 
 [[package]]

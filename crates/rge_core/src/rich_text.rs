@@ -774,8 +774,13 @@ impl crate::SceneTree {
             } else {
                 line.iter().map(|it| it.size).fold(0.0, f32::max)
             };
-            let height = self.fonts.line_height(l.font, max_size.round());
-            let ascent = self.fonts.ascent(l.font, max_size.round());
+            let max_size = if self.fonts.is_msdf(l.font) {
+                max_size
+            } else {
+                max_size.round()
+            };
+            let height = self.fonts.line_height(l.font, max_size);
+            let ascent = self.fonts.ascent(l.font, max_size);
             // Trailing spaces don't count for alignment.
             let trimmed: f32 = {
                 let mut end = line.len();
@@ -886,7 +891,6 @@ impl crate::SceneTree {
         &mut self,
         l: &RichTextLabel,
         global: glam::Affine2,
-        atlas: crate::TextureId,
         oversample: f32,
     ) -> (Vec<crate::DrawItem>, Vec<(Vec2, Vec2, String)>, f32) {
         use crate::DrawShape;
@@ -950,7 +954,11 @@ impl crate::SceneTree {
             let (_, Some(q)) = self.fonts.char_glyph(l.font, c.ch, c.size, oversample) else {
                 continue;
             };
-            let pos = (c.pen + off + q.position).round();
+            let (texture, shape) = self.fonts.glyph_source(&q, &mut self.textures);
+            let mut pos = c.pen + off + q.position;
+            if shape != DrawShape::Msdf {
+                pos = pos.round();
+            }
             // Italic leans glyphs right above the baseline.
             let lean = if style.italic { 0.2 } else { 0.0 };
             let glyph = |at: Vec2, color: Color| {
@@ -963,8 +971,8 @@ impl crate::SceneTree {
                 crate::DrawItem {
                     transform: global * t,
                     color,
-                    texture: atlas,
-                    shape: DrawShape::Rect,
+                    texture,
+                    shape,
                     uv: q.uv,
                     z: 0,
                     layer: 0,
@@ -978,9 +986,18 @@ impl crate::SceneTree {
                 let oc = style
                     .outline_color
                     .with_alpha(style.outline_color.a * color.a);
-                for k in 0..8 {
-                    let a = k as f32 * std::f32::consts::FRAC_PI_4;
-                    outlines.push(glyph(pos + Vec2::new(a.cos(), a.sin()) * o, oc));
+                // Copies around the glyph. Sharp enlarged glyphs need more of
+                // them, and a ring in between, to leave no gaps.
+                let rings: &[(u32, f32)] = match shape {
+                    DrawShape::Msdf => &[(16, 1.0), (8, 0.5)],
+                    _ => &[(8, 1.0)],
+                };
+                for (copies, reach) in rings {
+                    for k in 0..*copies {
+                        let a = k as f32 / *copies as f32 * std::f32::consts::TAU;
+                        let at = Vec2::new(a.cos(), a.sin()) * o * *reach;
+                        outlines.push(glyph(pos + at, oc));
+                    }
                 }
             }
             glyphs.push(glyph(pos, color));

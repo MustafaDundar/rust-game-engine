@@ -616,6 +616,7 @@ impl Renderer {
             height: 1,
             rgba: vec![255; 4],
             pixelated: false,
+            linear: false,
         });
         Ok(renderer)
     }
@@ -1010,7 +1011,11 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: if upload.linear {
+                wgpu::TextureFormat::Rgba8Unorm
+            } else {
+                wgpu::TextureFormat::Rgba8UnormSrgb
+            },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -1172,7 +1177,10 @@ impl Renderer {
                 flags,
                 color: item.color.to_linear(),
                 uv: item.uv,
-                extra: [0.0; 4],
+                extra: match item.shape {
+                    rge_core::DrawShape::Msdf => [rge_core::MSDF_PIXEL_RANGE, 0.0, 0.0, 0.0],
+                    _ => [0.0; 4],
+                },
             });
             texture
         };

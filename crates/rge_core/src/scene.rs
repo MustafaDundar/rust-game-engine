@@ -2507,7 +2507,6 @@ impl SceneTree {
         }
 
         if !rich_jobs.is_empty() {
-            let atlas = self.fonts.atlas_texture(&mut self.textures);
             let oversample = self.text_oversampling();
             for (id, order, global, ctx) in rich_jobs {
                 let Some(NodeKind::RichTextLabel(l)) = self.node(id).map(|n| &n.kind) else {
@@ -2515,7 +2514,7 @@ impl SceneTree {
                 };
                 let l = (**l).clone();
                 let key = (ctx.layer, ctx.z, order);
-                let (drawn, links, height) = self.draw_rich_text(&l, global, atlas, oversample);
+                let (drawn, links, height) = self.draw_rich_text(&l, global, oversample);
                 for mut d in drawn {
                     d.z = ctx.z;
                     d.material = ctx.material;
@@ -2534,7 +2533,6 @@ impl SceneTree {
             }
         }
         if !texts.is_empty() {
-            let atlas = self.fonts.atlas_texture(&mut self.textures);
             let oversample = self.text_oversampling();
             for job in texts {
                 let offset = match job.center_in {
@@ -2553,6 +2551,7 @@ impl SceneTree {
                     .fonts
                     .layout_scaled(job.font, &job.text, job.size, job.align, oversample)
                 {
+                    let (texture, shape) = self.fonts.glyph_source(&g, &mut self.textures);
                     items.push((
                         (job.ctx.layer, job.ctx.z, job.order),
                         DrawItem {
@@ -2563,8 +2562,8 @@ impl SceneTree {
                                     g.position + offset,
                                 ),
                             color: job.color,
-                            texture: atlas,
-                            shape: DrawShape::Rect,
+                            texture,
+                            shape,
                             uv: g.uv,
                             z: job.ctx.z,
                             layer: job.ctx.layer,
