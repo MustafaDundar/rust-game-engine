@@ -594,6 +594,23 @@ impl Lookup<'_> {
     }
 }
 
+/// A copy of a control for themes to work on. The items of a `Tree`, which can
+/// be thousands, are left out.
+fn look(kind: &NodeKind) -> NodeKind {
+    match kind {
+        NodeKind::Tree(t) => NodeKind::Tree(Box::new(t.look())),
+        _ => kind.clone(),
+    }
+}
+
+/// Gives a control the look worked out on a [`look`] of it.
+fn put_look(kind: &mut NodeKind, look: NodeKind) {
+    match (kind, look) {
+        (NodeKind::Tree(t), NodeKind::Tree(look)) => t.restore_theme(&look),
+        (kind, look) => *kind = look,
+    }
+}
+
 fn set<T>(field: &mut T, value: Option<T>) {
     if let Some(v) = value {
         *field = v;
@@ -1008,7 +1025,7 @@ impl SceneTree {
             if themes.is_empty() && overrides.is_empty() {
                 // No longer themed: back to how it was.
                 if let Some(base) = &n.theme_base {
-                    let mut kind = n.kind.clone();
+                    let mut kind = look(&n.kind);
                     restore(&mut kind, base);
                     changes.push((id, kind, false));
                 }
@@ -1044,7 +1061,7 @@ impl SceneTree {
             };
             // Start from the unthemed control, so items a theme no longer
             // sets go back to the control's own values.
-            let mut kind = n.kind.clone();
+            let mut kind = look(&n.kind);
             if let Some(base) = &n.theme_base {
                 restore(&mut kind, base);
             }
@@ -1054,11 +1071,11 @@ impl SceneTree {
         for (id, kind, themed) in changes {
             if let Some(n) = self.node_mut(id) {
                 if themed && n.theme_base.is_none() {
-                    n.theme_base = Some(Box::new(n.kind.clone()));
+                    n.theme_base = Some(Box::new(look(&n.kind)));
                 } else if !themed {
                     n.theme_base = None;
                 }
-                n.kind = kind;
+                put_look(&mut n.kind, kind);
             }
         }
     }

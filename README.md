@@ -943,9 +943,11 @@ silent; `tree.set_tree_selected`, `set_tree_item_collapsed`, `propagate_tree_che
  ])])
 ```
 
-Unlike in Godot, the right button selects too unless `allow_rmb_select` is off. Not supported yet:
-buttons in cells, range and custom-drawn cells, drag and drop, tooltips, searching by typing, and
-Shift+arrows in `Multi` mode.
+`tree_style: {"item_margin": 24, "selected": (bg_color: "#264653")}` sets the rest of a tree's own
+look by theme item names. Unlike in Godot, the right button selects too unless `allow_rmb_select` is
+off. Files hold about 30 levels of items; saving a deeper tree is an error. Not supported yet:
+buttons in cells, range and custom-drawn cells, editing several lines, drag and drop, tooltips,
+searching by typing, and Shift+arrows in `Multi` mode.
 
 ### Check boxes, text fields and progress bars
 

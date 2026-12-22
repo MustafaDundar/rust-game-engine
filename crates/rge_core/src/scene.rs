@@ -32,6 +32,8 @@ struct PendingCall {
     target: NodeId,
     method: String,
     args: Vec<Variant>,
+    /// The `Tree` and cell an `item_edited` is about.
+    edited: Option<(NodeId, (crate::TreeItemId, usize))>,
 }
 
 /// Safety valve against signal handlers that endlessly re-emit.
@@ -693,7 +695,24 @@ impl SceneTree {
                 target: c.target,
                 method: c.method.clone(),
                 args: args.clone(),
+                edited: None,
             });
+        }
+    }
+
+    /// Emits `item_edited` of a `Tree`. Like Godot's it has no arguments, so
+    /// `Tree::edited` names the cell while each of these is delivered.
+    pub(crate) fn emit_item_edited(&mut self, source: NodeId, cell: (crate::TreeItemId, usize)) {
+        let before = self.signal_queue.len();
+        self.emit_signal(source, "item_edited", []);
+        for call in self.signal_queue.iter_mut().skip(before) {
+            call.edited = Some((source, cell));
+        }
+    }
+
+    fn set_reported_edit(&mut self, id: NodeId, cell: Option<(crate::TreeItemId, usize)>) {
+        if let Some(t) = self.tree_view_mut(id) {
+            t.reported_edit = cell;
         }
     }
 
@@ -707,6 +726,7 @@ impl SceneTree {
             target,
             method: method.to_owned(),
             args,
+            edited: None,
         });
     }
 
@@ -725,9 +745,15 @@ impl SceneTree {
             if !self.node(call.target).is_some_and(|n| !n.queued_for_free) {
                 continue;
             }
+            if let Some((tree, cell)) = call.edited {
+                self.set_reported_edit(tree, Some(cell));
+            }
             self.call_script(call.target, |script, ctx| {
                 script.on_signal(ctx, &call.method, &call.args)
             });
+            if let Some((tree, _)) = call.edited {
+                self.set_reported_edit(tree, None);
+            }
         }
     }
 

@@ -1200,6 +1200,294 @@ fn drawn_pieces() {
     assert_eq!(has(&mut tree, 0x112233), 0);
 }
 
+/// Logs which cell `edited()` names while each `item_edited` is handled.
+struct Edits(Log);
+
+impl Script for Edits {
+    fn on_signal(&mut self, ctx: &mut Ctx, _: &str, _: &[Variant]) {
+        let id = ctx.tree.get_node_from(ctx.id, "Tree").unwrap();
+        let t = ctx.tree.tree_view(id).unwrap();
+        let (item, column) = (t.edited().unwrap(), t.edited_column().unwrap());
+        let line = format!("{column}: {}", t.text(item, column));
+        self.0.borrow_mut().push(line);
+    }
+}
+
+#[test]
+fn each_item_edited_names_its_own_cell() {
+    let (mut tree, id, _) = show(|t| {
+        t.set_columns(2);
+        let root = Some(t.add_item(None, ["root"]));
+        let a = t.add_item(root, ["a"]);
+        let b = t.add_item(root, ["b", "check"]);
+        let c = t.add_item(root, ["c"]);
+        t.set_editable(a, 0, true);
+        t.set_editable(b, 1, true);
+        t.set_cell_mode(b, 1, TreeCellMode::Check);
+        t.set_editable(c, 0, true);
+    });
+    let log: Log = Rc::default();
+    let ui = tree.node(id).unwrap().parent().unwrap();
+    tree.set_script(ui, Edits(log.clone()));
+    for s in SIGNALS {
+        tree.disconnect(id, s, ui, s);
+    }
+    tree.connect(id, "item_edited", ui, "item_edited");
+
+    // The click that ends the edit of a text toggles a check box too.
+    click(&mut tree, row(1));
+    click(&mut tree, row(1));
+    type_text(&mut tree, "AAA");
+    click(&mut tree, vec2(200.0, row(2).y));
+    assert_eq!(take(&log), ["0: AAA", "1: check"]);
+    let t = tree.tree_view(id).unwrap();
+    assert!(t.is_checked(find(t, "b"), 1));
+    assert_eq!(
+        (t.edited(), t.edited_column()),
+        (Some(find(t, "b")), Some(1))
+    );
+
+    // The same from code, going from one text to the next.
+    let [a, c] = ["AAA", "c"].map(|s| at(&tree, id, s));
+    tree.set_tree_selected(id, a, 0);
+    assert!(tree.edit_tree_selected(id, false));
+    type_text(&mut tree, "A2");
+    tree.set_tree_selected(id, c, 0);
+    assert!(tree.edit_tree_selected(id, false));
+    frame(&mut tree);
+    assert_eq!(take(&log), ["0: A2"]);
+    let t = tree.tree_view(id).unwrap();
+    assert_eq!((t.edited(), t.editor().is_some()), (Some(c), true));
+}
+
+#[test]
+fn hiding_the_edited_row_keeps_the_text() {
+    for way in 0..3 {
+        let (mut tree, id, log) = editing();
+        let t = tree.tree_view(id).unwrap();
+        let (item, column) = (t.edited().unwrap(), t.edited_column().unwrap());
+        type_text(&mut tree, "typed");
+        take(&log);
+        let t = tree.tree_view_mut(id).unwrap();
+        let parent = t.parent(item).unwrap();
+        match way {
+            0 => t.set_collapsed(parent, true),
+            1 => t.set_item_visible(item, false),
+            _ => t.set_item_visible(parent, false),
+        }
+        frame(&mut tree);
+        let t = tree.tree_view(id).unwrap();
+        assert_eq!(t.text(item, column), "typed");
+        assert!(t.editor().is_none() && !tree.is_editing_text());
+        assert_eq!(take(&log), ["item_edited()"]);
+    }
+}
+
+#[test]
+fn texts_do_not_show_through_the_editor() {
+    // Without titles, the narrow columns are as wide as their one digit.
+    for column in [1, 3] {
+        let (mut tree, id, _) = show(|t| {
+            t.set_columns(4);
+            let item = t.add_item(None, ["first", "7", "some notes here", "8"]);
+            t.set_column_expand(1, false);
+            t.set_column_expand(3, false);
+            for c in 0..4 {
+                t.set_custom_color(item, c, Some(Color::hex(0xff0000)));
+            }
+            t.set_editable(item, column, true);
+        });
+        let item = tree.tree_view(id).unwrap().root().unwrap();
+        let red = |tree: &mut SceneTree| -> Vec<[f32; 4]> {
+            let list = tree.draw_list();
+            let red = list
+                .items
+                .iter()
+                .filter(|i| i.color == Color::hex(0xff0000));
+            red.filter_map(|i| i.clip).collect()
+        };
+        assert!(red(&mut tree).len() > 10);
+        tree.set_tree_selected(id, item, column);
+        assert!(tree.edit_tree_selected(id, false));
+        frame(&mut tree);
+        let t = tree.tree_view(id).unwrap();
+        let cell = t.item_area_rect(item, Some(column)).unwrap();
+        assert!(cell.size.x < 40.0);
+        let editor = t.editor().unwrap().size;
+        assert_eq!(editor, vec2(48.0, ROW));
+        // In the last column it grows to the left, to stay in view.
+        let clips = red(&mut tree);
+        assert!(!clips.is_empty());
+        let (from, to) = if column == 3 {
+            (300.0 - 48.0, 300.0)
+        } else {
+            (cell.position.x + 1.0, cell.position.x + 40.0)
+        };
+        assert!(
+            clips.iter().all(|c| c[2] <= from || c[0] >= to),
+            "{from}..{to}: {clips:?}"
+        );
+    }
+}
+
+#[test]
+fn looks_change_without_a_new_layout_and_big_ratios_fit() {
+    let (mut tree, id, _) = show(|t| {
+        inventory(t);
+        t.set_column_expand_ratio(0, u32::MAX);
+        t.set_column_expand_ratio(1, u32::MAX);
+    });
+    let t = tree.tree_view(id).unwrap();
+    assert_eq!(t.column_width(0) + t.column_width(1), 292.0, "less the bar");
+    // A text that grows still widens its column, and one below a fold is
+    // measured once it shows.
+    let sword = at(&tree, id, "Sword");
+    let weapons = at(&tree, id, "Weapons");
+    let t = tree.tree_view_mut(id).unwrap();
+    t.set_collapsed(weapons, true);
+    t.set_text(sword, 1, "a text much wider than the whole of the tree is");
+    frame(&mut tree);
+    assert_eq!(tree.tree_view(id).unwrap().shows_bars(), (false, false));
+    tree.tree_view_mut(id)
+        .unwrap()
+        .set_collapsed(weapons, false);
+    frame(&mut tree);
+    assert!(tree.tree_view(id).unwrap().shows_bars().0);
+}
+
+#[test]
+fn a_hidden_tree_forgets_the_mouse() {
+    let (mut tree, id, log) = show(|t| {
+        inventory(t);
+        t.column_titles_visible = true;
+    });
+    let title = vec2(20.0, 10.0);
+    tree.input.set_mouse_position(title);
+    tree.input.press(MouseButton::Left);
+    frame(&mut tree);
+    tree.node_mut(id).unwrap().visible = false;
+    frame(&mut tree);
+    tree.input.release(MouseButton::Left);
+    frame(&mut tree);
+    tree.node_mut(id).unwrap().visible = true;
+    frame(&mut tree);
+    // Pressed outside, released over the title: not a click.
+    tree.input.set_mouse_position(vec2(500.0, 400.0));
+    tree.input.press(MouseButton::Left);
+    frame(&mut tree);
+    tree.input.set_mouse_position(title);
+    tree.input.release(MouseButton::Left);
+    frame(&mut tree);
+    assert_eq!(take(&log), Vec::<String>::new());
+    click(&mut tree, title);
+    assert_eq!(take(&log), ["column_title_clicked(0, 1)"]);
+}
+
+#[test]
+fn fewer_columns_keep_cursor_and_selection_together() {
+    let mut t = Tree::new(vec2(300.0, 200.0));
+    t.set_columns(2);
+    let root = t.create_item(None, None);
+    t.set_selected(root, 1);
+    t.set_columns(1);
+    assert_eq!((t.selected(), t.selected_column()), (Some(root), Some(0)));
+    assert!(t.is_selected(root, 0));
+    // A cell that can't be selected leaves nothing current.
+    t.set_columns(2);
+    t.set_selected(root, 1);
+    t.set_selectable(root, 0, false);
+    t.set_columns(1);
+    assert_eq!((t.selected(), t.selected_items()), (None, vec![]));
+}
+
+#[test]
+fn shift_click_without_a_shown_cursor_selects_the_cell() {
+    let (mut tree, id, log) = show(|t| {
+        inventory(t);
+        t.select_mode = TreeSelectMode::Multi;
+    });
+    click(&mut tree, row(1));
+    let weapons = at(&tree, id, "Weapons");
+    tree.tree_view_mut(id)
+        .unwrap()
+        .set_item_visible(weapons, false);
+    wait(&mut tree);
+    take(&log);
+    tree.input.press(Key::LeftShift);
+    click(&mut tree, row(1));
+    let t = tree.tree_view(id).unwrap();
+    assert_eq!(texts(t, &t.selected_items()), ["Armor"]);
+    assert_eq!(current(&tree, id), ("Armor".into(), 0));
+    assert_eq!(
+        take(&log)[..3],
+        [
+            "multi_selected(Weapons, 0, false)",
+            "cell_selected()",
+            "multi_selected(Armor, 0, true)"
+        ]
+    );
+}
+
+#[test]
+fn rows_grow_with_the_lines_of_their_texts() {
+    let (mut tree, id, log) = show(|t| {
+        let root = Some(t.add_item(None, ["one"]));
+        let two = t.add_item(root, ["two\nlines"]);
+        t.set_editable(two, 0, true);
+        t.add_item(root, ["one more"]);
+    });
+    let heights: Vec<f32> = {
+        let t = tree.tree_view(id).unwrap();
+        let rows = ["one", "two\nlines", "one more"].map(|s| find(t, s));
+        rows.map(|i| t.item_area_rect(i, None).unwrap().size.y)
+            .to_vec()
+    };
+    assert_eq!((heights[0], heights[2]), (ROW, ROW));
+    assert!(heights[1] > ROW + 15.0, "{heights:?}");
+
+    // Edited on one line; the break stays if nothing was typed.
+    let two = at(&tree, id, "two\nlines");
+    tree.set_tree_selected(id, two, 0);
+    assert!(tree.edit_tree_selected(id, false));
+    assert_eq!(
+        tree.tree_view(id).unwrap().editor().unwrap().text(),
+        "two lines"
+    );
+    take(&log);
+    send(&mut tree, TextEvent::Enter);
+    assert_eq!(tree.tree_view(id).unwrap().text(two, 0), "two\nlines");
+    assert!(tree.edit_tree_selected(id, false));
+    type_text(&mut tree, "x");
+    send(&mut tree, TextEvent::Enter);
+    assert_eq!(tree.tree_view(id).unwrap().text(two, 0), "x");
+}
+
+#[test]
+fn themes_leave_the_items_alone() {
+    let mut theme = Theme::new();
+    theme.set_color("font_color", "Tree", Color::hex(0xaabbcc));
+    let (mut tree, id, _) = show(inventory);
+    let theme = tree.themes.add(theme);
+    tree.set_default_theme(Some(theme));
+    frame(&mut tree);
+    // Themes are applied again after a change: items, selection, scrolling and
+    // an open editor are not theirs to touch.
+    let sword = at(&tree, id, "Sword");
+    let t = tree.tree_view_mut(id).unwrap();
+    t.set_editable(sword, 1, true);
+    t.set_text(sword, 0, "Blade");
+    tree.set_tree_selected(id, sword, 1);
+    assert!(tree.edit_tree_selected(id, false));
+    type_text(&mut tree, "99");
+    let root = tree.root();
+    tree.add_child(root, Node::new("N", NodeKind::Node2D));
+    frame(&mut tree);
+    let t = tree.tree_view(id).unwrap();
+    assert_eq!((t.text(sword, 0), t.item_count()), ("Blade", 7));
+    assert_eq!(t.editor().unwrap().text(), "99");
+    assert_eq!(t.text_color, Color::hex(0xaabbcc));
+}
+
 // ----------------------------------------------------------------------
 // Themes and scene files
 // ----------------------------------------------------------------------
@@ -1360,6 +1648,16 @@ mod files {
                 "hide_root",
             ),
             (r#"tree_items: [(cells: {0: (color: "red?")})]"#, "color"),
+            (
+                r#"tree_items: [(text: ["a"])], tree_root_item: (text: ["lost"])"#,
+                "hide_root",
+            ),
+            (
+                r#"hide_root: true, tree_root_item: (children: [(text: ["lost"])])"#,
+                "children",
+            ),
+            (r#"tree_style: {"no_such_item": 1}"#, "no_such_item"),
+            (r##"tree_style: {"item_margin": "#ffffff"}"##, "item_margin"),
         ] {
             let e = load(&format!(r#"(name: "T", type: "Tree", {text})"#))
                 .err()
@@ -1367,6 +1665,99 @@ mod files {
             assert!(e.contains(needle), "{e}");
         }
         assert!(load(r#"(name: "L", type: "ItemList", select_mode: Row)"#).is_err());
+    }
+
+    #[test]
+    fn whatever_saves_loads() {
+        // The stack of a main thread: debug builds need more than a test has.
+        let big = std::thread::Builder::new().stack_size(8 << 20);
+        big.spawn(save_deep_trees).unwrap().join().unwrap();
+    }
+
+    fn save_deep_trees() {
+        let deep = |n: usize| {
+            let mut t = Tree::new(vec2(300.0, 200.0));
+            let mut at = None;
+            for i in 0..n {
+                at = Some(t.add_item(at, [format!("level {i}")]));
+                t.set_metadata(at.unwrap(), 0, vec2(1.0, 2.0));
+            }
+            let mut tree = SceneTree::new();
+            let root = tree.root();
+            let node = Node::new("Root", NodeKind::Node2D)
+                .with_child(Node::tree("Tree", t.size).with_tree(|new| *new = t));
+            let id = tree.add_child(root, node);
+            PackedScene::pack(&tree, id, ".").unwrap().to_ron()
+        };
+        let mut refused = false;
+        for n in [10, 15, 19, 20, 21, 25, 28, 30, 32, 40, 100, 200] {
+            match deep(n) {
+                Ok(text) => {
+                    assert!(!refused, "{n} levels");
+                    PackedScene::parse(&text, ".").unwrap_or_else(|e| panic!("{n} levels: {e}"));
+                }
+                Err(e) => {
+                    let e = e.to_string();
+                    assert!(n > 25 && (n > 100 || e.contains("nested")), "{n}: {e}");
+                    refused = true;
+                }
+            }
+        }
+        assert!(refused);
+    }
+
+    #[test]
+    fn looks_set_in_code_are_saved() {
+        let mut tree = SceneTree::new();
+        let node = Node::tree("Tree", vec2(300.0, 200.0)).with_tree(|t| {
+            inventory(t);
+            (t.item_margin, t.h_separation, t.v_separation) = (40.0, 9.0, 20.0);
+            t.title_font_size = 30.0;
+            t.title_color = Color::BLACK;
+            t.text_color = Color::hex(0x111111);
+            t.selected_text_color = Color::hex(0x222222);
+            t.guide_color = Color::hex(0x333333);
+            t.relationship_line_color = Color::hex(0x444444);
+            t.stylebox = StyleBox::default().with_content_margins(1.0, 2.0, 3.0, 4.0);
+            t.stylebox = t.stylebox.with_bg_color(t.color);
+            t.selected_style = StyleBox::flat(Color::hex(0x555555)).with_corner_radius(3.0);
+            t.cursor_style = StyleBox::empty();
+            t.title_hover_style = StyleBox::flat(Color::hex(0x666666));
+        });
+        let root = tree.root();
+        let id = tree.add_child(root, node);
+        let saved = save(&tree, id);
+        let (again, id2) = load(&saved).unwrap();
+        let (t, t2) = (tree.tree_view(id).unwrap(), again.tree_view(id2).unwrap());
+        assert_eq!((t2.color, t2.stylebox), (t.color, t.stylebox));
+        assert_eq!(t2.selected_style, t.selected_style);
+        assert_eq!((t2.item_margin, t2.title_font_size), (40.0, 30.0));
+        assert_eq!(t2.hovered_text_color, Color::WHITE);
+        assert_eq!(t2.selected_text_color, Color::hex(0x222222));
+        assert_eq!(save(&again, id2), saved);
+
+        // What a theme gives is not the tree's own.
+        let mut theme = Theme::new();
+        theme.set_constant("item_margin", "Tree", 7.0);
+        let theme = tree.themes.add(theme);
+        tree.set_default_theme(Some(theme));
+        frame(&mut tree);
+        assert_eq!(tree.tree_view(id).unwrap().item_margin, 7.0);
+        assert_eq!(save(&tree, id), saved);
+    }
+
+    #[test]
+    fn icons_are_dependencies() {
+        let scene = PackedScene::parse(
+            r#"(name: "T", type: "Tree", hide_root: true,
+                tree_root_item: (cells: {0: (icon: "root.png")}),
+                tree_items: [(cells: {0: (icon: "a.png")}, children: [
+                    (cells: {0: (icon: "b.png")})])])"#,
+            "dir",
+        )
+        .unwrap();
+        let files = ["a.png", "b.png", "root.png"].map(|f| std::path::Path::new("dir").join(f));
+        assert_eq!(scene.dependencies(), files);
     }
 
     #[cfg(feature = "image")]
