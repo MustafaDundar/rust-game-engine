@@ -737,6 +737,242 @@ impl MetaValue {
     }
 }
 
+/// `select_mode` of an `ItemList` (`Single`, `Multi` or `Toggle`) or a `Tree`
+/// (`Single`, `Row` or `Multi`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SelectModeDesc {
+    Single,
+    Multi,
+    Toggle,
+    Row,
+}
+
+/// A column of a `Tree`: `(title: "Count", expand: false, custom_minimum_width: 60)`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TreeColumnDesc {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// `"left"`, `"center"` (unless set) or `"right"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_alignment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expand: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expand_ratio: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_minimum_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip_content: Option<bool>,
+}
+
+/// An item of a `Tree` with the items below it:
+/// `(text: ["Sword", "12"], children: [...])`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TreeItemDesc {
+    /// The text of each column; missing ones are empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub text: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collapsed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_folding: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_minimum_height: Option<f32>,
+    /// The selected columns (`[0]` for a row).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<usize>,
+    /// Other settings of the cells, by column: `{1: (editable: true)}`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub cells: BTreeMap<usize, TreeCellDesc>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<TreeItemDesc>,
+}
+
+/// Settings of a cell of a `Tree` item, apart from its text.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TreeCellDesc {
+    /// `String` (unless set), `Check` or `Icon`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<crate::TreeCellMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indeterminate: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selectable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    /// An image file, relative to the scene.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// The part of the image to show: `(u0, v0, u1, v1)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_region: Option<(f32, f32, f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_max_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_modulate: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<MetaValue>,
+}
+
+impl TreeItemDesc {
+    /// Fills in `item` of `t` and creates the items below it. `texture` loads
+    /// an icon.
+    fn build(
+        &self,
+        node: &str,
+        t: &mut crate::Tree,
+        item: crate::TreeItemId,
+        texture: &mut dyn FnMut(&str) -> Result<TextureId, SceneError>,
+    ) -> Result<(), SceneError> {
+        let columns = self
+            .cells
+            .keys()
+            .chain(&self.selected)
+            .map(|c| c + 1)
+            .chain([self.text.len()]);
+        if columns.max() > Some(t.columns()) {
+            return Err(SceneError::Parse {
+                path: PathBuf::from(node),
+                message: format!(
+                    "a tree item uses more columns than the {} in tree_columns",
+                    t.columns()
+                ),
+            });
+        }
+        for (column, text) in self.text.iter().enumerate() {
+            t.set_text(item, column, text);
+        }
+        for (&column, c) in &self.cells {
+            let color = |c: &Option<ColorValue>| c.as_ref().map(|c| c.to_color(node)).transpose();
+            t.set_cell_mode(item, column, c.mode.unwrap_or_default());
+            t.set_checked(item, column, c.checked.unwrap_or(false));
+            if c.indeterminate == Some(true) {
+                t.set_indeterminate(item, column, true);
+            }
+            t.set_editable(item, column, c.editable.unwrap_or(false));
+            t.set_selectable(item, column, c.selectable.unwrap_or(true));
+            t.set_custom_color(item, column, color(&c.color)?);
+            t.set_custom_bg_color(item, column, color(&c.bg_color)?);
+            t.set_text_alignment(item, column, parse_align(c.align.as_deref()));
+            if let Some(file) = &c.icon {
+                t.set_icon(item, column, Some(texture(file)?));
+            }
+            if let Some((u0, v0, u1, v1)) = c.icon_region {
+                t.set_icon_region(item, column, [u0, v0, u1, v1]);
+            }
+            t.set_icon_max_width(item, column, c.icon_max_width.unwrap_or(0.0));
+            if let Some(m) = color(&c.icon_modulate)? {
+                t.set_icon_modulate(item, column, m);
+            }
+            if let Some(m) = &c.metadata {
+                t.set_metadata(item, column, Variant::from(m));
+            }
+        }
+        for child in &self.children {
+            let id = t.create_item(Some(item), None);
+            child.build(node, t, id, texture)?;
+        }
+        t.set_item_visible(item, self.visible.unwrap_or(true));
+        t.set_disable_folding(item, self.disable_folding.unwrap_or(false));
+        t.set_custom_minimum_height(item, self.custom_minimum_height.unwrap_or(0.0));
+        for &column in &self.selected {
+            t.select(item, column);
+        }
+        // Last: folding moves a selection inside to the item.
+        t.set_collapsed_quietly(item, self.collapsed.unwrap_or(false));
+        Ok(())
+    }
+
+    /// An item as a scene file has it, without the items below it.
+    fn describe_item(
+        t: &crate::Tree,
+        item: crate::TreeItemId,
+        texture: &dyn Fn(TextureId) -> Option<String>,
+    ) -> Self {
+        let mut d = Self {
+            text: (0..t.columns())
+                .map(|c| t.text(item, c).to_owned())
+                .collect(),
+            collapsed: t.is_collapsed(item).then_some(true),
+            visible: (!t.is_item_visible(item)).then_some(false),
+            disable_folding: t.is_folding_disabled(item).then_some(true),
+            custom_minimum_height: Some(t.custom_minimum_height(item)).filter(|h| *h > 0.0),
+            ..Self::default()
+        };
+        while d.text.last().is_some_and(|t| t.is_empty()) {
+            d.text.pop();
+        }
+        d.selected = (0..t.columns())
+            .filter(|&c| t.is_selected(item, c))
+            .collect();
+        if t.select_mode == crate::TreeSelectMode::Row {
+            d.selected.truncate(1);
+        }
+        for column in 0..t.columns() {
+            let mode = t.cell_mode(item, column);
+            let region = t.icon_region(item, column);
+            let modulate = t.icon_modulate(item, column);
+            let cell = TreeCellDesc {
+                mode: (mode != crate::TreeCellMode::String).then_some(mode),
+                checked: t.is_checked(item, column).then_some(true),
+                indeterminate: t.is_indeterminate(item, column).then_some(true),
+                editable: t.is_editable(item, column).then_some(true),
+                selectable: (!t.is_selectable(item, column)).then_some(false),
+                color: t.custom_color(item, column).map(ColorValue::from_color),
+                bg_color: t.custom_bg_color(item, column).map(ColorValue::from_color),
+                align: align_name(t.text_alignment(item, column)),
+                icon: t.icon(item, column).and_then(texture),
+                icon_region: (region != [0.0, 0.0, 1.0, 1.0])
+                    .then_some((region[0], region[1], region[2], region[3])),
+                icon_max_width: Some(t.icon_max_width(item, column)).filter(|w| *w > 0.0),
+                icon_modulate: (modulate != Color::WHITE).then(|| ColorValue::from_color(modulate)),
+                metadata: MetaValue::from_variant(t.metadata(item, column)),
+            };
+            if cell != TreeCellDesc::default() {
+                d.cells.insert(column, cell);
+            }
+        }
+        d
+    }
+
+    fn describe(
+        t: &crate::Tree,
+        item: crate::TreeItemId,
+        texture: &dyn Fn(TextureId) -> Option<String>,
+    ) -> Self {
+        let children = t.children(item);
+        Self {
+            children: children
+                .into_iter()
+                .map(|c| Self::describe(t, c, texture))
+                .collect(),
+            ..Self::describe_item(t, item, texture)
+        }
+    }
+}
+
+/// `None` for left, which files leave out.
+fn align_name(align: HAlign) -> Option<String> {
+    match align {
+        HAlign::Left => None,
+        HAlign::Center => Some("center".into()),
+        HAlign::Right => Some("right".into()),
+    }
+}
+
 /// One node in a scene file. Every field except `name` is optional.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -910,11 +1146,41 @@ pub struct NodeDesc {
 
     // ItemList (`items`, `allow_reselect` and `size` too)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub select_mode: Option<crate::SelectMode>,
+    pub select_mode: Option<SelectModeDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_columns: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_height: Option<bool>,
+
+    // Tree (`select_mode`, `allow_reselect` and `size` too)
+    /// The root with the items below it, or the top-level items of a tree with
+    /// `hide_root` (several items imply it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tree_items: Vec<TreeItemDesc>,
+    /// Settings of the hidden root (its children are `tree_items`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree_root_item: Option<TreeItemDesc>,
+    /// The columns; one without a title if there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tree_columns: Vec<TreeColumnDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_titles_visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide_root: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide_folding: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_recursive_folding: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_rmb_select: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_horizontal_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_vertical_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draw_guides: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draw_relationship_lines: Option<bool>,
 
     // RichTextLabel (`text`, `size`, `font_size`, `color`, `align` too)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1572,6 +1838,10 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
     let color = |c: &Option<ColorValue>, default: Color| {
         c.as_ref().map_or(Ok(default), |c| c.to_color(node))
     };
+    let bad = |message: &str| SceneError::Parse {
+        path: PathBuf::from(node),
+        message: message.to_owned(),
+    };
     let need_shape = || -> Result<Shape2D, SceneError> {
         let s = d.shape.as_ref().ok_or(SceneError::MissingField {
             node: node.to_owned(),
@@ -1983,7 +2253,14 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 d.items.clone(),
                 d.size.map(v2).unwrap_or(Vec2::new(240.0, 160.0)),
             );
-            l.select_mode = d.select_mode.unwrap_or_default();
+            l.select_mode = match d.select_mode {
+                None | Some(SelectModeDesc::Single) => crate::SelectMode::Single,
+                Some(SelectModeDesc::Multi) => crate::SelectMode::Multi,
+                Some(SelectModeDesc::Toggle) => crate::SelectMode::Toggle,
+                Some(SelectModeDesc::Row) => {
+                    return Err(bad("select_mode of an ItemList can't be Row"));
+                }
+            };
             l.allow_reselect = d.allow_reselect.unwrap_or(false);
             l.max_columns = d.max_columns.unwrap_or(1);
             l.auto_height = d.auto_height.unwrap_or(false);
@@ -1997,6 +2274,70 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 l.select(sel as usize, true);
             }
             NodeKind::ItemList(Box::new(l))
+        }
+        "Tree" => {
+            let mut t = crate::Tree::new(d.size.map(v2).unwrap_or(Vec2::new(240.0, 160.0)));
+            t.select_mode = match d.select_mode {
+                None | Some(SelectModeDesc::Single) => crate::TreeSelectMode::Single,
+                Some(SelectModeDesc::Multi) => crate::TreeSelectMode::Multi,
+                Some(SelectModeDesc::Row) => crate::TreeSelectMode::Row,
+                Some(SelectModeDesc::Toggle) => {
+                    return Err(bad("select_mode of a Tree can't be Toggle"));
+                }
+            };
+            t.allow_reselect = d.allow_reselect.unwrap_or(t.allow_reselect);
+            t.allow_rmb_select = d.allow_rmb_select.unwrap_or(t.allow_rmb_select);
+            t.hide_root = d.hide_root.unwrap_or(d.tree_items.len() > 1);
+            t.hide_folding = d.hide_folding.unwrap_or(t.hide_folding);
+            t.enable_recursive_folding = d
+                .enable_recursive_folding
+                .unwrap_or(t.enable_recursive_folding);
+            t.column_titles_visible = d.column_titles_visible.unwrap_or(t.column_titles_visible);
+            t.scroll_horizontal_enabled = d
+                .scroll_horizontal_enabled
+                .unwrap_or(t.scroll_horizontal_enabled);
+            t.scroll_vertical_enabled = d
+                .scroll_vertical_enabled
+                .unwrap_or(t.scroll_vertical_enabled);
+            t.draw_guides = d.draw_guides.unwrap_or(t.draw_guides);
+            t.draw_relationship_lines = d
+                .draw_relationship_lines
+                .unwrap_or(t.draw_relationship_lines);
+            t.font = load_font(tree, base, &d.font)?;
+            t.font_size = d.font_size.unwrap_or(t.font_size);
+            t.color = color(&d.color, t.color)?;
+            if d.text_color.is_some() {
+                t.text_color = color(&d.text_color, t.text_color)?;
+                (t.hovered_text_color, t.selected_text_color) = (t.text_color, t.text_color);
+            }
+            t.set_columns(d.tree_columns.len());
+            for (i, c) in d.tree_columns.iter().enumerate() {
+                t.set_column_title(i, &c.title);
+                if let Some(a) = &c.title_alignment {
+                    t.set_column_title_alignment(i, parse_align(Some(a)));
+                }
+                t.set_column_expand(i, c.expand.unwrap_or(true));
+                t.set_column_expand_ratio(i, c.expand_ratio.unwrap_or(1));
+                t.set_column_custom_minimum_width(i, c.custom_minimum_width.unwrap_or(0.0));
+                t.set_column_clip_content(i, c.clip_content.unwrap_or(false));
+            }
+            if !t.hide_root && d.tree_items.len() > 1 {
+                return Err(bad(
+                    "tree_items has several top-level items, which needs hide_root: true",
+                ));
+            }
+            let mut icon =
+                |file: &str| load_texture(tree, &base.join(file), d.pixelated.unwrap_or(true));
+            if t.hide_root && (d.tree_root_item.is_some() || !d.tree_items.is_empty()) {
+                let root = t.create_item(None, None);
+                let mut desc = d.tree_root_item.clone().unwrap_or_default();
+                desc.children = d.tree_items.clone();
+                desc.build(node, &mut t, root, &mut icon)?;
+            } else if let Some(desc) = d.tree_items.first() {
+                let root = t.create_item(None, None);
+                desc.build(node, &mut t, root, &mut icon)?;
+            }
+            NodeKind::Tree(Box::new(t))
         }
         "LineEdit" => {
             let mut e = crate::LineEdit::new(d.size.map(v2).unwrap_or(Vec2::new(200.0, 36.0)));
@@ -2853,7 +3194,11 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             let def = crate::ItemList::new(Vec::<String>::new(), l.size);
             d.items = l.items.iter().map(|i| i.text.clone()).collect();
             d.size = Some(t2(l.size));
-            d.select_mode = (l.select_mode != def.select_mode).then_some(l.select_mode);
+            d.select_mode = match l.select_mode {
+                crate::SelectMode::Single => None,
+                crate::SelectMode::Multi => Some(SelectModeDesc::Multi),
+                crate::SelectMode::Toggle => Some(SelectModeDesc::Toggle),
+            };
             d.allow_reselect = l.allow_reselect.then_some(true);
             d.max_columns = (l.max_columns != 1).then_some(l.max_columns);
             d.auto_height = l.auto_height.then_some(true);
@@ -2863,6 +3208,64 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.text_color =
                 (l.text_color != def.text_color).then(|| ColorValue::from_color(l.text_color));
             d.selected = l.selected_items().first().map(|&i| i as i32);
+        }
+        NodeKind::Tree(t) => {
+            let def = crate::Tree::new(t.size);
+            d.size = Some(t2(t.size));
+            d.select_mode = match t.select_mode {
+                crate::TreeSelectMode::Single => None,
+                crate::TreeSelectMode::Row => Some(SelectModeDesc::Row),
+                crate::TreeSelectMode::Multi => Some(SelectModeDesc::Multi),
+            };
+            let changed = |v: bool, def: bool| (v != def).then_some(v);
+            d.allow_reselect = changed(t.allow_reselect, def.allow_reselect);
+            d.allow_rmb_select = changed(t.allow_rmb_select, def.allow_rmb_select);
+            d.hide_root = changed(t.hide_root, def.hide_root);
+            d.hide_folding = changed(t.hide_folding, def.hide_folding);
+            d.enable_recursive_folding =
+                changed(t.enable_recursive_folding, def.enable_recursive_folding);
+            d.column_titles_visible = changed(t.column_titles_visible, def.column_titles_visible);
+            d.scroll_horizontal_enabled =
+                changed(t.scroll_horizontal_enabled, def.scroll_horizontal_enabled);
+            d.scroll_vertical_enabled =
+                changed(t.scroll_vertical_enabled, def.scroll_vertical_enabled);
+            d.draw_guides = changed(t.draw_guides, def.draw_guides);
+            d.draw_relationship_lines =
+                changed(t.draw_relationship_lines, def.draw_relationship_lines);
+            d.font = relative_asset(tree.fonts.path_of(t.font), base);
+            d.font_size = (t.font_size != def.font_size).then_some(t.font_size);
+            d.color = (t.color != def.color).then(|| ColorValue::from_color(t.color));
+            d.text_color =
+                (t.text_color != def.text_color).then(|| ColorValue::from_color(t.text_color));
+            d.tree_columns = (0..t.columns())
+                .map(|c| TreeColumnDesc {
+                    title: t.column_title(c).to_owned(),
+                    title_alignment: match t.column_title_alignment(c) {
+                        HAlign::Left => Some("left".into()),
+                        HAlign::Center => None,
+                        HAlign::Right => Some("right".into()),
+                    },
+                    expand: (!t.is_column_expanding(c)).then_some(false),
+                    expand_ratio: Some(t.column_expand_ratio(c)).filter(|r| *r != 1),
+                    custom_minimum_width: Some(t.column_custom_minimum_width(c))
+                        .filter(|w| *w > 0.0),
+                    clip_content: t.is_column_clipping_content(c).then_some(true),
+                })
+                .collect();
+            if d.tree_columns == [TreeColumnDesc::default()] {
+                d.tree_columns.clear();
+            }
+            if let Some(root) = t.root() {
+                let desc = TreeItemDesc::describe(t, root, &tex);
+                if t.hide_root {
+                    let mut root = desc;
+                    d.tree_items = std::mem::take(&mut root.children);
+                    d.tree_root_item = (root != TreeItemDesc::default() || d.tree_items.is_empty())
+                        .then_some(root);
+                } else {
+                    d.tree_items = vec![desc];
+                }
+            }
         }
         NodeKind::Slider(s) => {
             d.min_value = Some(s.min_value);

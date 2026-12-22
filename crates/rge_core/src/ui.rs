@@ -385,6 +385,7 @@ fn control_size(tree: &mut SceneTree, id: NodeId) -> Option<Vec2> {
         NodeKind::ProgressBar(p) => p.size,
         NodeKind::OptionButton(o) => o.size,
         NodeKind::ItemList(l) => l.min_size(),
+        NodeKind::Tree(t) => t.size,
         NodeKind::RichTextLabel(l) => l.min_size(),
         NodeKind::TouchScreenButton(b) => b.bounds().1,
         NodeKind::Container(c) => c.size,
@@ -411,6 +412,7 @@ fn fills(kind: &NodeKind) -> bool {
             | NodeKind::ProgressBar(_)
             | NodeKind::OptionButton(_)
             | NodeKind::ItemList(_)
+            | NodeKind::Tree(_)
             | NodeKind::RichTextLabel(_)
             | NodeKind::Container(_)
             | NodeKind::ColorRect { .. }
@@ -604,6 +606,7 @@ impl SceneTree {
                 l.size = size;
                 l.scroll = l.scroll.clamp(0.0, l.max_scroll());
             }
+            NodeKind::Tree(t) => t.size = size,
             NodeKind::RichTextLabel(l) => l.size = size,
             NodeKind::ColorRect { size: s, .. } => *s = size,
             NodeKind::Container(c) => {
@@ -660,6 +663,7 @@ impl SceneTree {
             NodeKind::LineEdit(e) => e.editable,
             NodeKind::OptionButton(o) => !o.disabled,
             NodeKind::ItemList(l) => !l.items.is_empty(),
+            NodeKind::Tree(t) => t.root().is_some(),
             NodeKind::Container(c) => c.kind == ContainerKind::Tabs && c.tabs_visible,
             _ => false,
         };
@@ -674,6 +678,7 @@ impl SceneTree {
             NodeKind::LineEdit(e) => e.size,
             NodeKind::OptionButton(o) => o.size,
             NodeKind::ItemList(l) => l.size,
+            NodeKind::Tree(t) => t.size,
             // The row of tabs.
             NodeKind::Container(c) if c.kind == ContainerKind::Tabs => {
                 let g = self.global_transform(id);
@@ -747,6 +752,7 @@ impl SceneTree {
         if self.is_editing_text()
             || self.option_button_keys(id)
             || self.item_list_keys(id)
+            || self.tree_view_keys(id)
             || self.tab_keys(id)
         {
             return;
@@ -986,7 +992,7 @@ impl LineEdit {
 
     /// Moves the caret; with `extend` the selection grows to follow it,
     /// otherwise it goes away.
-    fn move_caret(&mut self, to: usize, extend: bool) {
+    pub(crate) fn move_caret(&mut self, to: usize, extend: bool) {
         if extend {
             self.anchor.get_or_insert(self.caret);
         } else {
@@ -1016,6 +1022,210 @@ impl LineEdit {
             self.text.chars().collect()
         }
     }
+
+    /// Width of `chars[from..to]` in the field's font.
+    fn chars_width(&self, fonts: &mut crate::Fonts, chars: &[char], from: usize, to: usize) -> f32 {
+        let s: String = chars[from.min(chars.len())..to.min(chars.len())]
+            .iter()
+            .collect();
+        fonts.measure(self.font, &s, self.font_size).x
+    }
+
+    /// The visible characters, the caret's x and the visible part of the
+    /// selection (from, to x), all from the inner left edge.
+    pub(crate) fn view(&self, fonts: &mut crate::Fonts) -> LineView {
+        let chars = self.display();
+        let inner = (self.size.x - 2.0 * LINE_EDIT_PAD).max(1.0);
+        let mut end = self.scroll;
+        while end < chars.len() && self.chars_width(fonts, &chars, self.scroll, end + 1) <= inner {
+            end += 1;
+        }
+        let caret_x = self.chars_width(fonts, &chars, self.scroll, self.caret.max(self.scroll));
+        let selection = self.selection().and_then(|(a, b)| {
+            let (a, b) = (a.clamp(self.scroll, end), b.clamp(self.scroll, end));
+            (a < b).then(|| {
+                (
+                    self.chars_width(fonts, &chars, self.scroll, a),
+                    self.chars_width(fonts, &chars, self.scroll, b),
+                )
+            })
+        });
+        (
+            chars[self.scroll.min(chars.len())..end].iter().collect(),
+            caret_x,
+            selection,
+        )
+    }
+
+    /// Keeps the caret inside the visible part of the field.
+    pub(crate) fn scroll_to_caret(&mut self, fonts: &mut crate::Fonts) {
+        let chars = self.display();
+        let inner = (self.size.x - 2.0 * LINE_EDIT_PAD).max(1.0);
+        let mut scroll = self.scroll.min(self.caret);
+        while scroll < self.caret && self.chars_width(fonts, &chars, scroll, self.caret) > inner {
+            scroll += 1;
+        }
+        // Show as much text as fits when the text got shorter.
+        while scroll > 0 && self.chars_width(fonts, &chars, scroll - 1, chars.len()) <= inner {
+            scroll -= 1;
+        }
+        self.scroll = scroll;
+    }
+
+    /// The character boundary closest to `x` (from the inner left edge).
+    pub(crate) fn caret_from_x(&self, fonts: &mut crate::Fonts, x: f32) -> usize {
+        let chars = self.display();
+        let mut best = (f32::MAX, self.scroll);
+        for i in self.scroll..=chars.len() {
+            let w = self.chars_width(fonts, &chars, self.scroll, i);
+            let d = (w - x).abs();
+            if d < best.0 {
+                best = (d, i);
+            }
+            if w > x {
+                break;
+            }
+        }
+        best.1
+    }
+
+    /// The mouse went down on character boundary `caret`: places the caret, or
+    /// selects a word on a second click. `at` and `now` tell double clicks,
+    /// `extend` is Shift and `was_editing` whether editing had started before.
+    pub(crate) fn press(
+        &mut self,
+        caret: usize,
+        at: Vec2,
+        now: f64,
+        extend: bool,
+        was_editing: bool,
+    ) {
+        // A second click soon after, at the same spot, while editing.
+        let double = was_editing
+            && self
+                .last_click
+                .is_some_and(|(t, p)| now - t <= 0.4 && p.distance(at) <= 5.0);
+        self.last_click = if double { None } else { Some((now, at)) };
+        if double && !self.secret {
+            // A double click selects the word under it.
+            let chars: Vec<char> = self.text.chars().collect();
+            let (a, b) = word_at(&chars, caret);
+            self.select(a, b);
+        } else {
+            self.move_caret(caret, extend && was_editing);
+            self.selecting = true;
+        }
+    }
+
+    /// Applies one typed text or editing key and returns what came of it, in
+    /// the order to report it. Shared by the `LineEdit` control and the
+    /// in-place editors of other controls (a `Tree`'s cells).
+    pub(crate) fn text_event(&mut self, event: crate::TextEvent) -> Vec<LineChange> {
+        use crate::TextEvent;
+        let mut chars: Vec<char> = self.text.chars().collect();
+        let mut changed = false;
+        let mut rejected = String::new();
+        let mut copy = None;
+        match event {
+            TextEvent::Text(t) | TextEvent::Paste(t) if self.editable => {
+                // Typing or pasting replaces the selection.
+                changed |= delete_selection(self, &mut chars);
+                let mut insert: Vec<char> = t
+                    .chars()
+                    .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                    .filter(|c| !c.is_control())
+                    .collect();
+                if self.max_length > 0 {
+                    let room = self.max_length.saturating_sub(chars.len());
+                    if insert.len() > room {
+                        rejected = insert.split_off(room).into_iter().collect();
+                    }
+                }
+                if !insert.is_empty() {
+                    let at = self.caret.min(chars.len());
+                    let n = insert.len();
+                    chars.splice(at..at, insert);
+                    self.caret = at + n;
+                    changed = true;
+                }
+            }
+            TextEvent::Backspace | TextEvent::Delete if self.editable && self.has_selection() => {
+                changed = delete_selection(self, &mut chars);
+            }
+            TextEvent::Backspace if self.editable && self.caret > 0 => {
+                chars.remove(self.caret - 1);
+                self.caret -= 1;
+                changed = true;
+            }
+            TextEvent::Delete if self.editable && self.caret < chars.len() => {
+                chars.remove(self.caret);
+                changed = true;
+            }
+            // Without Shift, an arrow collapses a selection to its side.
+            TextEvent::Left => {
+                let to = match self.selection() {
+                    Some((a, _)) => a,
+                    None => self.caret.saturating_sub(1),
+                };
+                self.move_caret(to, false);
+            }
+            TextEvent::Right => {
+                let to = match self.selection() {
+                    Some((_, b)) => b,
+                    None => (self.caret + 1).min(chars.len()),
+                };
+                self.move_caret(to, false);
+            }
+            TextEvent::Home => self.move_caret(0, false),
+            TextEvent::End => self.move_caret(chars.len(), false),
+            TextEvent::WordLeft => self.move_caret(word_left(&chars, self.caret), false),
+            TextEvent::WordRight => self.move_caret(word_right(&chars, self.caret), false),
+            TextEvent::SelectLeft => self.move_caret(self.caret.saturating_sub(1), true),
+            TextEvent::SelectRight => self.move_caret((self.caret + 1).min(chars.len()), true),
+            TextEvent::SelectHome => self.move_caret(0, true),
+            TextEvent::SelectEnd => self.move_caret(chars.len(), true),
+            TextEvent::SelectWordLeft => self.move_caret(word_left(&chars, self.caret), true),
+            TextEvent::SelectWordRight => self.move_caret(word_right(&chars, self.caret), true),
+            TextEvent::SelectAll => self.select_all(),
+            // Passwords are never copied.
+            TextEvent::Copy if !self.secret && self.has_selection() => {
+                copy = Some(self.selected_text());
+            }
+            TextEvent::Cut if !self.secret && self.has_selection() => {
+                copy = Some(self.selected_text());
+                if self.editable {
+                    changed = delete_selection(self, &mut chars);
+                }
+            }
+            TextEvent::Enter => return vec![LineChange::Submitted(self.text.clone())],
+            TextEvent::Escape => return vec![LineChange::Cancelled],
+            _ => {}
+        }
+        let mut out = Vec::new();
+        if changed {
+            self.text = chars.into_iter().collect();
+            out.push(LineChange::Text(self.text.clone()));
+        }
+        out.extend(copy.map(LineChange::Copied));
+        if !rejected.is_empty() {
+            out.push(LineChange::Rejected(rejected));
+        }
+        out
+    }
+}
+
+/// What came of a text event (see [`LineEdit::text_event`]).
+pub(crate) enum LineChange {
+    /// The text is now this.
+    Text(String),
+    /// Copied or cut: goes to the clipboard.
+    Copied(String),
+    /// These characters did not fit `max_length`.
+    Rejected(String),
+    /// Enter.
+    Submitted(String),
+    /// Escape.
+    Cancelled,
 }
 
 // ----------------------------------------------------------------------
@@ -1297,87 +1507,31 @@ impl SceneTree {
         }
     }
 
-    /// True while a `LineEdit` is being edited (the platform shows the
-    /// on-screen keyboard on Android; keys don't trigger actions).
+    /// True while a `LineEdit` or a `Tree` cell is being edited (the platform
+    /// shows the on-screen keyboard on Android; keys don't trigger actions).
     pub fn is_editing_text(&self) -> bool {
-        self.focused
-            .and_then(|id| self.line_edit(id))
-            .is_some_and(|e| e.editing)
+        self.focused.is_some_and(|id| {
+            self.line_edit(id).is_some_and(|e| e.editing)
+                || self.tree_view(id).is_some_and(|t| t.editor().is_some())
+        })
     }
 
-    /// Width of `chars[from..to]` in a line edit's font.
-    fn chars_width(&mut self, e: &LineEdit, chars: &[char], from: usize, to: usize) -> f32 {
-        let s: String = chars[from.min(chars.len())..to.min(chars.len())]
-            .iter()
-            .collect();
-        self.fonts.measure(e.font, &s, e.font_size).x
-    }
-
-    /// The visible characters, the caret's x and the visible part of the
-    /// selection (from, to x), all from the inner left edge.
+    /// What the field (or the editor of a `Tree` cell) shows (see
+    /// [`LineEdit::view`]).
     pub(crate) fn line_edit_view(&mut self, id: NodeId) -> Option<LineView> {
-        let e = self.line_edit(id)?.clone();
-        let chars = e.display();
-        let inner = (e.size.x - 2.0 * LINE_EDIT_PAD).max(1.0);
-        let mut end = e.scroll;
-        while end < chars.len() && self.chars_width(&e, &chars, e.scroll, end + 1) <= inner {
-            end += 1;
-        }
-        let caret_x = self.chars_width(&e, &chars, e.scroll, e.caret.max(e.scroll));
-        let selection = e.selection().and_then(|(a, b)| {
-            let (a, b) = (a.clamp(e.scroll, end), b.clamp(e.scroll, end));
-            (a < b).then(|| {
-                (
-                    self.chars_width(&e, &chars, e.scroll, a),
-                    self.chars_width(&e, &chars, e.scroll, b),
-                )
-            })
-        });
-        Some((
-            chars[e.scroll.min(chars.len())..end].iter().collect(),
-            caret_x,
-            selection,
-        ))
-    }
-
-    /// Keeps the caret inside the visible part of the field.
-    fn scroll_to_caret(&mut self, id: NodeId) {
-        let Some(e) = self.line_edit(id).cloned() else {
-            return;
-        };
-        let chars = e.display();
-        let inner = (e.size.x - 2.0 * LINE_EDIT_PAD).max(1.0);
-        let mut scroll = e.scroll.min(e.caret);
-        while scroll < e.caret && self.chars_width(&e, &chars, scroll, e.caret) > inner {
-            scroll += 1;
-        }
-        // Show as much text as fits when the text got shorter.
-        while scroll > 0 && self.chars_width(&e, &chars, scroll - 1, chars.len()) <= inner {
-            scroll -= 1;
-        }
-        if let Some(e) = self.line_edit_mut(id) {
-            e.scroll = scroll;
-        }
+        let e = self
+            .line_edit(id)
+            .or_else(|| self.tree_view(id).and_then(|t| t.editor()))?
+            .clone();
+        Some(e.view(&mut self.fonts))
     }
 
     /// The character boundary closest to `x` (from the inner left edge).
     fn caret_from_x(&mut self, id: NodeId, x: f32) -> usize {
-        let Some(e) = self.line_edit(id).cloned() else {
-            return 0;
-        };
-        let chars = e.display();
-        let mut best = (f32::MAX, e.scroll);
-        for i in e.scroll..=chars.len() {
-            let w = self.chars_width(&e, &chars, e.scroll, i);
-            let d = (w - x).abs();
-            if d < best.0 {
-                best = (d, i);
-            }
-            if w > x {
-                break;
-            }
+        match self.line_edit(id).cloned() {
+            Some(e) => e.caret_from_x(&mut self.fonts, x),
+            None => 0,
         }
-        best.1
     }
 
     /// Clicks and typing for line edits (once per frame, before focus handling).
@@ -1428,20 +1582,7 @@ impl SceneTree {
                 let caret = self.caret_from_x(id, x);
                 let now = self.time();
                 let e = self.line_edit_mut(id).expect("clicked");
-                // A second click soon after, at the same spot, while editing.
-                let double = was_editing
-                    && e.last_click
-                        .is_some_and(|(t, p)| now - t <= 0.4 && p.distance(at) <= 5.0);
-                e.last_click = if double { None } else { Some((now, at)) };
-                if double && !e.secret {
-                    // A double click selects the word under it.
-                    let chars: Vec<char> = e.text.chars().collect();
-                    let (a, b) = word_at(&chars, caret);
-                    e.select(a, b);
-                } else {
-                    e.move_caret(caret, shift && was_editing);
-                    e.selecting = true;
-                }
+                e.press(caret, at, now, shift, was_editing);
                 self.edit_line(id);
             }
         }
@@ -1465,117 +1606,39 @@ impl SceneTree {
             return;
         };
         let events: Vec<TextEvent> = self.input.text_events().to_vec();
-        for event in events {
+        'events: for event in events {
             let Some(e) = self.line_edit_mut(id) else {
                 return;
             };
-            let mut chars: Vec<char> = e.text.chars().collect();
-            let mut changed = false;
-            let mut rejected = String::new();
-            let secret = e.secret;
-            let mut copy = None;
-            match event {
-                TextEvent::Text(t) | TextEvent::Paste(t) if e.editable => {
-                    // Typing or pasting replaces the selection.
-                    changed |= delete_selection(e, &mut chars);
-                    let mut insert: Vec<char> = t
-                        .chars()
-                        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-                        .filter(|c| !c.is_control())
-                        .collect();
-                    if e.max_length > 0 {
-                        let room = e.max_length.saturating_sub(chars.len());
-                        if insert.len() > room {
-                            rejected = insert.split_off(room).into_iter().collect();
+            let keep = e.keep_editing_on_text_submit;
+            for change in e.text_event(event) {
+                match change {
+                    LineChange::Text(t) => {
+                        self.emit_signal(id, "text_changed", [Variant::from(t)]);
+                    }
+                    LineChange::Copied(t) => self.clipboard_set(&t),
+                    LineChange::Rejected(t) => {
+                        self.emit_signal(id, "text_change_rejected", [Variant::from(t)]);
+                    }
+                    LineChange::Submitted(t) => {
+                        self.emit_signal(id, "text_submitted", [Variant::from(t)]);
+                        if !keep {
+                            self.unedit_line(id);
+                            break 'events;
                         }
                     }
-                    if !insert.is_empty() {
-                        let at = e.caret.min(chars.len());
-                        let n = insert.len();
-                        chars.splice(at..at, insert);
-                        e.caret = at + n;
-                        changed = true;
-                    }
-                }
-                TextEvent::Backspace | TextEvent::Delete if e.editable && e.has_selection() => {
-                    changed = delete_selection(e, &mut chars);
-                }
-                TextEvent::Backspace if e.editable && e.caret > 0 => {
-                    chars.remove(e.caret - 1);
-                    e.caret -= 1;
-                    changed = true;
-                }
-                TextEvent::Delete if e.editable && e.caret < chars.len() => {
-                    chars.remove(e.caret);
-                    changed = true;
-                }
-                // Without Shift, an arrow collapses a selection to its side.
-                TextEvent::Left => {
-                    let to = match e.selection() {
-                        Some((a, _)) => a,
-                        None => e.caret.saturating_sub(1),
-                    };
-                    e.move_caret(to, false);
-                }
-                TextEvent::Right => {
-                    let to = match e.selection() {
-                        Some((_, b)) => b,
-                        None => (e.caret + 1).min(chars.len()),
-                    };
-                    e.move_caret(to, false);
-                }
-                TextEvent::Home => e.move_caret(0, false),
-                TextEvent::End => e.move_caret(chars.len(), false),
-                TextEvent::WordLeft => e.move_caret(word_left(&chars, e.caret), false),
-                TextEvent::WordRight => e.move_caret(word_right(&chars, e.caret), false),
-                TextEvent::SelectLeft => e.move_caret(e.caret.saturating_sub(1), true),
-                TextEvent::SelectRight => e.move_caret((e.caret + 1).min(chars.len()), true),
-                TextEvent::SelectHome => e.move_caret(0, true),
-                TextEvent::SelectEnd => e.move_caret(chars.len(), true),
-                TextEvent::SelectWordLeft => e.move_caret(word_left(&chars, e.caret), true),
-                TextEvent::SelectWordRight => e.move_caret(word_right(&chars, e.caret), true),
-                TextEvent::SelectAll => e.select_all(),
-                // Passwords are never copied.
-                TextEvent::Copy if !secret && e.has_selection() => copy = Some(e.selected_text()),
-                TextEvent::Cut if !secret && e.has_selection() => {
-                    copy = Some(e.selected_text());
-                    if e.editable {
-                        changed = delete_selection(e, &mut chars);
-                    }
-                }
-                TextEvent::Enter => {
-                    let text = e.text.clone();
-                    let keep = e.keep_editing_on_text_submit;
-                    self.emit_signal(id, "text_submitted", [Variant::from(text.as_str())]);
-                    if !keep {
+                    LineChange::Cancelled => {
                         self.unedit_line(id);
-                        break;
+                        break 'events;
                     }
-                    continue;
                 }
-                TextEvent::Escape => {
-                    self.unedit_line(id);
-                    break;
-                }
-                _ => {}
-            }
-            if changed {
-                e.text = chars.into_iter().collect();
-                let text = e.text.clone();
-                self.emit_signal(id, "text_changed", [Variant::from(text.as_str())]);
-            }
-            if let Some(text) = copy {
-                self.clipboard_set(&text);
-            }
-            if !rejected.is_empty() {
-                self.emit_signal(
-                    id,
-                    "text_change_rejected",
-                    [Variant::from(rejected.as_str())],
-                );
             }
         }
-        self.scroll_to_caret(id);
+        if let Some(mut e) = self.line_edit(id).cloned() {
+            e.scroll_to_caret(&mut self.fonts);
+            let scroll = e.scroll;
+            self.line_edit_mut(id).expect("checked").scroll = scroll;
+        }
         self.input.keyboard_captured |= self.is_editing_text();
     }
 }
@@ -2157,6 +2220,7 @@ fn is_control(kind: &NodeKind) -> bool {
             | NodeKind::ProgressBar(_)
             | NodeKind::OptionButton(_)
             | NodeKind::ItemList(_)
+            | NodeKind::Tree(_)
             | NodeKind::RichTextLabel(_)
             | NodeKind::TouchScreenButton(_)
             | NodeKind::Container(_)
@@ -2410,11 +2474,15 @@ impl SceneTree {
         &self.clipboard
     }
 
-    /// The selected text of the line edit being edited (empty for none or
-    /// for a secret field), for platforms that copy from their own events.
+    /// The selected text of the line edit (or `Tree` cell) being edited (empty
+    /// for none or for a secret field), for platforms that copy from their own
+    /// events.
     pub fn selected_text(&self) -> String {
         self.focused
-            .and_then(|id| self.line_edit(id))
+            .and_then(|id| {
+                self.line_edit(id)
+                    .or_else(|| self.tree_view(id).and_then(|t| t.editor()))
+            })
             .filter(|e| e.editing && !e.secret)
             .map(LineEdit::selected_text)
             .unwrap_or_default()

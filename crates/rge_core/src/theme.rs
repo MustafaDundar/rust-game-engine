@@ -255,8 +255,8 @@ type Items = BTreeMap<(ThemeDataType, String, String), ThemeValue>;
 /// Theme items by control type (Godot's `Theme`). Types are Godot's class
 /// names: `Button`, `CheckBox`, `CheckButton`, `Label`, `LineEdit`,
 /// `PanelContainer`, `TabContainer`, `ProgressBar`, `HSlider`,
-/// `OptionButton`, `PopupMenu`, `ItemList`, `RichTextLabel`, `VBoxContainer`,
-/// `HBoxContainer`, `MarginContainer`, `ScrollContainer`. See the README for
+/// `OptionButton`, `PopupMenu`, `ItemList`, `Tree`, `RichTextLabel`,
+/// `VBoxContainer`, `HBoxContainer`, `MarginContainer`, `ScrollContainer`. See the README for
 /// the item names of each.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Theme {
@@ -514,6 +514,7 @@ fn theme_types(kind: &NodeKind) -> &'static [&'static str] {
         NodeKind::Slider(_) => &["HSlider", "Slider"],
         NodeKind::OptionButton(_) => &["OptionButton", "Button"],
         NodeKind::ItemList(_) => &["ItemList"],
+        NodeKind::Tree(_) => &["Tree"],
         NodeKind::RichTextLabel(_) => &["RichTextLabel"],
         NodeKind::Container(c) => match c.kind {
             K::VBox => &["VBoxContainer", "BoxContainer"],
@@ -671,6 +672,7 @@ fn restore(kind: &mut NodeKind, base: &NodeKind) {
             i.hover_color = o.hover_color;
             i.selected_color = o.selected_color;
         }
+        (NodeKind::Tree(t), NodeKind::Tree(o)) => t.restore_theme(o),
         (NodeKind::RichTextLabel(r), NodeKind::RichTextLabel(o)) => {
             r.default_color = o.default_color;
             r.font_size = o.font_size;
@@ -787,6 +789,58 @@ fn apply(kind: &mut NodeKind, l: &Lookup) {
             set(
                 &mut i.selected_color,
                 l.stylebox("selected").map(|s| s.bg_color),
+            );
+        }
+        NodeKind::Tree(t) => {
+            set(&mut t.text_color, l.color("font_color"));
+            // Hovered and selected texts keep a themed color unless they have
+            // their own.
+            let own = l.color("font_color");
+            set(
+                &mut t.hovered_text_color,
+                l.color("font_hovered_color").or(own),
+            );
+            set(
+                &mut t.selected_text_color,
+                l.color("font_selected_color").or(own),
+            );
+            set(&mut t.font_size, l.font_size("font_size"));
+            set(&mut t.font, l.font("font"));
+            set(&mut t.title_color, l.color("title_button_color"));
+            set(
+                &mut t.title_font_size,
+                l.font_size("title_button_font_size"),
+            );
+            set(&mut t.title_font, l.font("title_button_font"));
+            if let Some(s) = l.stylebox("panel") {
+                t.color = s.bg_color;
+                t.stylebox = s;
+            }
+            for (field, name) in [
+                (&mut t.selected_style, "selected"),
+                (&mut t.hovered_style, "hovered"),
+                (&mut t.cursor_style, "cursor"),
+                (&mut t.cursor_unfocused_style, "cursor_unfocused"),
+                (&mut t.title_style, "title_button_normal"),
+                (&mut t.title_hover_style, "title_button_hover"),
+                (&mut t.title_pressed_style, "title_button_pressed"),
+            ] {
+                set(field, l.stylebox(name));
+            }
+            set(&mut t.guide_color, l.color("guide_color"));
+            set(
+                &mut t.relationship_line_color,
+                l.color("relationship_line_color"),
+            );
+            set(&mut t.h_separation, l.constant("h_separation"));
+            set(&mut t.v_separation, l.constant("v_separation"));
+            set(&mut t.item_margin, l.constant("item_margin"));
+            // Godot's constants for switches: 0 or 1.
+            let on = |name| l.constant(name).map(|v| v != 0.0);
+            set(&mut t.draw_guides, on("draw_guides"));
+            set(
+                &mut t.draw_relationship_lines,
+                on("draw_relationship_lines"),
             );
         }
         NodeKind::RichTextLabel(r) => {

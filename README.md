@@ -904,6 +904,49 @@ pressing left / right on the focused row of tabs switches pages (`tab_selected`,
 `item_activated` (double-click or Enter) and `empty_clicked`. The arrow keys move through it and
 leave it at either end. The `ui` example has a settings page and a list of save slots.
 
+### Trees
+
+```rust
+Node::tree("Items", vec2(420.0, 300.0)).with_tree(|t| {            // Godot's Tree
+    t.set_columns(2);
+    t.select_mode = TreeSelectMode::Row;                            // or Single (a cell), Multi
+    let root = t.create_item(None, None);
+    let weapons = t.add_item(Some(root), ["Weapons"]);              // one text per column
+    let sword = t.add_item(Some(weapons), ["Sword", "12"]);
+    t.set_editable(sword, 1, true);                                 // a double click edits it
+    t.set_cell_mode(sword, 0, TreeCellMode::Check);                 // String, Check or Icon
+    t.set_metadata(sword, 0, "sword.ron");
+}),
+// Signals carry items as integers: item_collapsed(item), multi_selected(item, column, selected).
+let item = TreeItemId::from(args[0].as_int().unwrap());
+let t = tree.tree_view(id).unwrap();                                // and tree_view_mut
+println!("{} was folded: {}", t.text(item, 0), t.is_collapsed(item));
+```
+
+A `Tree` shows items inside items, with columns, like Godot's: inventories, quest logs, file lists.
+`TreeItem`s are `TreeItemId` handles into it, which stay invalid once their item is removed. Clicking
+an arrow folds an item (Shift: its whole branch), and the arrow keys walk, fold and unfold, leaving
+the tree at either end; Enter edits an editable text in place (with everything a `LineEdit` does),
+toggles an editable check box or emits `item_activated`. `propagate_check` ticks the items below and
+half-ticks those above. Columns have titles, expand ratios and minimum widths, and only the rows in
+view are drawn, so thousands of items are fine. Signals have Godot's names. Methods of `Tree` are
+silent; `tree.set_tree_selected`, `set_tree_item_collapsed`, `propagate_tree_check` and
+`edit_tree_selected` emit them. Themes style type `Tree` with Godot's names (`selected`,
+`title_button_normal`, `item_margin`, `draw_relationship_lines`...). In scene files:
+
+```ron
+(name: "Items", type: "Tree", size: (420, 300), hide_root: true, select_mode: Row,
+ column_titles_visible: true, tree_columns: [(title: "Name"), (title: "Count", expand: false)],
+ tree_items: [(text: ["Weapons"], children: [
+     (text: ["Sword", "12"], cells: {1: (editable: true)}),
+     (text: ["Bow", "8"], collapsed: true, children: [(text: ["Arrows", "40"])]),
+ ])])
+```
+
+Unlike in Godot, the right button selects too unless `allow_rmb_select` is off. Not supported yet:
+buttons in cells, range and custom-drawn cells, drag and drop, tooltips, searching by typing, and
+Shift+arrows in `Multi` mode.
+
 ### Check boxes, text fields and progress bars
 
 ```rust
