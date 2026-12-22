@@ -871,10 +871,12 @@ impl SceneTree {
         self.update_tab_containers();
         self.update_item_lists();
         self.update_trees();
+        self.update_text_edit_mouse(delta);
         self.update_rich_texts(delta);
         self.update_scroll_containers(delta);
         self.update_line_edits();
         self.update_tree_editor();
+        self.update_text_edits();
         self.update_buttons();
         self.update_sliders();
         self.update_focus();
@@ -1339,6 +1341,8 @@ impl SceneTree {
         let mut texts = Vec::new();
         // Rich text labels: laid out after the walk, which only reads the tree.
         let mut rich_jobs: Vec<(NodeId, usize, Affine2, Ctx2)> = Vec::new();
+        // The same for the insides of text edits.
+        let mut text_edit_jobs: Vec<(NodeId, usize, Affine2, Ctx2)> = Vec::new();
         let mut order = 0usize;
         // (node, context, after its children): the last is a marker that
         // comes back to a scroll container to draw its bars on top.
@@ -2304,6 +2308,48 @@ impl SceneTree {
                     }
                     None
                 }
+                NodeKind::TextEdit(e) => {
+                    let key = (ctx.layer, ctx.z, order);
+                    let focused = self.focused == Some(id);
+                    let mut sb = e.stylebox.filled(e.color);
+                    if !sb.is_plain() && e.editing {
+                        // A themed box: its own border, recolored while editing.
+                        sb = sb.with_border(sb.border_width.max(2.0), e.caret_color);
+                    }
+                    items.extend(
+                        styled(&sb, e.size, Vec2::ZERO)
+                            .into_iter()
+                            .map(|d| (key, d)),
+                    );
+                    if e.stylebox.is_plain() {
+                        let (width, color) = if e.editing {
+                            (2.0, Color::hex(0x2a9d8f))
+                        } else if focused {
+                            (2.0, FOCUS_COLOR)
+                        } else {
+                            (1.0, Color::hex(0x3a3f5c))
+                        };
+                        let mut push =
+                            |size: Vec2, offset: Vec2, color: Color, shape: DrawShape| {
+                                items.push((
+                                    key,
+                                    item(
+                                        quad(size, offset),
+                                        color,
+                                        crate::TextureId::WHITE,
+                                        shape,
+                                        [0.0, 0.0, 1.0, 1.0],
+                                    ),
+                                ));
+                            };
+                        outline(&mut push, e.size, width, color);
+                    } else if focused && !e.editing {
+                        let ring = focus_ring(&e.stylebox, e.size);
+                        items.extend(ring.into_iter().map(|d| (key, d)));
+                    }
+                    text_edit_jobs.push((id, order, n.global, ctx));
+                    None
+                }
                 NodeKind::Polygon2D(p) => {
                     if let Some((pts, tris)) = &p.cache {
                         for t in tris {
@@ -2522,6 +2568,48 @@ impl SceneTree {
                             screen_space: job.ctx.screen,
                             clip: job.ctx.clip,
                             material: job.ctx.material,
+                        },
+                    ));
+                }
+            }
+            self.fonts.flush(&mut self.textures);
+        }
+
+        if !text_edit_jobs.is_empty() {
+            let atlas = self.fonts.atlas_texture(&mut self.textures);
+            let oversample = self.text_oversampling();
+            for (id, order, global, ctx) in text_edit_jobs {
+                let pieces = self.text_edit_pieces(id, oversample);
+                let Some(e) = self.text_edit(id) else {
+                    continue;
+                };
+                let clip = |part: crate::text_edit::Clip| {
+                    let (at, size) = e.clip_area(part);
+                    let a = to_viewport(global.transform_point2(at), ctx.screen);
+                    let b = to_viewport(global.transform_point2(at + size), ctx.screen);
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    let [x0, y0, x1, y1] = ctx.clip.unwrap_or([lo.x, lo.y, hi.x, hi.y]);
+                    Some([lo.x.max(x0), lo.y.max(y0), hi.x.min(x1), hi.y.min(y1)])
+                };
+                for p in pieces {
+                    items.push((
+                        (ctx.layer, ctx.z, order),
+                        DrawItem {
+                            transform: global
+                                * Affine2::from_scale_angle_translation(p.size, 0.0, p.offset),
+                            color: p.color,
+                            texture: if p.uv.is_some() {
+                                atlas
+                            } else {
+                                crate::TextureId::WHITE
+                            },
+                            shape: DrawShape::Rect,
+                            uv: p.uv.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                            z: ctx.z,
+                            layer: ctx.layer,
+                            screen_space: ctx.screen,
+                            clip: clip(p.clip),
+                            material: ctx.material,
                         },
                     ));
                 }

@@ -382,6 +382,7 @@ fn control_size(tree: &mut SceneTree, id: NodeId) -> Option<Vec2> {
         NodeKind::Sprite2D { size, .. } => *size,
         NodeKind::Slider(s) => s.size,
         NodeKind::LineEdit(e) => e.size,
+        NodeKind::TextEdit(e) => e.size,
         NodeKind::ProgressBar(p) => p.size,
         NodeKind::OptionButton(o) => o.size,
         NodeKind::ItemList(l) => l.min_size(),
@@ -409,6 +410,7 @@ fn fills(kind: &NodeKind) -> bool {
         NodeKind::Button(_)
             | NodeKind::Slider(_)
             | NodeKind::LineEdit(_)
+            | NodeKind::TextEdit(_)
             | NodeKind::ProgressBar(_)
             | NodeKind::OptionButton(_)
             | NodeKind::ItemList(_)
@@ -600,6 +602,7 @@ impl SceneTree {
             NodeKind::Button(b) => b.size = size,
             NodeKind::Slider(s) => s.size = size,
             NodeKind::LineEdit(e) => e.size = size,
+            NodeKind::TextEdit(e) => e.size = size,
             NodeKind::ProgressBar(p) => p.size = size,
             NodeKind::OptionButton(o) => o.size = size,
             NodeKind::ItemList(l) => {
@@ -661,6 +664,8 @@ impl SceneTree {
             NodeKind::Button(b) => !b.disabled,
             NodeKind::Slider(s) => s.editable,
             NodeKind::LineEdit(e) => e.editable,
+            // Read-only text can still be scrolled and copied.
+            NodeKind::TextEdit(_) => true,
             NodeKind::OptionButton(o) => !o.disabled,
             NodeKind::ItemList(l) => !l.items.is_empty(),
             NodeKind::Tree(t) => t.root().is_some(),
@@ -676,6 +681,7 @@ impl SceneTree {
             NodeKind::Button(b) => b.size,
             NodeKind::Slider(s) => s.size,
             NodeKind::LineEdit(e) => e.size,
+            NodeKind::TextEdit(e) => e.size,
             NodeKind::OptionButton(o) => o.size,
             NodeKind::ItemList(l) => l.size,
             NodeKind::Tree(t) => t.size,
@@ -759,6 +765,10 @@ impl SceneTree {
         }
         if pressed(self, "ui_accept") && self.line_edit(id).is_some() {
             self.edit_line(id);
+            return;
+        }
+        if pressed(self, "ui_accept") && self.text_edit(id).is_some() {
+            self.edit_text(id);
             return;
         }
         let is_slider = matches!(self.node(id).map(|n| &n.kind), Some(NodeKind::Slider(_)));
@@ -1152,6 +1162,17 @@ impl LineEdit {
             TextEvent::Backspace | TextEvent::Delete if self.editable && self.has_selection() => {
                 changed = delete_selection(self, &mut chars);
             }
+            TextEvent::DeleteWordLeft | TextEvent::DeleteWordRight if self.editable => {
+                if !self.has_selection() {
+                    let to = if event == TextEvent::DeleteWordLeft {
+                        word_left(&chars, self.caret)
+                    } else {
+                        word_right(&chars, self.caret)
+                    };
+                    self.anchor = Some(to);
+                }
+                changed = delete_selection(self, &mut chars);
+            }
             TextEvent::Backspace if self.editable && self.caret > 0 => {
                 chars.remove(self.caret - 1);
                 self.caret -= 1;
@@ -1176,14 +1197,16 @@ impl LineEdit {
                 };
                 self.move_caret(to, false);
             }
-            TextEvent::Home => self.move_caret(0, false),
-            TextEvent::End => self.move_caret(chars.len(), false),
+            TextEvent::Home | TextEvent::DocumentStart => self.move_caret(0, false),
+            TextEvent::End | TextEvent::DocumentEnd => self.move_caret(chars.len(), false),
             TextEvent::WordLeft => self.move_caret(word_left(&chars, self.caret), false),
             TextEvent::WordRight => self.move_caret(word_right(&chars, self.caret), false),
             TextEvent::SelectLeft => self.move_caret(self.caret.saturating_sub(1), true),
             TextEvent::SelectRight => self.move_caret((self.caret + 1).min(chars.len()), true),
-            TextEvent::SelectHome => self.move_caret(0, true),
-            TextEvent::SelectEnd => self.move_caret(chars.len(), true),
+            TextEvent::SelectHome | TextEvent::SelectDocumentStart => self.move_caret(0, true),
+            TextEvent::SelectEnd | TextEvent::SelectDocumentEnd => {
+                self.move_caret(chars.len(), true)
+            }
             TextEvent::SelectWordLeft => self.move_caret(word_left(&chars, self.caret), true),
             TextEvent::SelectWordRight => self.move_caret(word_right(&chars, self.caret), true),
             TextEvent::SelectAll => self.select_all(),
@@ -1507,13 +1530,15 @@ impl SceneTree {
         }
     }
 
-    /// True while a `LineEdit` or a `Tree` cell is being edited (the platform
-    /// shows the on-screen keyboard on Android; keys don't trigger actions).
+    /// True while a `LineEdit`, a `TextEdit` or a `Tree` cell is being edited:
+    /// keys don't trigger actions. See also
+    /// [`SceneTree::wants_virtual_keyboard`].
     pub fn is_editing_text(&self) -> bool {
-        self.focused.is_some_and(|id| {
+        let line_or_cell = self.focused.is_some_and(|id| {
             self.line_edit(id).is_some_and(|e| e.editing)
                 || self.tree_view(id).is_some_and(|t| t.editor().is_some())
-        })
+        });
+        line_or_cell || self.is_editing_text_edit()
     }
 
     /// What the field (or the editor of a `Tree` cell) shows (see
@@ -1946,6 +1971,7 @@ impl SceneTree {
             let size = match self.node(n).map(|x| &x.kind) {
                 Some(NodeKind::Slider(s)) => s.size,
                 Some(NodeKind::LineEdit(e)) => e.size,
+                Some(NodeKind::TextEdit(e)) => e.size,
                 _ => return false,
             };
             let local = self.global_transform(n).inverse().transform_point2(mouse);
@@ -2217,6 +2243,7 @@ fn is_control(kind: &NodeKind) -> bool {
             | NodeKind::Sprite2D { .. }
             | NodeKind::Slider(_)
             | NodeKind::LineEdit(_)
+            | NodeKind::TextEdit(_)
             | NodeKind::ProgressBar(_)
             | NodeKind::OptionButton(_)
             | NodeKind::ItemList(_)
@@ -2406,7 +2433,7 @@ fn is_word(c: char) -> bool {
 }
 
 /// Start of the word before `caret` (skipping spaces first).
-fn word_left(chars: &[char], caret: usize) -> usize {
+pub(crate) fn word_left(chars: &[char], caret: usize) -> usize {
     let mut i = caret.min(chars.len());
     while i > 0 && !is_word(chars[i - 1]) {
         i -= 1;
@@ -2418,7 +2445,7 @@ fn word_left(chars: &[char], caret: usize) -> usize {
 }
 
 /// End of the word after `caret` (skipping spaces first).
-fn word_right(chars: &[char], caret: usize) -> usize {
+pub(crate) fn word_right(chars: &[char], caret: usize) -> usize {
     let mut i = caret.min(chars.len());
     while i < chars.len() && !is_word(chars[i]) {
         i += 1;
@@ -2430,7 +2457,7 @@ fn word_right(chars: &[char], caret: usize) -> usize {
 }
 
 /// The word (or run of other characters) around `caret`.
-fn word_at(chars: &[char], caret: usize) -> (usize, usize) {
+pub(crate) fn word_at(chars: &[char], caret: usize) -> (usize, usize) {
     if chars.is_empty() {
         return (0, 0);
     }
@@ -2474,10 +2501,17 @@ impl SceneTree {
         &self.clipboard
     }
 
-    /// The selected text of the line edit (or `Tree` cell) being edited (empty
-    /// for none or for a secret field), for platforms that copy from their own
-    /// events.
+    /// The selected text of the line edit, text edit or `Tree` cell being
+    /// edited (empty for none or for a secret field), for platforms that copy
+    /// from their own events.
     pub fn selected_text(&self) -> String {
+        if let Some(e) = self.focused.and_then(|id| self.text_edit(id)) {
+            return if e.editing {
+                e.selected_text()
+            } else {
+                String::new()
+            };
+        }
         self.focused
             .and_then(|id| {
                 self.line_edit(id)
@@ -2486,6 +2520,16 @@ impl SceneTree {
             .filter(|e| e.editing && !e.secret)
             .map(LineEdit::selected_text)
             .unwrap_or_default()
+    }
+
+    /// What a copy or cut would take now, for platforms that copy from their
+    /// own events: the selected text, or a `TextEdit`'s whole line if nothing
+    /// is selected.
+    pub fn copied_text(&self) -> String {
+        match self.focused.and_then(|id| self.text_edit(id)) {
+            Some(e) if e.editing => e.copied_text(),
+            _ => self.selected_text(),
+        }
     }
 
     /// For platform layers: text copied since the last call, to put on the

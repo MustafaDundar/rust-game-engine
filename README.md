@@ -980,6 +980,40 @@ copied. Scripts can use `tree.clipboard_set(text)` / `clipboard_get()` (Godot's
 stays inside the game for now. The platformer's menu has a music switch and a saved player name, and its HUD shows coins
 on a progress bar.
 
+### Multi-line text: TextEdit
+
+```rust
+Node::text_edit("Notes", "Write a note...", vec2(400.0, 200.0)).with_text_edit(|e| {
+    e.wrap_mode = LineWrappingMode::Boundary;   // wrap at words; None scrolls sideways
+    e.draw_line_numbers = true;
+    e.highlight_current_line = true;
+}),
+// text_changed(), text_set(), caret_changed(), lines_edited_from(from, to), editing_toggled(on)
+let text = tree.text_edit_text(notes);
+let e = tree.text_edit_mut(notes).unwrap();
+e.set_caret(3, 0);                              // line and column, from 0
+e.insert_text_at_caret("- milk\n- bread\n");
+e.undo();
+```
+
+Godot's `TextEdit`, for notes, chat, consoles and code. It works like a `LineEdit` (click it or
+press `ui_accept` to edit, Escape to stop; keys type instead of triggering actions) with lines:
+Enter and Tab type themselves, the arrows, Page Up / Down, Home / End and Ctrl+Home / End move the
+caret, Shift selects, a double click takes a word and a triple click a line, and dragging past an
+edge scrolls. Ctrl+Backspace / Delete remove a word, and Ctrl+C or Ctrl+X with nothing selected
+take the whole line. Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redoes: typing without a pause is one
+step, and `begin_complex_operation()` / `end_complex_operation()` make one step of several edits.
+With `editable = false` the text can still be scrolled, selected and copied. Signals come once a
+frame, after all its edits. Only the rows in view are drawn, and lines are laid out a few at a time,
+so ten thousand of them scroll and type smoothly (with wrapping, the scroll bar goes by an estimate
+until all were measured). A theme sets `font_color`, `font_readonly_color`,
+`font_placeholder_color`, `font_selected_color`, `caret_color`, `selection_color`,
+`current_line_color`, `line_number_color`, `line_spacing`, `font`, `font_size` and the `normal`
+style box for type `TextEdit`. Line numbers are part of `CodeEdit` in Godot. Not there yet: several
+carets, syntax highlighting, search, other gutters, the minimap, a right-click menu, dragging
+selected text, smooth scrolling and a blinking caret; on a touch screen a drag selects instead of
+scrolling.
+
 ### Music and audio buses
 
 ```rust

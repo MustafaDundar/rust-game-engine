@@ -1,7 +1,7 @@
 //! Text input in the browser through a hidden `<input>`, like Godot's web
 //! export does. A canvas cannot open a phone's on-screen keyboard, and its key
 //! events miss text from input methods, dead keys and soft keyboards; a real
-//! input element gets all of them. While a `LineEdit` is being edited the
+//! input element gets all of them. While a `LineEdit` or `TextEdit` is being edited the
 //! hidden input has the focus, and what is typed into it is passed on as
 //! [`TextEvent`]s. Copy, cut and paste use the browser's clipboard events,
 //! the only synchronous way to reach the clipboard from a page.
@@ -79,8 +79,31 @@ impl WebText {
                 };
                 let shift = e.shift_key();
                 let event = match e.key().as_str() {
+                    "Backspace" if word => TextEvent::DeleteWordLeft,
+                    "Delete" if word => TextEvent::DeleteWordRight,
                     "Backspace" => TextEvent::Backspace,
                     "Delete" => TextEvent::Delete,
+                    // Cmd+arrow goes to the ends of a line or of the text on macOS.
+                    "ArrowLeft" if mac && command && shift => TextEvent::SelectHome,
+                    "ArrowRight" if mac && command && shift => TextEvent::SelectEnd,
+                    "ArrowLeft" if mac && command => TextEvent::Home,
+                    "ArrowRight" if mac && command => TextEvent::End,
+                    "ArrowUp" if mac && command && shift => TextEvent::SelectDocumentStart,
+                    "ArrowDown" if mac && command && shift => TextEvent::SelectDocumentEnd,
+                    "ArrowUp" if mac && command => TextEvent::DocumentStart,
+                    "ArrowDown" if mac && command => TextEvent::DocumentEnd,
+                    "ArrowUp" if shift => TextEvent::SelectUp,
+                    "ArrowDown" if shift => TextEvent::SelectDown,
+                    "ArrowUp" => TextEvent::Up,
+                    "ArrowDown" => TextEvent::Down,
+                    "PageUp" if shift => TextEvent::SelectPageUp,
+                    "PageDown" if shift => TextEvent::SelectPageDown,
+                    "PageUp" => TextEvent::PageUp,
+                    "PageDown" => TextEvent::PageDown,
+                    // Taken here, or the browser would focus something else.
+                    "Tab" if !(shift || e.ctrl_key() || e.alt_key() || e.meta_key()) => {
+                        TextEvent::Tab
+                    }
                     "ArrowLeft" => match (shift, word) {
                         (false, false) => TextEvent::Left,
                         (true, false) => TextEvent::SelectLeft,
@@ -93,6 +116,10 @@ impl WebText {
                         (false, true) => TextEvent::WordRight,
                         (true, true) => TextEvent::SelectWordRight,
                     },
+                    "Home" if command && shift => TextEvent::SelectDocumentStart,
+                    "End" if command && shift => TextEvent::SelectDocumentEnd,
+                    "Home" if command => TextEvent::DocumentStart,
+                    "End" if command => TextEvent::DocumentEnd,
                     "Home" if shift => TextEvent::SelectHome,
                     "End" if shift => TextEvent::SelectEnd,
                     "Home" => TextEvent::Home,
@@ -100,6 +127,9 @@ impl WebText {
                     "Enter" => TextEvent::Enter,
                     "Escape" => TextEvent::Escape,
                     "a" | "A" if command => TextEvent::SelectAll,
+                    "z" | "Z" if command && shift => TextEvent::Redo,
+                    "z" | "Z" if command => TextEvent::Undo,
+                    "y" | "Y" if command => TextEvent::Redo,
                     // Copy, cut and paste come as clipboard events.
                     _ => return,
                 };
@@ -227,7 +257,17 @@ impl WebText {
         self.active = editing;
     }
 
-    /// The text a copy or cut takes (the line edit's selection).
+    /// Read-only text needs the hidden input for its copy events, but no
+    /// on-screen keyboard.
+    pub(crate) fn set_keyboard_wanted(&self, wanted: bool) {
+        let mode = if wanted { "text" } else { "none" };
+        let input: &web_sys::Element = self.input.as_ref();
+        if input.get_attribute("inputmode").as_deref() != Some(mode) {
+            let _ = input.set_attribute("inputmode", mode);
+        }
+    }
+
+    /// The text a copy or cut takes (the selection of what is being edited).
     pub(crate) fn set_selection(&self, text: String) {
         *self.selection.borrow_mut() = text;
     }

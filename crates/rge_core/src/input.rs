@@ -26,8 +26,23 @@ pub enum TextEvent {
     Right,
     Home,
     End,
+    /// Only for multi-line fields, like the next six.
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Tab,
+    /// Ctrl+Z, and Ctrl+Shift+Z or Ctrl+Y.
+    Undo,
+    Redo,
     Enter,
     Escape,
+    /// Ctrl+Backspace / Ctrl+Delete.
+    DeleteWordLeft,
+    DeleteWordRight,
+    /// Ctrl+Home / Ctrl+End.
+    DocumentStart,
+    DocumentEnd,
     /// Ctrl+Left / Ctrl+Right: to the previous / next word.
     WordLeft,
     WordRight,
@@ -39,6 +54,12 @@ pub enum TextEvent {
     SelectEnd,
     SelectWordLeft,
     SelectWordRight,
+    SelectUp,
+    SelectDown,
+    SelectPageUp,
+    SelectPageDown,
+    SelectDocumentStart,
+    SelectDocumentEnd,
     /// Ctrl+A.
     SelectAll,
     /// Ctrl+C: the selection goes to the clipboard.

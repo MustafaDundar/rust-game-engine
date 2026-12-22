@@ -253,7 +253,7 @@ impl ThemeValue {
 type Items = BTreeMap<(ThemeDataType, String, String), ThemeValue>;
 
 /// Theme items by control type (Godot's `Theme`). Types are Godot's class
-/// names: `Button`, `CheckBox`, `CheckButton`, `Label`, `LineEdit`,
+/// names: `Button`, `CheckBox`, `CheckButton`, `Label`, `LineEdit`, `TextEdit`,
 /// `PanelContainer`, `TabContainer`, `ProgressBar`, `HSlider`,
 /// `OptionButton`, `PopupMenu`, `ItemList`, `Tree`, `RichTextLabel`,
 /// `VBoxContainer`, `HBoxContainer`, `MarginContainer`, `ScrollContainer`. See the README for
@@ -510,6 +510,7 @@ fn theme_types(kind: &NodeKind) -> &'static [&'static str] {
             crate::ButtonStyle::CheckButton => &["CheckButton", "Button"],
         },
         NodeKind::LineEdit(_) => &["LineEdit"],
+        NodeKind::TextEdit(_) => &["TextEdit"],
         NodeKind::ProgressBar(_) => &["ProgressBar"],
         NodeKind::Slider(_) => &["HSlider", "Slider"],
         NodeKind::OptionButton(_) => &["OptionButton", "Button"],
@@ -657,6 +658,21 @@ fn restore(kind: &mut NodeKind, base: &NodeKind) {
             e.color = o.color;
             e.stylebox = o.stylebox;
         }
+        (NodeKind::TextEdit(e), NodeKind::TextEdit(o)) => {
+            e.text_color = o.text_color;
+            e.readonly_color = o.readonly_color;
+            e.placeholder_color = o.placeholder_color;
+            e.selected_text_color = o.selected_text_color;
+            e.caret_color = o.caret_color;
+            e.selection_color = o.selection_color;
+            e.current_line_color = o.current_line_color;
+            e.line_number_color = o.line_number_color;
+            e.line_spacing = o.line_spacing;
+            e.font_size = o.font_size;
+            e.font = o.font;
+            e.color = o.color;
+            e.stylebox = o.stylebox;
+        }
         (NodeKind::ProgressBar(p), NodeKind::ProgressBar(o)) => {
             p.text_color = o.text_color;
             p.font_size = o.font_size;
@@ -747,6 +763,23 @@ fn apply(kind: &mut NodeKind, l: &Lookup) {
             set(&mut e.placeholder_color, l.color("font_placeholder_color"));
             set(&mut e.caret_color, l.color("caret_color"));
             set(&mut e.selection_color, l.color("selection_color"));
+            set(&mut e.font_size, l.font_size("font_size"));
+            set(&mut e.font, l.font("font"));
+            if let Some(s) = l.stylebox("normal") {
+                e.color = s.bg_color;
+                e.stylebox = s;
+            }
+        }
+        NodeKind::TextEdit(e) => {
+            set(&mut e.text_color, l.color("font_color"));
+            set(&mut e.readonly_color, l.color("font_readonly_color"));
+            set(&mut e.placeholder_color, l.color("font_placeholder_color"));
+            set(&mut e.selected_text_color, l.color("font_selected_color"));
+            set(&mut e.caret_color, l.color("caret_color"));
+            set(&mut e.selection_color, l.color("selection_color"));
+            set(&mut e.current_line_color, l.color("current_line_color"));
+            set(&mut e.line_number_color, l.color("line_number_color"));
+            set(&mut e.line_spacing, l.constant("line_spacing"));
             set(&mut e.font_size, l.font_size("font_size"));
             set(&mut e.font, l.font("font"));
             if let Some(s) = l.stylebox("normal") {

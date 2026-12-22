@@ -575,15 +575,19 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         if let Some(web_text) = &mut self.web_text {
             // What a browser copy or cut event takes.
-            web_text.set_selection(self.tree.selected_text());
+            web_text.set_selection(self.tree.copied_text());
             use winit::platform::web::WindowExtWebSys;
             let canvas = self.window.as_ref().and_then(|w| w.canvas());
-            web_text.set_active(self.tree.is_editing_text(), canvas.as_ref());
+            let editing = self.tree.is_editing_text();
+            if editing {
+                web_text.set_keyboard_wanted(self.tree.wants_virtual_keyboard());
+            }
+            web_text.set_active(editing, canvas.as_ref());
         }
-        // Phones show their on-screen keyboard while a LineEdit is being edited.
+        // Phones show their on-screen keyboard while a text field is being edited.
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if let Some(gfx) = &mut self.gfx {
-            let want = self.tree.is_editing_text();
+            let want = self.tree.wants_virtual_keyboard();
             if want != self.soft_keyboard {
                 gfx.window.set_ime_allowed(want);
                 self.soft_keyboard = want;

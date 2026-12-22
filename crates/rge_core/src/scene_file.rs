@@ -1287,6 +1287,22 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editable: Option<bool>,
 
+    // TextEdit (`text`, `placeholder_text`, `editable`, `size` and `font` too)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap_mode: Option<crate::LineWrappingMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_past_end_of_file: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight_current_line: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draw_line_numbers: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_spacing: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty_selection_clipboard_enabled: Option<bool>,
+
     // ProgressBar
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_percentage: Option<bool>,
@@ -2424,6 +2440,25 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             e.text_color = color(&d.text_color, e.text_color)?;
             NodeKind::LineEdit(Box::new(e))
         }
+        "TextEdit" => {
+            let mut e = crate::TextEdit::new(d.size.map(v2).unwrap_or(Vec2::new(320.0, 200.0)));
+            e.init_text(d.text.as_deref().unwrap_or_default());
+            e.placeholder = d.placeholder_text.clone().unwrap_or_default();
+            e.editable = d.editable.unwrap_or(true);
+            e.wrap_mode = d.wrap_mode.unwrap_or_default();
+            e.scroll_past_end_of_file = d.scroll_past_end_of_file.unwrap_or(false);
+            e.highlight_current_line = d.highlight_current_line.unwrap_or(false);
+            e.draw_line_numbers = d.draw_line_numbers.unwrap_or(false);
+            e.tab_size = d.tab_size.unwrap_or(e.tab_size);
+            e.line_spacing = d.line_spacing.unwrap_or(e.line_spacing);
+            e.empty_selection_clipboard_enabled =
+                d.empty_selection_clipboard_enabled.unwrap_or(true);
+            e.font = load_font(tree, base, &d.font)?;
+            e.font_size = d.font_size.unwrap_or(e.font_size);
+            e.color = color(&d.color, e.color)?;
+            e.text_color = color(&d.text_color, e.text_color)?;
+            NodeKind::TextEdit(Box::new(e))
+        }
         "ProgressBar" => {
             let min = d.min_value.unwrap_or(0.0);
             let max = d.max_value.unwrap_or(100.0);
@@ -3209,6 +3244,26 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.max_length = (e.max_length > 0).then_some(e.max_length);
             d.secret = e.secret.then_some(true);
             d.editable = (!e.editable).then_some(false);
+            d.font = relative_asset(tree.fonts.path_of(e.font), base);
+            d.font_size = (e.font_size != def.font_size).then_some(e.font_size);
+            d.color = (e.color != def.color).then(|| ColorValue::from_color(e.color));
+            d.text_color =
+                (e.text_color != def.text_color).then(|| ColorValue::from_color(e.text_color));
+        }
+        NodeKind::TextEdit(e) => {
+            let def = crate::TextEdit::new(e.size);
+            d.size = Some(t2(e.size));
+            d.text = (!e.is_empty()).then(|| e.text());
+            d.placeholder_text = (!e.placeholder.is_empty()).then(|| e.placeholder.clone());
+            d.editable = (!e.editable).then_some(false);
+            d.wrap_mode = (e.wrap_mode != def.wrap_mode).then_some(e.wrap_mode);
+            d.scroll_past_end_of_file = e.scroll_past_end_of_file.then_some(true);
+            d.highlight_current_line = e.highlight_current_line.then_some(true);
+            d.draw_line_numbers = e.draw_line_numbers.then_some(true);
+            d.tab_size = (e.tab_size != def.tab_size).then_some(e.tab_size);
+            d.line_spacing = (e.line_spacing != def.line_spacing).then_some(e.line_spacing);
+            d.empty_selection_clipboard_enabled =
+                (!e.empty_selection_clipboard_enabled).then_some(false);
             d.font = relative_asset(tree.fonts.path_of(e.font), base);
             d.font_size = (e.font_size != def.font_size).then_some(e.font_size);
             d.color = (e.color != def.color).then(|| ColorValue::from_color(e.color));
