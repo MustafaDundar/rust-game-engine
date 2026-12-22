@@ -1181,6 +1181,13 @@ pub struct NodeDesc {
     pub draw_guides: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draw_relationship_lines: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_font: Option<String>,
+    /// The rest of the tree's own look, by the names of its theme items:
+    /// `{"item_margin": 24, "selected": (bg_color: "#264653")}`. Unlike
+    /// `theme_overrides`, themes go over these.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tree_style: BTreeMap<String, ThemeItemDesc>,
 
     // RichTextLabel (`text`, `size`, `font_size`, `color`, `align` too)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1551,6 +1558,22 @@ fn ron_options() -> ron::Options {
     ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
 }
 
+/// How deep the brackets of a text go (ones in strings count too: it is only
+/// used to skip a check). Each costs the reader at most three of RON's 128
+/// levels.
+fn nesting(text: &str) -> usize {
+    let (mut depth, mut max) = (0usize, 0);
+    for b in text.bytes() {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        max = max.max(depth);
+    }
+    max
+}
+
 // ---------------------------------------------------------------------------
 // PackedScene
 // ---------------------------------------------------------------------------
@@ -1588,15 +1611,27 @@ impl PackedScene {
         Ok(Self { root, base_dir })
     }
 
-    /// Serializes to pretty RON.
+    /// Serializes to pretty RON. An error if nodes or `Tree` items are nested
+    /// too deeply for the file to be read again (about 30 levels).
     pub fn to_ron(&self) -> Result<String, SceneError> {
         let pretty = ron::ser::PrettyConfig::new()
             .indentor("    ")
             .struct_names(false)
             .compact_arrays(true);
-        ron_options()
+        let text = ron_options()
             .to_string_pretty(&self.root, pretty)
-            .map_err(|e| SceneError::Serialize(e.to_string()))
+            .map_err(|e| SceneError::Serialize(e.to_string()))?;
+        // Reading hits RON's recursion limit long before writing does. Raising
+        // it could overflow the stack instead, so a deep scene is tried here.
+        if nesting(&text) > 40
+            && let Err(e) = ron_options().from_str::<NodeDesc>(&text)
+            && e.code == ron::Error::ExceededRecursionLimit
+        {
+            return Err(SceneError::Serialize(
+                "nodes or tree items are nested too deeply to be loaded again".into(),
+            ));
+        }
+        Ok(text)
     }
 
     /// Writes the scene to `path`.
@@ -1619,6 +1654,13 @@ impl PackedScene {
             };
             add(&d.texture);
             add(&d.font);
+            add(&d.title_font);
+            let mut items: Vec<&TreeItemDesc> = d.tree_items.iter().collect();
+            items.extend(&d.tree_root_item);
+            while let Some(item) = items.pop() {
+                item.cells.values().for_each(|c| add(&c.icon));
+                items.extend(&item.children);
+            }
             add(&d.stream);
             add(&d.tile_set.as_ref().map(|t| t.texture.clone()));
             add(&d.material.as_ref().and_then(|m| m.shader.clone()));
@@ -2310,6 +2352,25 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 t.text_color = color(&d.text_color, t.text_color)?;
                 (t.hovered_text_color, t.selected_text_color) = (t.text_color, t.text_color);
             }
+            t.title_font = load_font(tree, base, &d.title_font)?;
+            for (name, item) in &d.tree_style {
+                use crate::ThemeValue as V;
+                use crate::tree_view::StyleField;
+                let value = item.to_value(name, node)?;
+                let mut fields = t.style_items();
+                let Some((_, field)) = fields.iter_mut().find(|(n, _)| n == name) else {
+                    return Err(bad(&format!("tree_style has no \"{name}\"")));
+                };
+                match (field, value) {
+                    (StyleField::Color(f), V::Color(c)) => **f = c,
+                    (StyleField::Number(f), V::Constant(n) | V::FontSize(n)) => **f = n,
+                    (StyleField::Box(f), V::StyleBox(b)) => **f = b,
+                    _ => return Err(bad(&format!("wrong kind of value for \"{name}\""))),
+                }
+            }
+            if d.tree_style.contains_key("panel") && d.color.is_none() {
+                t.color = t.stylebox.bg_color;
+            }
             t.set_columns(d.tree_columns.len());
             for (i, c) in d.tree_columns.iter().enumerate() {
                 t.set_column_title(i, &c.title);
@@ -2325,6 +2386,16 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 return Err(bad(
                     "tree_items has several top-level items, which needs hide_root: true",
                 ));
+            }
+            if let Some(root) = &d.tree_root_item {
+                if !t.hide_root {
+                    return Err(bad("tree_root_item needs hide_root: true"));
+                }
+                if !root.children.is_empty() {
+                    return Err(bad(
+                        "the children of tree_root_item go in tree_items instead",
+                    ));
+                }
             }
             let mut icon =
                 |file: &str| load_texture(tree, &base.join(file), d.pixelated.unwrap_or(true));
@@ -3210,7 +3281,12 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.selected = l.selected_items().first().map(|&i| i as i32);
         }
         NodeKind::Tree(t) => {
-            let def = crate::Tree::new(t.size);
+            let mut def = crate::Tree::new(t.size);
+            // What a theme set is not the tree's own.
+            let mut look = match n.theme_base.as_deref() {
+                Some(NodeKind::Tree(base)) => base.look(),
+                _ => t.look(),
+            };
             d.size = Some(t2(t.size));
             d.select_mode = match t.select_mode {
                 crate::TreeSelectMode::Single => None,
@@ -3229,14 +3305,35 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                 changed(t.scroll_horizontal_enabled, def.scroll_horizontal_enabled);
             d.scroll_vertical_enabled =
                 changed(t.scroll_vertical_enabled, def.scroll_vertical_enabled);
-            d.draw_guides = changed(t.draw_guides, def.draw_guides);
+            d.draw_guides = changed(look.draw_guides, def.draw_guides);
             d.draw_relationship_lines =
-                changed(t.draw_relationship_lines, def.draw_relationship_lines);
-            d.font = relative_asset(tree.fonts.path_of(t.font), base);
-            d.font_size = (t.font_size != def.font_size).then_some(t.font_size);
-            d.color = (t.color != def.color).then(|| ColorValue::from_color(t.color));
-            d.text_color =
-                (t.text_color != def.text_color).then(|| ColorValue::from_color(t.text_color));
+                changed(look.draw_relationship_lines, def.draw_relationship_lines);
+            d.font = relative_asset(tree.fonts.path_of(look.font), base);
+            d.title_font = relative_asset(tree.fonts.path_of(look.title_font), base);
+            d.font_size = (look.font_size != def.font_size).then_some(look.font_size);
+            d.color = (look.color != def.color).then(|| ColorValue::from_color(look.color));
+            if look.text_color != def.text_color {
+                d.text_color = Some(ColorValue::from_color(look.text_color));
+                // Loading it sets these too.
+                def.hovered_text_color = look.text_color;
+                def.selected_text_color = look.text_color;
+            }
+            // The fill is `color`.
+            look.stylebox = look.stylebox.filled(look.color);
+            def.stylebox = def.stylebox.filled(look.color);
+            for ((name, own), (_, def)) in look.style_items().into_iter().zip(def.style_items()) {
+                use crate::ThemeValue as V;
+                use crate::tree_view::StyleField::{Box, Color, Number};
+                let value = match (own, def) {
+                    (Color(a), Color(b)) if a != b => V::Color(*a),
+                    (Number(a), Number(b)) if a != b => V::Constant(*a),
+                    (Box(a), Box(b)) if a != b => V::StyleBox(*a),
+                    _ => continue,
+                };
+                if let Some(item) = ThemeItemDesc::from_value(&value) {
+                    d.tree_style.insert(name.to_owned(), item);
+                }
+            }
             d.tree_columns = (0..t.columns())
                 .map(|c| TreeColumnDesc {
                     title: t.column_title(c).to_owned(),

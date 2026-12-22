@@ -139,8 +139,8 @@ struct Cell {
     icon_max_width: f32,
     icon_modulate: Color,
     metadata: Variant,
-    /// Text width and icon size, once measured.
-    measured: Option<(f32, Vec2)>,
+    /// Its text and icon, once measured.
+    measured: Option<Measured>,
 }
 
 impl Default for Cell {
@@ -164,6 +164,15 @@ impl Default for Cell {
             measured: None,
         }
     }
+}
+
+/// Sizes of what a cell shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Measured {
+    text_width: f32,
+    /// Height of the lines of the text after the first one.
+    more_lines: f32,
+    icon: Vec2,
 }
 
 /// An item: links to its relatives, folding, and a cell per column.
@@ -252,8 +261,6 @@ struct Layout {
     view: Rect2,
     /// The row of titles.
     titles: Rect2,
-    /// Some shown text has no known width yet.
-    unmeasured: bool,
 }
 
 impl Layout {
@@ -278,7 +285,8 @@ impl PartialEq for LayoutCache {
     }
 }
 
-/// Signals to emit, in order.
+/// Signals to emit, in order. `item_edited` is listed with its item and column:
+/// they are not passed on, but [`Tree::edited`] tells them to its handlers.
 type Signals = Vec<(&'static str, Vec<Variant>)>;
 
 /// A piece of a drawn tree, relative to the control and cut off at `clip`.
@@ -377,6 +385,9 @@ pub struct Tree {
     /// The current item and column (Godot's `get_selected`).
     cursor: Option<(TreeItemId, usize)>,
     edited: Option<(TreeItemId, usize)>,
+    /// The cell of the `item_edited` being handled: signals arrive later in the
+    /// frame, when `edited` may already be another one.
+    pub(crate) reported_edit: Option<(TreeItemId, usize)>,
     /// The line editor over the edited cell.
     editor: Option<Box<LineEdit>>,
     hovered: Option<(TreeItemId, usize)>,
@@ -389,12 +400,18 @@ pub struct Tree {
     /// Counts changes that move rows or columns.
     rev: u64,
     measured_with: Option<MeasuredWith>,
+    /// Everything that shows is measured as long as this is the layout's key.
+    measured_for: Option<LayoutKey>,
     cache: LayoutCache,
 }
 
-/// Getters and setters of cell fields.
+/// Getters and setters of cell fields. `resizes` marks those that change widths
+/// and heights; the others leave the layout alone.
 macro_rules! cell_field {
-    ($(#[$get_doc:meta])* $get:ident, $(#[$set_doc:meta])* $set:ident, $field:ident: $ty:ty) => {
+    (
+        $(#[$get_doc:meta])* $get:ident, $(#[$set_doc:meta])* $set:ident,
+        $field:ident: $ty:ty $(, $resizes:ident)?
+    ) => {
         $(#[$get_doc])*
         pub fn $get(&self, item: TreeItemId, column: usize) -> $ty {
             self.cell(item, column)
@@ -407,11 +424,13 @@ macro_rules! cell_field {
                 && c.$field != value
             {
                 c.$field = value;
-                // Modes and icons change widths and heights.
-                c.measured = None;
-                self.rev += 1;
+                $(cell_field!($resizes self, c);)?
             }
         }
+    };
+    (resizes $self:ident, $cell:ident) => {
+        $cell.measured = None;
+        $self.rev += 1;
     };
 }
 
@@ -466,6 +485,7 @@ impl Tree {
             columns: vec![Column::default()],
             cursor: None,
             edited: None,
+            reported_edit: None,
             editor: None,
             hovered: None,
             hovered_title: None,
@@ -475,6 +495,7 @@ impl Tree {
             last_click: None,
             rev: 0,
             measured_with: None,
+            measured_for: None,
             cache: LayoutCache::default(),
         }
     }
@@ -951,7 +972,7 @@ impl Tree {
         }
     }
 
-    cell_field!(cell_mode, set_cell_mode, mode: TreeCellMode);
+    cell_field!(cell_mode, set_cell_mode, mode: TreeCellMode, resizes);
     cell_field!(
         /// Whether the player can edit the text or toggle the check box.
         is_editable,
@@ -972,18 +993,20 @@ impl Tree {
         bg_color: Option<Color>
     );
     cell_field!(text_alignment, set_text_alignment, align: HAlign);
-    cell_field!(icon, set_icon, icon: Option<TextureId>);
+    cell_field!(icon, set_icon, icon: Option<TextureId>, resizes);
     cell_field!(
         icon_region,
         /// The part of the texture the icon shows, `[u0, v0, u1, v1]`.
         set_icon_region,
-        icon_region: [f32; 4]
+        icon_region: [f32; 4],
+        resizes
     );
     cell_field!(
         icon_max_width,
         /// Icons wider than this are scaled down; 0 for no limit.
         set_icon_max_width,
-        icon_max_width: f32
+        icon_max_width: f32,
+        resizes
     );
     cell_field!(icon_modulate, set_icon_modulate, icon_modulate: Color);
 
@@ -1073,7 +1096,16 @@ impl Tree {
         for item in self.slots.iter_mut().filter_map(|s| s.item.as_mut()) {
             item.cells.resize_with(n, Cell::default);
         }
-        self.cursor = self.cursor.map(|(i, c)| (i, c.min(n - 1)));
+        if let Some((item, column)) = self.cursor
+            && column >= n
+        {
+            // The cursor stays on its item; in single mode it is the selection.
+            self.cursor = Some((item, n - 1));
+            if self.select_mode == TreeSelectMode::Single {
+                self.cursor = None;
+                self.set_selected(item, n - 1);
+            }
+        }
         if self.edited.is_some_and(|(_, c)| c >= n) {
             self.edited = None;
             self.editor = None;
@@ -1303,12 +1335,13 @@ impl Tree {
         }
     }
 
-    /// Adds every selectable cell of the rows from the cursor to `id`.
-    fn select_range(&mut self, id: TreeItemId, out: &mut Signals) {
+    /// Adds every selectable cell of the rows from the cursor to `id`, or
+    /// selects only the clicked cell if the cursor's row does not show.
+    fn select_range(&mut self, id: TreeItemId, column: usize, out: &mut Signals) {
         let l = self.layout();
         let ends = self.cursor.and_then(|c| l.row(c.0)).zip(l.row(id));
         let Some((a, b)) = ends else {
-            return;
+            return self.select_single(id, column, out);
         };
         for row in &l.rows[a.min(b)..=a.max(b)] {
             let item = self.item_mut(row.id).expect("shown");
@@ -1334,13 +1367,22 @@ impl Tree {
     // Editing
     // ------------------------------------------------------------------
 
-    /// The item edited last, or being edited (Godot's `get_edited`).
+    /// The item edited last, or being edited (Godot's `get_edited`). While
+    /// `item_edited` is handled, the item that signal is about.
     pub fn edited(&self) -> Option<TreeItemId> {
-        self.edited.map(|e| e.0)
+        self.edited_cell().map(|e| e.0)
     }
 
     pub fn edited_column(&self) -> Option<usize> {
-        self.edited.map(|e| e.1)
+        self.edited_cell().map(|e| e.1)
+    }
+
+    fn edited_cell(&self) -> Option<(TreeItemId, usize)> {
+        match self.reported_edit {
+            // Another handler may have removed it.
+            Some((item, column)) => self.cell(item, column).map(|_| (item, column)),
+            None => self.edited,
+        }
     }
 
     /// The line editor over the cell being edited, if any.
@@ -1364,20 +1406,20 @@ impl Tree {
             TreeCellMode::Check => {
                 let on = !c.checked;
                 self.set_checked(id, column, on);
-                self.edited = Some((id, column));
-                out.push(("item_edited", vec![]));
+                (self.edited, self.reported_edit) = (Some((id, column)), None);
+                out.push(item_edited(id, column));
             }
             TreeCellMode::String => {
                 if self.layout().row(id).is_none() {
                     return false;
                 }
                 let mut e = LineEdit::new(Vec2::ZERO);
-                e.text = self.text(id, column).to_owned();
+                e.text = one_line(self.text(id, column));
                 e.font = self.font;
                 e.font_size = self.font_size;
                 e.editing = true;
                 e.select_all();
-                self.edited = Some((id, column));
+                (self.edited, self.reported_edit) = (Some((id, column)), None);
                 self.editor = Some(Box::new(e));
                 self.show_cell(id, Some(column), false);
                 let rect = self.editor_rect(&self.layout());
@@ -1392,8 +1434,11 @@ impl Tree {
     /// Closes the line editor, keeping what was typed.
     fn commit_edit(&mut self, out: &mut Signals) {
         if let (Some(e), Some((id, column))) = (self.editor.take(), self.edited) {
-            self.set_text(id, column, e.text());
-            out.push(("item_edited", vec![]));
+            // Line breaks the editor could not show stay if nothing was typed.
+            if e.text() != one_line(self.text(id, column)) {
+                self.set_text(id, column, e.text());
+            }
+            out.push(item_edited(id, column));
         }
     }
 
@@ -1419,8 +1464,8 @@ impl Tree {
         )
     }
 
-    fn layout(&self) -> Rc<Layout> {
-        let key = LayoutKey {
+    fn layout_key(&self) -> LayoutKey {
+        LayoutKey {
             rev: self.rev,
             size: self.size,
             margins: self.stylebox.content_margins,
@@ -1434,7 +1479,11 @@ impl Tree {
                 self.scroll_horizontal_enabled,
                 self.scroll_vertical_enabled,
             ],
-        };
+        }
+    }
+
+    fn layout(&self) -> Rc<Layout> {
+        let key = self.layout_key();
         let mut cache = self.cache.0.borrow_mut();
         match &*cache {
             Some(l) if l.key == key => l.clone(),
@@ -1442,30 +1491,10 @@ impl Tree {
         }
     }
 
-    fn build_layout(&self, key: LayoutKey) -> Layout {
-        let n = self.columns.len();
-        let mut rows = Vec::new();
-        let mut row_of = vec![u32::MAX; self.slots.len()];
-        let mut unmeasured = self.measured_with != Some(self.fonts_key());
-        let line = self.line_height();
-
-        // The narrowest each column can be.
-        let mut widths: Vec<f32> = self
-            .columns
-            .iter()
-            .map(|c| {
-                if !self.column_titles_visible {
-                    return c.custom_minimum_width;
-                }
-                unmeasured |= c.title_width.is_none();
-                let title = c.title_width.unwrap_or(0.0) + 2.0 * TITLE_PAD;
-                c.custom_minimum_width.max(title.ceil())
-            })
-            .collect();
-
-        // The shown items, from top to bottom.
-        let mut y = 0.0;
-        let mut depth = 0;
+    /// The items that have a row, from top to bottom, and their depths.
+    fn shown_items(&self) -> Vec<(TreeItemId, usize)> {
+        let mut out = Vec::new();
+        let mut depth = 0usize;
         let mut at = match self.root {
             Some(r) if self.hide_root && self.is_item_visible(r) => self.first_child(r),
             root => root,
@@ -1473,24 +1502,7 @@ impl Tree {
         while let Some(id) = at {
             let item = self.item(id).expect("linked");
             if item.visible {
-                let mut height = line.max(item.custom_minimum_height);
-                for (i, c) in item.cells.iter().enumerate() {
-                    unmeasured |= c.measured.is_none();
-                    let icon = c.measured.map_or(0.0, |m| m.1.y);
-                    height = height.max(icon.ceil());
-                    if !self.columns[i].clip_content {
-                        widths[i] = widths[i].max(self.cell_width(item, i, depth).ceil());
-                    }
-                }
-                height += self.v_separation;
-                row_of[id.index as usize] = rows.len() as u32;
-                rows.push(Row {
-                    id,
-                    depth,
-                    y,
-                    height,
-                });
-                y += height;
+                out.push((id, depth));
                 if !item.collapsed && item.first.is_some() {
                     at = item.first;
                     depth += 1;
@@ -1508,6 +1520,53 @@ impl Tree {
                 from = self.parent(f);
                 depth = depth.saturating_sub(1);
             }
+        }
+        out
+    }
+
+    fn build_layout(&self, key: LayoutKey) -> Layout {
+        let n = self.columns.len();
+        let line = self.line_height();
+
+        // The narrowest each column can be.
+        let mut widths: Vec<f32> = self
+            .columns
+            .iter()
+            .map(|c| {
+                if !self.column_titles_visible {
+                    return c.custom_minimum_width;
+                }
+                let title = c.title_width.unwrap_or(0.0) + 2.0 * TITLE_PAD;
+                c.custom_minimum_width.max(title.ceil())
+            })
+            .collect();
+
+        let shown = self.shown_items();
+        let mut rows = Vec::with_capacity(shown.len());
+        let mut row_of = vec![u32::MAX; self.slots.len()];
+        let mut y = 0.0;
+        for (id, depth) in shown {
+            let item = self.item(id).expect("shown");
+            let mut height = line.max(item.custom_minimum_height);
+            for (i, c) in item.cells.iter().enumerate() {
+                let m = c.measured.unwrap_or_default();
+                height = height.max(m.icon.y.ceil());
+                if c.mode != TreeCellMode::Icon {
+                    height = height.max((line + m.more_lines).ceil());
+                }
+                if !self.columns[i].clip_content {
+                    widths[i] = widths[i].max(self.cell_width(item, i, depth).ceil());
+                }
+            }
+            height += self.v_separation;
+            row_of[id.index as usize] = rows.len() as u32;
+            rows.push(Row {
+                id,
+                depth,
+                y,
+                height,
+            });
+            y += height;
         }
 
         let [left, top, right, bottom] = self.stylebox.content_margins.unwrap_or_default();
@@ -1535,17 +1594,17 @@ impl Tree {
 
         // Expanding columns share what is left, by ratio.
         let free = (view.x - needed).max(0.0);
-        let ratios: u32 = self
+        let ratios: f32 = self
             .columns
             .iter()
             .filter(|c| c.expand)
-            .map(|c| c.expand_ratio)
+            .map(|c| c.expand_ratio as f32)
             .sum();
         let mut x = 0.0;
         let mut columns = Vec::with_capacity(n);
         for (c, w) in self.columns.iter().zip(widths) {
-            let share = if c.expand && ratios > 0 {
-                free * c.expand_ratio as f32 / ratios as f32
+            let share = if c.expand && ratios > 0.0 {
+                free * (c.expand_ratio as f32 / ratios)
             } else {
                 0.0
             };
@@ -1562,7 +1621,6 @@ impl Tree {
             content: Vec2::new(x, y),
             view: Rect2::new(Vec2::new(left, top + title_height), view),
             titles: Rect2::new(Vec2::new(left, top), Vec2::new(inner.x, title_height)),
-            unmeasured,
         }
     }
 
@@ -1582,29 +1640,30 @@ impl Tree {
     /// The room a cell needs to show everything.
     fn cell_width(&self, item: &Item, column: usize, depth: usize) -> f32 {
         let c = &item.cells[column];
-        let (text, icon) = c.measured.unwrap_or_default();
+        let m = c.measured.unwrap_or_default();
         let sep = self.h_separation;
         let mut w = self.lead(item, column, depth) + sep;
         if c.mode == TreeCellMode::Check {
             w += self.check_size() + sep;
         }
-        if icon.x > 0.0 {
-            w += icon.x + sep;
+        if m.icon.x > 0.0 {
+            w += m.icon.x + sep;
         }
         if c.mode != TreeCellMode::Icon {
-            w += text;
+            w += m.text_width;
         }
         w
     }
 
     /// Whether [`Tree::measure`] has something to do.
     fn needs_measuring(&self) -> bool {
-        self.layout().unmeasured
+        self.measured_for.as_ref() != Some(&self.layout_key())
     }
 
     /// Finds the size of shown texts and icons that changed.
     fn measure(&mut self, fonts: &mut crate::Fonts, textures: &crate::Textures) {
         let key = self.fonts_key();
+        let mut changed = false;
         if self.measured_with != Some(key) {
             for item in self.slots.iter_mut().filter_map(|s| s.item.as_mut()) {
                 for c in &mut item.cells {
@@ -1617,21 +1676,21 @@ impl Tree {
             self.measured_with = Some(key);
         }
         let (font, size, title_font, title_size) = key;
-        for c in &mut self.columns {
-            c.title_width
-                .get_or_insert_with(|| fonts.measure(title_font, &c.title, title_size).x);
+        for c in self.columns.iter_mut().filter(|c| c.title_width.is_none()) {
+            c.title_width = Some(fonts.measure(title_font, &c.title, title_size).x);
+            changed = true;
         }
-        let l = self.layout();
-        for row in &l.rows {
-            for c in &mut self.item_mut(row.id).expect("shown").cells {
+        for (id, _) in self.shown_items() {
+            for c in &mut self.item_mut(id).expect("shown").cells {
                 if c.measured.is_some() {
                     continue;
                 }
                 let text = if c.text.is_empty() {
-                    0.0
+                    Vec2::ZERO
                 } else {
-                    fonts.measure(font, &c.text, size).x
+                    fonts.measure(font, &c.text, size)
                 };
+                let lines = c.text.split('\n').count() as f32;
                 let icon = c.icon.and_then(|t| textures.size(t)).map(|(w, h)| {
                     let [u0, v0, u1, v1] = c.icon_region;
                     let s = Vec2::new(w as f32 * (u1 - u0).abs(), h as f32 * (v1 - v0).abs());
@@ -1641,10 +1700,18 @@ impl Tree {
                         s
                     }
                 });
-                c.measured = Some((text, icon.unwrap_or_default()));
+                c.measured = Some(Measured {
+                    text_width: text.x,
+                    more_lines: text.y / lines * (lines - 1.0),
+                    icon: icon.unwrap_or_default(),
+                });
+                changed = true;
             }
         }
-        self.rev += 1;
+        if changed {
+            self.rev += 1;
+        }
+        self.measured_for = Some(self.layout_key());
     }
 
     /// The scroll offset, kept inside the content.
@@ -1730,7 +1797,7 @@ impl Tree {
             x += s + sep;
             b
         });
-        let size = c.measured.map_or(Vec2::ZERO, |m| m.1);
+        let size = c.measured.unwrap_or_default().icon;
         let icon = (size.x > 0.0).then(|| {
             if c.mode == TreeCellMode::Icon {
                 return middle(
@@ -1844,8 +1911,13 @@ impl Tree {
             r.position.x -= before;
             r.size.x += before;
         }
-        // Narrow cells still get a usable field.
-        r.size.x = r.size.x.max(48.0);
+        // Narrow cells still get a usable field, inside the content.
+        if r.size.x < 48.0 {
+            r.size.x = 48.0;
+            let left = l.view.position.x - self.offset(l).x;
+            let right = left + l.content.x.max(l.view.size.x);
+            r.position.x = r.position.x.min(right - 48.0).max(left);
+        }
         Some(r)
     }
 
@@ -1948,9 +2020,22 @@ impl Tree {
                         self.text_color
                     };
                     // A text that does not fit loses its end, however aligned.
-                    let fits = c.measured.is_none_or(|m| m.0 <= g.text.size.x);
+                    let mut clip = clip.intersection(&g.text);
+                    // Texts are drawn over all boxes, the line editor's too, so
+                    // those beside a narrow edited cell end or start at it.
+                    if let Some(e) = editor.filter(|_| self.edited.is_some_and(|c| c.0 == row.id)) {
+                        let (mut from, mut to) = (clip.position.x, clip.end().x);
+                        if self.edited.is_some_and(|c| c.1 > n) {
+                            to = to.min(e.position.x);
+                        } else {
+                            from = from.max(e.end().x);
+                        }
+                        clip.position.x = from;
+                        clip.size.x = to - from;
+                    }
+                    let fits = c.measured.is_none_or(|m| m.text_width <= g.text.size.x);
                     push(
-                        &clip.intersection(&g.text),
+                        &clip,
                         TreeShape::Text {
                             rect: g.text,
                             text: c.text.clone(),
@@ -2080,7 +2165,52 @@ impl Tree {
     }
 }
 
+/// A field of [`Tree::style_items`].
+#[cfg(feature = "scene")]
+pub(crate) enum StyleField<'a> {
+    Color(&'a mut Color),
+    Number(&'a mut f32),
+    Box(&'a mut StyleBox),
+}
+
 impl Tree {
+    /// A tree without items that looks the same: what themes work on, so that
+    /// applying them does not copy the items.
+    pub(crate) fn look(&self) -> Tree {
+        let mut t = Tree::new(self.size);
+        t.restore_theme(self);
+        t
+    }
+
+    /// The parts of the look scene files keep in `tree_style`, by the names of
+    /// their theme items (the others have fields of their own there).
+    #[cfg(feature = "scene")]
+    pub(crate) fn style_items(&mut self) -> Vec<(&'static str, StyleField<'_>)> {
+        use StyleField::{Box, Color, Number};
+        vec![
+            ("font_hovered_color", Color(&mut self.hovered_text_color)),
+            ("font_selected_color", Color(&mut self.selected_text_color)),
+            ("title_button_color", Color(&mut self.title_color)),
+            ("guide_color", Color(&mut self.guide_color)),
+            (
+                "relationship_line_color",
+                Color(&mut self.relationship_line_color),
+            ),
+            ("title_button_font_size", Number(&mut self.title_font_size)),
+            ("h_separation", Number(&mut self.h_separation)),
+            ("v_separation", Number(&mut self.v_separation)),
+            ("item_margin", Number(&mut self.item_margin)),
+            ("panel", Box(&mut self.stylebox)),
+            ("selected", Box(&mut self.selected_style)),
+            ("hovered", Box(&mut self.hovered_style)),
+            ("cursor", Box(&mut self.cursor_style)),
+            ("cursor_unfocused", Box(&mut self.cursor_unfocused_style)),
+            ("title_button_normal", Box(&mut self.title_style)),
+            ("title_button_hover", Box(&mut self.title_hover_style)),
+            ("title_button_pressed", Box(&mut self.title_pressed_style)),
+        ]
+    }
+
     /// Takes the fields themes can change from `o` (the control before themes).
     pub(crate) fn restore_theme(&mut self, o: &Tree) {
         self.font = o.font;
@@ -2113,6 +2243,16 @@ impl Tree {
 fn multi_selected(id: TreeItemId, column: usize, on: bool) -> (&'static str, Vec<Variant>) {
     let args = vec![id.into(), Variant::Int(column as i64), Variant::Bool(on)];
     ("multi_selected", args)
+}
+
+/// `item_edited` about a cell (see [`Signals`]).
+fn item_edited(id: TreeItemId, column: usize) -> (&'static str, Vec<Variant>) {
+    ("item_edited", vec![id.into(), Variant::Int(column as i64)])
+}
+
+/// A text as the line editor shows it.
+fn one_line(text: &str) -> String {
+    text.replace(['\n', '\r'], " ")
 }
 
 fn in_rect(r: &Rect2, p: Vec2) -> bool {
@@ -2208,7 +2348,12 @@ impl SceneTree {
         let mut signals = Vec::new();
         let result = f(self.tree_view_mut(id)?, &mut signals);
         for (name, args) in signals {
-            self.emit_signal(id, name, args);
+            match args[..] {
+                [Variant::Int(item), Variant::Int(column)] if name == "item_edited" => {
+                    self.emit_item_edited(id, (item.into(), column as usize));
+                }
+                _ => self.emit_signal(id, name, args),
+            }
         }
         Some(result)
     }
@@ -2321,12 +2466,20 @@ impl SceneTree {
             self.input.is_key_pressed(Key::LeftShift) || self.input.is_key_pressed(Key::RightShift);
         for id in ids.into_iter().rev() {
             let visible = self.is_visible_in_tree(id);
-            // Losing focus or being hidden ends an edit, keeping its text.
-            let editing = self.tree_view(id).expect("filtered").editor.is_some();
-            if editing && (self.focused != Some(id) || !visible) {
+            // Losing focus or being hidden (the tree, or only the row) ends an
+            // edit, keeping its text.
+            let t = self.tree_view(id).expect("filtered");
+            let editing = t.editor.is_some();
+            if editing
+                && (self.focused != Some(id) || !visible || t.editor_rect(&t.layout()).is_none())
+            {
                 self.change_tree(id, |t, out| t.commit_edit(out));
             }
             if !visible {
+                // Nothing is hovered, held or half clicked when it shows again.
+                let t = self.tree_view_mut(id).expect("filtered");
+                (t.hovered, t.hovered_title, t.pressed_title) = (None, None, None);
+                (t.dragged_bar, t.last_click) = (None, None);
                 continue;
             }
             self.measure_tree(id);
@@ -2499,7 +2652,7 @@ impl SceneTree {
                 if multi && left && ctrl {
                     t.toggle_selected(item, column, out);
                 } else if multi && left && shift && t.cursor.is_some_and(|c| c.0 != item) {
-                    t.select_range(item, out);
+                    t.select_range(item, column, out);
                 } else if left || !t.is_selected(item, column) {
                     // The right button keeps a selection it lands on.
                     t.select_single(item, column, out);
@@ -2532,7 +2685,10 @@ impl SceneTree {
         let now = self.time();
         let t = self.tree_view_mut(id).expect("a tree");
         let l = t.layout();
-        let (Some(rect), Some(mut e)) = (t.editor_rect(&l), t.editor.take()) else {
+        let Some(rect) = t.editor_rect(&l) else {
+            return;
+        };
+        let Some(mut e) = t.editor.take() else {
             return;
         };
         e.size = rect.size;
