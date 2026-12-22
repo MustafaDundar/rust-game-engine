@@ -2,12 +2,16 @@
 //!
 //! Glyphs are rasterized on the CPU with [fontdue] the first time they are
 //! used, packed into a single atlas texture and drawn as textured quads.
+//! Fonts from [`Fonts::msdf`] draw with distance fields instead, which stay
+//! sharp when the camera zooms in.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use glam::Vec2;
 
-use crate::{TextureId, Textures};
+use crate::msdf::{self, MSDF_SIZE};
+use crate::{DrawShape, TextureId, Textures};
 
 /// Handle to a loaded font. [`FontId::DEFAULT`] is the built-in Fira Sans.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -33,6 +37,8 @@ pub enum HAlign {
 const DEFAULT_FONT: &[u8] = include_bytes!("../assets/fonts/FiraSans-Regular.ttf");
 const ATLAS_SIZE: u32 = 1024;
 const PADDING: u32 = 1;
+/// Distance field atlases to fill before starting over.
+const MAX_MSDF_ATLASES: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
 struct Glyph {
@@ -41,6 +47,7 @@ struct Glyph {
     /// From the pen position on the baseline to the bitmap's top-left corner.
     offset: Vec2,
     advance: f32,
+    atlas: u32,
 }
 
 /// A glyph placed relative to the label origin, ready to draw.
@@ -50,11 +57,16 @@ pub struct PlacedGlyph {
     pub position: Vec2,
     pub size: Vec2,
     pub uv: [f32; 4],
+    /// Which atlas `uv` is about: 0 for ordinary glyphs, the others hold
+    /// distance fields (see [`Fonts::glyph_source`]).
+    pub atlas: u32,
 }
 
 /// Simple shelf packer over an RGBA atlas.
 struct Atlas {
     texture: Option<TextureId>,
+    /// Holds distances rather than colors.
+    linear: bool,
     pixels: Vec<u8>,
     cursor_x: u32,
     cursor_y: u32,
@@ -63,9 +75,10 @@ struct Atlas {
 }
 
 impl Atlas {
-    fn new() -> Self {
+    fn new(linear: bool) -> Self {
         Self {
             texture: None,
+            linear,
             pixels: vec![0; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize],
             cursor_x: PADDING,
             cursor_y: PADDING,
@@ -104,6 +117,47 @@ impl Atlas {
         self.dirty = true;
     }
 
+    fn blit_rgba(&mut self, x: u32, y: u32, w: u32, h: u32, pixels: &[u8]) {
+        let bytes = (w * 4) as usize;
+        for (row, line) in pixels.chunks_exact(bytes).take(h as usize).enumerate() {
+            let i = (((y + row as u32) * ATLAS_SIZE + x) * 4) as usize;
+            self.pixels[i..i + bytes].copy_from_slice(line);
+        }
+        self.dirty = true;
+    }
+
+    /// Texture coordinates of a region.
+    fn uv(x: u32, y: u32, w: u32, h: u32) -> [f32; 4] {
+        let s = ATLAS_SIZE as f32;
+        [
+            x as f32 / s,
+            y as f32 / s,
+            (x + w) as f32 / s,
+            (y + h) as f32 / s,
+        ]
+    }
+
+    /// The atlas texture, created on first use.
+    fn texture(&mut self, textures: &mut Textures) -> TextureId {
+        *self.texture.get_or_insert_with(|| {
+            let empty = vec![0; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize];
+            if self.linear {
+                textures.create_linear(ATLAS_SIZE, ATLAS_SIZE, empty, false)
+            } else {
+                textures.create_rgba(ATLAS_SIZE, ATLAS_SIZE, empty, false)
+            }
+        })
+    }
+
+    /// Uploads the atlas if glyphs were added since the last time.
+    fn flush(&mut self, textures: &mut Textures) {
+        if self.dirty {
+            let id = self.texture(textures);
+            textures.update_rgba(id, ATLAS_SIZE, ATLAS_SIZE, self.pixels.clone(), false);
+            self.dirty = false;
+        }
+    }
+
     fn clear(&mut self) {
         self.pixels.fill(0);
         self.cursor_x = PADDING;
@@ -113,22 +167,44 @@ impl Atlas {
     }
 }
 
+/// What a [`FontId`] stands for.
+enum Entry {
+    Font {
+        /// `None` until first used (the default font is parsed lazily).
+        font: Option<Box<fontdue::Font>>,
+        /// The font file: distance fields are made from its outlines.
+        bytes: Cow<'static, [u8]>,
+    },
+    /// Another font drawn with distance fields.
+    Msdf(FontId),
+}
+
 /// Loaded fonts plus the shared glyph atlas. Lives in [`crate::SceneTree::fonts`].
 pub struct Fonts {
-    /// `None` until first used (the default font is parsed lazily).
-    fonts: Vec<Option<fontdue::Font>>,
+    fonts: Vec<Entry>,
     paths: HashMap<std::path::PathBuf, FontId>,
     glyphs: HashMap<(FontId, char, u32), Glyph>,
     atlas: Atlas,
+    /// Distance fields by font and glyph index, at [`MSDF_SIZE`].
+    fields: HashMap<(FontId, u16), Glyph>,
+    msdf_atlases: Vec<Atlas>,
+    /// The one being filled.
+    msdf_current: usize,
 }
 
 impl Default for Fonts {
     fn default() -> Self {
         Self {
-            fonts: vec![None],
+            fonts: vec![Entry::Font {
+                font: None,
+                bytes: Cow::Borrowed(DEFAULT_FONT),
+            }],
             paths: HashMap::new(),
             glyphs: HashMap::new(),
-            atlas: Atlas::new(),
+            atlas: Atlas::new(false),
+            fields: HashMap::new(),
+            msdf_atlases: Vec::new(),
+            msdf_current: 0,
         }
     }
 }
@@ -138,6 +214,7 @@ impl std::fmt::Debug for Fonts {
         f.debug_struct("Fonts")
             .field("fonts", &self.fonts.len())
             .field("cached_glyphs", &self.glyphs.len())
+            .field("cached_fields", &self.fields.len())
             .finish()
     }
 }
@@ -147,8 +224,60 @@ impl Fonts {
     pub fn load_bytes(&mut self, bytes: &[u8]) -> Result<FontId, String> {
         let font = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
             .map_err(str::to_owned)?;
-        self.fonts.push(Some(font));
+        self.fonts.push(Entry::Font {
+            font: Some(Box::new(font)),
+            bytes: Cow::Owned(bytes.to_vec()),
+        });
         Ok(FontId((self.fonts.len() - 1) as u32))
+    }
+
+    /// A variant of a loaded font (or of [`FontId::DEFAULT`]) that draws with
+    /// multichannel signed distance fields, like turning on Godot's
+    /// `multichannel_signed_distance_field` font import option: its text
+    /// stays sharp at any camera zoom, scale and font size. Use it for text
+    /// in the world, and the font itself for a HUD. The same font always
+    /// gives the same variant.
+    pub fn msdf(&mut self, font: FontId) -> FontId {
+        if self.is_msdf(font) {
+            return font;
+        }
+        let base = self.base(font);
+        let known = self
+            .fonts
+            .iter()
+            .position(|e| matches!(e, Entry::Msdf(b) if *b == base));
+        let index = known.unwrap_or_else(|| {
+            self.fonts.push(Entry::Msdf(base));
+            self.fonts.len() - 1
+        });
+        FontId(index as u32)
+    }
+
+    /// Whether a font draws with distance fields (see [`Self::msdf`]).
+    pub fn is_msdf(&self, font: FontId) -> bool {
+        matches!(self.fonts.get(font.0 as usize), Some(Entry::Msdf(_)))
+    }
+
+    /// The font an MSDF variant was made from; other fonts are their own.
+    fn base(&self, font: FontId) -> FontId {
+        match self.fonts.get(font.0 as usize) {
+            Some(Entry::Msdf(base)) => *base,
+            Some(Entry::Font { .. }) => font,
+            None => {
+                log::warn!("unknown {font:?}, using the default font");
+                FontId::DEFAULT
+            }
+        }
+    }
+
+    /// The size glyphs are laid out at: whole pixels for ordinary fonts,
+    /// which are rasterized at it, any size with distance fields.
+    fn layout_size(&self, font: FontId, size: f32) -> f32 {
+        if self.is_msdf(font) {
+            size.max(1.0)
+        } else {
+            size.round().max(1.0)
+        }
     }
 
     /// Loads a `.ttf` / `.otf` file.
@@ -163,8 +292,12 @@ impl Fonts {
         Ok(id)
     }
 
-    /// The file a font was loaded from.
+    /// The file a font (or the font of an MSDF variant) was loaded from.
     pub fn path_of(&self, id: FontId) -> Option<&std::path::Path> {
+        let id = match self.fonts.get(id.0 as usize) {
+            Some(Entry::Msdf(base)) => *base,
+            _ => id,
+        };
         self.paths
             .iter()
             .find(|(_, f)| **f == id)
@@ -172,20 +305,15 @@ impl Fonts {
     }
 
     fn font(&mut self, id: FontId) -> &fontdue::Font {
-        let index = if (id.0 as usize) < self.fonts.len() {
-            id.0 as usize
-        } else {
-            log::warn!("unknown {id:?}, using the default font");
-            0
+        let base = self.base(id);
+        let Entry::Font { font, bytes } = &mut self.fonts[base.0 as usize] else {
+            unreachable!("variants are made of fonts")
         };
-        if index == 0 && self.fonts[0].is_none() {
-            let font = fontdue::Font::from_bytes(DEFAULT_FONT, fontdue::FontSettings::default())
-                .expect("bundled font is valid");
-            self.fonts[0] = Some(font);
-        }
-        self.fonts[index]
-            .as_ref()
-            .expect("fonts other than the default are loaded eagerly")
+        font.get_or_insert_with(|| {
+            let font = fontdue::Font::from_bytes(&bytes[..], fontdue::FontSettings::default())
+                .expect("only the bundled font is parsed late, and it is valid");
+            Box::new(font)
+        })
     }
 
     /// Distance between two baselines.
@@ -206,20 +334,21 @@ impl Fonts {
         size: f32,
         oversample: f32,
     ) -> (f32, Option<PlacedGlyph>) {
-        let k = oversample.clamp(0.25, 8.0);
-        let px = (size.round() * k).round().max(1.0) as u32;
+        let (px, k) = self.raster_size(font, size, oversample);
         let g = self.glyph(font, ch, px);
         let quad = (g.size != Vec2::ZERO).then(|| PlacedGlyph {
             position: g.offset / k,
             size: g.size / k,
             uv: g.uv,
+            atlas: g.atlas,
         });
         (g.advance / k, quad)
     }
 
     /// Kerning between two characters at `size`.
     pub fn kerning(&mut self, font: FontId, a: char, b: char, size: f32) -> f32 {
-        self.kern(font, a, b, size.round().max(1.0))
+        let size = self.layout_size(font, size);
+        self.kern(font, a, b, size)
     }
 
     /// Distance from the top of a line to its baseline.
@@ -230,7 +359,106 @@ impl Fonts {
             .unwrap_or(size * 0.8)
     }
 
-    fn glyph(&mut self, font: FontId, ch: char, px: u32) -> Glyph {
+    /// Pixels per em to get glyphs at, and how many times larger than `size`
+    /// that is. Distance fields have no use for oversampling.
+    fn raster_size(&self, font: FontId, size: f32, oversample: f32) -> (f32, f32) {
+        if self.is_msdf(font) {
+            return (self.layout_size(font, size), 1.0);
+        }
+        let k = oversample.clamp(0.25, 8.0);
+        ((size.round() * k).round().max(1.0), k)
+    }
+
+    fn glyph(&mut self, font: FontId, ch: char, px: f32) -> Glyph {
+        if self.is_msdf(font) {
+            self.msdf_glyph(font, ch, px)
+        } else {
+            self.raster_glyph(font, ch, px as u32)
+        }
+    }
+
+    fn advance(&mut self, font: FontId, ch: char, px: f32) -> f32 {
+        if self.is_msdf(font) {
+            // Measuring doesn't need the distance field.
+            self.font(font).metrics(ch, px).advance_width
+        } else {
+            self.glyph(font, ch, px).advance
+        }
+    }
+
+    /// A glyph of an MSDF font at any size: its distance field, scaled.
+    fn msdf_glyph(&mut self, font: FontId, ch: char, px: f32) -> Glyph {
+        let base = self.base(font);
+        let f = self.font(base);
+        let index = f.lookup_glyph_index(ch);
+        let advance = f.metrics_indexed(index, px).advance_width;
+        let field = match self.fields.get(&(base, index)) {
+            Some(g) => *g,
+            None => {
+                let g = self.make_field(base, index);
+                self.fields.insert((base, index), g);
+                g
+            }
+        };
+        let k = px / MSDF_SIZE;
+        Glyph {
+            size: field.size * k,
+            offset: field.offset * k,
+            advance,
+            ..field
+        }
+    }
+
+    /// Makes a glyph's distance field and puts it into an atlas.
+    fn make_field(&mut self, base: FontId, index: u16) -> Glyph {
+        let empty = Glyph {
+            uv: [0.0; 4],
+            size: Vec2::ZERO,
+            offset: Vec2::ZERO,
+            advance: 0.0,
+            atlas: 0,
+        };
+        let Some(Entry::Font { bytes, .. }) = self.fonts.get(base.0 as usize) else {
+            return empty;
+        };
+        let Some(field) = msdf::generate(bytes, index) else {
+            return empty;
+        };
+        let (w, h) = (field.width, field.height);
+        if self.msdf_atlases.is_empty() {
+            self.msdf_atlases.push(Atlas::new(true));
+        }
+        let mut slot = self.msdf_atlases[self.msdf_current].allocate(w, h);
+        if slot.is_none() {
+            // On to the next atlas.
+            self.msdf_current += 1;
+            if self.msdf_current == MAX_MSDF_ATLASES {
+                // Start over, like the ordinary atlas.
+                log::debug!("distance field atlases full, clearing");
+                self.msdf_atlases.iter_mut().for_each(Atlas::clear);
+                self.fields.clear();
+                self.msdf_current = 0;
+            } else if self.msdf_current == self.msdf_atlases.len() {
+                self.msdf_atlases.push(Atlas::new(true));
+            }
+            slot = self.msdf_atlases[self.msdf_current].allocate(w, h);
+        }
+        let Some((x, y)) = slot else {
+            log::warn!("glyph {index} is too large for the distance field atlas");
+            return empty;
+        };
+        let atlas = &mut self.msdf_atlases[self.msdf_current];
+        atlas.blit_rgba(x, y, w, h, &field.pixels);
+        Glyph {
+            uv: Atlas::uv(x, y, w, h),
+            size: Vec2::new(w as f32, h as f32),
+            offset: Vec2::new(field.left as f32, field.top as f32),
+            advance: 0.0,
+            atlas: self.msdf_current as u32 + 1,
+        }
+    }
+
+    fn raster_glyph(&mut self, font: FontId, ch: char, px: u32) -> Glyph {
         if let Some(g) = self.glyphs.get(&(font, ch, px)) {
             return *g;
         }
@@ -241,6 +469,7 @@ impl Fonts {
             size: Vec2::new(w as f32, h as f32),
             offset: Vec2::new(metrics.xmin as f32, -(metrics.ymin as f32) - h as f32),
             advance: metrics.advance_width,
+            atlas: 0,
         };
         if w > 0 && h > 0 {
             let slot = self.atlas.allocate(w, h).or_else(|| {
@@ -253,13 +482,7 @@ impl Fonts {
             match slot {
                 Some((x, y)) => {
                     self.atlas.blit_coverage(x, y, w, h, &coverage);
-                    let s = ATLAS_SIZE as f32;
-                    glyph.uv = [
-                        x as f32 / s,
-                        y as f32 / s,
-                        (x + w) as f32 / s,
-                        (y + h) as f32 / s,
-                    ];
+                    glyph.uv = Atlas::uv(x, y, w, h);
                 }
                 None => {
                     log::warn!("glyph '{ch}' at {px}px is too large for the atlas");
@@ -275,14 +498,14 @@ impl Fonts {
         self.font(font).horizontal_kern(a, b, size).unwrap_or(0.0)
     }
 
-    fn line_width(&mut self, font: FontId, line: &str, px: u32) -> f32 {
+    fn line_width(&mut self, font: FontId, line: &str, px: f32) -> f32 {
         let mut width = 0.0;
         let mut prev = None;
         for ch in line.chars() {
             if let Some(p) = prev {
-                width += self.kern(font, p, ch, px as f32);
+                width += self.kern(font, p, ch, px);
             }
-            width += self.glyph(font, ch, px).advance;
+            width += self.advance(font, ch, px);
             prev = Some(ch);
         }
         width
@@ -290,14 +513,14 @@ impl Fonts {
 
     /// Size of the text block in pixels (width of the widest line × number of lines).
     pub fn measure(&mut self, font: FontId, text: &str, size: f32) -> Vec2 {
-        let px = size.round().max(1.0) as u32;
+        let px = self.layout_size(font, size);
         let mut width: f32 = 0.0;
         let mut lines = 0;
         for line in text.split('\n') {
             width = width.max(self.line_width(font, line, px));
             lines += 1;
         }
-        Vec2::new(width, lines as f32 * self.line_height(font, px as f32))
+        Vec2::new(width, lines as f32 * self.line_height(font, px))
     }
 
     /// Lays out `text` with the top of the first line at y = 0.
@@ -314,7 +537,8 @@ impl Fonts {
     /// Like [`Self::layout`], but rasterizes the glyphs `oversample` times
     /// larger. Used when the game is stretched (or on HiDPI screens) so text
     /// stays sharp instead of being scaled up from small glyphs. Positions and
-    /// sizes are still in game units.
+    /// sizes are still in game units. MSDF fonts are laid out at `size`
+    /// without rounding positions, so text can move and zoom smoothly.
     pub fn layout_scaled(
         &mut self,
         font: FontId,
@@ -323,10 +547,10 @@ impl Fonts {
         align: HAlign,
         oversample: f32,
     ) -> Vec<PlacedGlyph> {
-        let k = oversample.clamp(0.25, 8.0);
-        let px = (size.round() * k).round().max(1.0) as u32;
-        let ascent = self.ascent(font, px as f32);
-        let line_height = self.line_height(font, px as f32);
+        let (px, k) = self.raster_size(font, size, oversample);
+        let snap = !self.is_msdf(font);
+        let ascent = self.ascent(font, px);
+        let line_height = self.line_height(font, px);
         let mut out = Vec::with_capacity(text.len());
         for (i, line) in text.split('\n').enumerate() {
             let width = self.line_width(font, line, px);
@@ -339,15 +563,20 @@ impl Fonts {
             let mut prev = None;
             for ch in line.chars() {
                 if let Some(p) = prev {
-                    x += self.kern(font, p, ch, px as f32);
+                    x += self.kern(font, p, ch, px);
                 }
                 let g = self.glyph(font, ch, px);
                 if g.size != Vec2::ZERO {
-                    out.push(PlacedGlyph {
+                    let mut at = Vec2::new(x, baseline) + g.offset;
+                    if snap {
                         // Snap to whole (screen) pixels so text stays crisp.
-                        position: (Vec2::new(x, baseline) + g.offset).round() / k,
+                        at = at.round();
+                    }
+                    out.push(PlacedGlyph {
+                        position: at / k,
                         size: g.size / k,
                         uv: g.uv,
+                        atlas: g.atlas,
                     });
                 }
                 x += g.advance;
@@ -357,24 +586,29 @@ impl Fonts {
         out
     }
 
-    /// The atlas texture, created on first use.
+    /// The atlas texture of ordinary glyphs, created on first use.
     pub(crate) fn atlas_texture(&mut self, textures: &mut Textures) -> TextureId {
-        *self.atlas.texture.get_or_insert_with(|| {
-            textures.create_rgba(
-                ATLAS_SIZE,
-                ATLAS_SIZE,
-                vec![0; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize],
-                false,
-            )
-        })
+        self.atlas.texture(textures)
     }
 
-    /// Uploads the atlas if glyphs were added since the last frame.
+    /// The texture and the shape to draw a placed glyph with.
+    pub fn glyph_source(
+        &mut self,
+        glyph: &PlacedGlyph,
+        textures: &mut Textures,
+    ) -> (TextureId, DrawShape) {
+        let field = (glyph.atlas as usize).checked_sub(1);
+        match field.and_then(|i| self.msdf_atlases.get_mut(i)) {
+            Some(atlas) => (atlas.texture(textures), DrawShape::Msdf),
+            None => (self.atlas.texture(textures), DrawShape::Rect),
+        }
+    }
+
+    /// Uploads the atlases if glyphs were added since the last frame.
     pub(crate) fn flush(&mut self, textures: &mut Textures) {
-        if self.atlas.dirty {
-            let id = self.atlas_texture(textures);
-            textures.update_rgba(id, ATLAS_SIZE, ATLAS_SIZE, self.atlas.pixels.clone(), false);
-            self.atlas.dirty = false;
+        self.atlas.flush(textures);
+        for atlas in &mut self.msdf_atlases {
+            atlas.flush(textures);
         }
     }
 }

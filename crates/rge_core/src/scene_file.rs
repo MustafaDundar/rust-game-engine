@@ -532,6 +532,10 @@ fn dot() -> String {
 pub struct ThemeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_font: Option<String>,
+    /// Draws this theme's fonts (`default_font`, or the built-in one, and
+    /// `fonts`) with distance fields, like a node's `msdf`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msdf: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_font_size: Option<f32>,
     /// Variation → base type.
@@ -671,8 +675,8 @@ impl ThemeDesc {
         file: &str,
     ) -> Result<crate::Theme, SceneError> {
         let mut theme = crate::Theme::new();
-        if let Some(f) = &self.default_font {
-            theme.set_default_font(Some(load_font(tree, base, &Some(f.clone()))?));
+        if self.default_font.is_some() || self.msdf == Some(true) {
+            theme.set_default_font(Some(load_font(tree, base, &self.default_font, self.msdf)?));
         }
         if let Some(s) = self.default_font_size {
             theme.set_default_font_size(s);
@@ -691,7 +695,11 @@ impl ThemeDesc {
                 theme.set_font_size(name, ty, *s);
             }
             for (name, f) in &items.fonts {
-                theme.set_font(name, ty, load_font(tree, base, &Some(f.clone()))?);
+                theme.set_font(
+                    name,
+                    ty,
+                    load_font(tree, base, &Some(f.clone()), self.msdf)?,
+                );
             }
             for (name, b) in &items.styleboxes {
                 theme.set_stylebox(name, ty, b.to_stylebox(file)?);
@@ -1053,6 +1061,10 @@ pub struct NodeDesc {
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
+    /// Draws the font (or the default one) with distance fields, sharp at any
+    /// zoom: Godot's `multichannel_signed_distance_field` import option.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msdf: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
     /// `"left"`, `"center"` or `"right"`.
@@ -2028,7 +2040,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
         },
         "Label" => NodeKind::Label {
             text: d.text.clone().unwrap_or_default(),
-            font: load_font(tree, base, &d.font)?,
+            font: load_font(tree, base, &d.font, d.msdf)?,
             font_size: d.font_size.unwrap_or(16.0),
             color: color(&d.color, Color::WHITE)?,
             align: parse_align(d.align.as_deref()),
@@ -2041,7 +2053,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             l.set_text(d.text.as_deref().unwrap_or(""));
             l.fit_content = d.fit_content.unwrap_or(false);
             l.autowrap = d.autowrap.unwrap_or(true);
-            l.font = load_font(tree, base, &d.font)?;
+            l.font = load_font(tree, base, &d.font, d.msdf)?;
             l.font_size = d.font_size.unwrap_or(16.0);
             l.default_color = color(&d.color, Color::WHITE)?;
             l.horizontal_alignment = parse_align(d.align.as_deref());
@@ -2068,7 +2080,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 unreachable!("Node::button builds a Button")
             };
             b.text = d.text.clone().unwrap_or_default();
-            b.font = load_font(tree, base, &d.font)?;
+            b.font = load_font(tree, base, &d.font, d.msdf)?;
             b.font_size = d.font_size.unwrap_or(b.font_size);
             b.color = color(&d.color, b.color)?;
             b.text_color = color(&d.text_color, b.text_color)?;
@@ -2314,7 +2326,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             }
             o.allow_reselect = d.allow_reselect.unwrap_or(false);
             o.disabled = d.disabled.unwrap_or(false);
-            o.font = load_font(tree, base, &d.font)?;
+            o.font = load_font(tree, base, &d.font, d.msdf)?;
             o.font_size = d.font_size.unwrap_or(o.font_size);
             o.color = color(&d.color, o.color)?;
             o.text_color = color(&d.text_color, o.text_color)?;
@@ -2336,7 +2348,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             l.allow_reselect = d.allow_reselect.unwrap_or(false);
             l.max_columns = d.max_columns.unwrap_or(1);
             l.auto_height = d.auto_height.unwrap_or(false);
-            l.font = load_font(tree, base, &d.font)?;
+            l.font = load_font(tree, base, &d.font, d.msdf)?;
             l.font_size = d.font_size.unwrap_or(l.font_size);
             l.color = color(&d.color, l.color)?;
             l.text_color = color(&d.text_color, l.text_color)?;
@@ -2448,7 +2460,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             e.max_length = d.max_length.unwrap_or(0);
             e.secret = d.secret.unwrap_or(false);
             e.editable = d.editable.unwrap_or(true);
-            e.font = load_font(tree, base, &d.font)?;
+            e.font = load_font(tree, base, &d.font, d.msdf)?;
             e.font_size = d.font_size.unwrap_or(e.font_size);
             e.color = color(&d.color, e.color)?;
             e.text_color = color(&d.text_color, e.text_color)?;
@@ -2490,6 +2502,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             p.show_percentage = d.show_percentage.unwrap_or(true);
             p.fill_mode = d.fill_mode.unwrap_or_default();
             p.fill_color = color(&d.color, p.fill_color)?;
+            p.font = load_font(tree, base, &d.font, d.msdf)?;
             NodeKind::ProgressBar(Box::new(p))
         }
         "TouchScreenButton" => {
@@ -2500,7 +2513,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             b.color = color(&d.color, b.color)?;
             b.pressed_color = color(&d.pressed_color, b.pressed_color)?;
             b.text = d.text.clone().unwrap_or_default();
-            b.font = load_font(tree, base, &d.font)?;
+            b.font = load_font(tree, base, &d.font, d.msdf)?;
             b.font_size = d.font_size.unwrap_or(b.font_size);
             b.text_color = color(&d.text_color, b.text_color)?;
             NodeKind::TouchScreenButton(Box::new(b))
@@ -2828,16 +2841,21 @@ fn load_font(
     tree: &mut SceneTree,
     base: &Path,
     font: &Option<String>,
+    msdf: Option<bool>,
 ) -> Result<FontId, SceneError> {
-    match font {
-        None => Ok(FontId::DEFAULT),
+    let id = match font {
+        None => FontId::DEFAULT,
         Some(f) => {
             let path = base.join(f);
             tree.fonts
                 .load_file(&path)
-                .map_err(|message| SceneError::Asset { path, message })
+                .map_err(|message| SceneError::Asset { path, message })?
         }
-    }
+    };
+    Ok(match msdf {
+        Some(true) => tree.fonts.msdf(id),
+        _ => id,
+    })
 }
 
 fn parse_align(s: Option<&str>) -> HAlign {
@@ -3029,6 +3047,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
         } => {
             d.text = Some(text.clone());
             d.font = relative_asset(tree.fonts.path_of(*font), base);
+            d.msdf = tree.fonts.is_msdf(*font).then_some(true);
             d.font_size = Some(*font_size);
             d.color = col(*color);
             d.align = match align {
@@ -3044,6 +3063,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.fit_content = l.fit_content.then_some(true);
             d.autowrap = (!l.autowrap).then_some(false);
             d.font = relative_asset(tree.fonts.path_of(l.font), base);
+            d.msdf = tree.fonts.is_msdf(l.font).then_some(true);
             d.font_size = (l.font_size != 16.0).then_some(l.font_size);
             d.color =
                 (l.default_color != Color::WHITE).then(|| ColorValue::from_color(l.default_color));
@@ -3071,6 +3091,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.text = Some(text.clone());
             d.size = Some(t2(*size));
             d.font = relative_asset(tree.fonts.path_of(*font), base);
+            d.msdf = tree.fonts.is_msdf(*font).then_some(true);
             d.font_size = Some(*font_size);
             d.text_color = col(*text_color);
             d.color = col(*color);
@@ -3252,6 +3273,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.allow_reselect = o.allow_reselect.then_some(true);
             d.disabled = o.disabled.then_some(true);
             d.font = relative_asset(tree.fonts.path_of(o.font), base);
+            d.msdf = tree.fonts.is_msdf(o.font).then_some(true);
             d.font_size = (o.font_size != def.font_size).then_some(o.font_size);
             d.color = (o.color != def.color).then(|| ColorValue::from_color(o.color));
             d.text_color =
@@ -3266,6 +3288,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.secret = e.secret.then_some(true);
             d.editable = (!e.editable).then_some(false);
             d.font = relative_asset(tree.fonts.path_of(e.font), base);
+            d.msdf = tree.fonts.is_msdf(e.font).then_some(true);
             d.font_size = (e.font_size != def.font_size).then_some(e.font_size);
             d.color = (e.color != def.color).then(|| ColorValue::from_color(e.color));
             d.text_color =
@@ -3308,6 +3331,8 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.size = Some(t2(p.size));
             d.show_percentage = (!p.show_percentage).then_some(false);
             d.fill_mode = (p.fill_mode != crate::FillMode::BeginToEnd).then_some(p.fill_mode);
+            d.font = relative_asset(tree.fonts.path_of(p.font), base);
+            d.msdf = tree.fonts.is_msdf(p.font).then_some(true);
             d.color =
                 (p.fill_color != def.fill_color).then(|| ColorValue::from_color(p.fill_color));
         }
@@ -3358,6 +3383,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.max_columns = (l.max_columns != 1).then_some(l.max_columns);
             d.auto_height = l.auto_height.then_some(true);
             d.font = relative_asset(tree.fonts.path_of(l.font), base);
+            d.msdf = tree.fonts.is_msdf(l.font).then_some(true);
             d.font_size = (l.font_size != def.font_size).then_some(l.font_size);
             d.color = (l.color != def.color).then(|| ColorValue::from_color(l.color));
             d.text_color =
@@ -3468,6 +3494,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             if !b.text.is_empty() {
                 d.text = Some(b.text.clone());
                 d.font = relative_asset(tree.fonts.path_of(b.font), base);
+                d.msdf = tree.fonts.is_msdf(b.font).then_some(true);
                 d.font_size = Some(b.font_size);
                 d.text_color =
                     (b.text_color != def.text_color).then(|| ColorValue::from_color(b.text_color));

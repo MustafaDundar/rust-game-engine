@@ -12,10 +12,12 @@ pub struct TextureUpload {
     pub id: TextureId,
     pub width: u32,
     pub height: u32,
-    /// Tightly packed RGBA8 (sRGB) pixels, `width * height * 4` bytes.
+    /// Tightly packed RGBA8 pixels, `width * height * 4` bytes.
     pub rgba: Vec<u8>,
     /// Use nearest-neighbour filtering (crisp pixel art) instead of linear.
     pub pixelated: bool,
+    /// The pixels are plain numbers (distances, directions), not sRGB colors.
+    pub linear: bool,
 }
 
 /// An RGBA8 picture in memory, like Godot's `Image`: what a screenshot gives.
@@ -106,6 +108,8 @@ pub struct Textures {
     paths: std::collections::HashMap<std::path::PathBuf, TextureId>,
     /// Normal maps of textures (Godot's `CanvasTexture.normal_texture`).
     normal_maps: std::collections::HashMap<TextureId, TextureId>,
+    /// Textures of plain numbers (see [`Self::create_linear`]).
+    linear: std::collections::HashSet<TextureId>,
 }
 
 impl Default for Textures {
@@ -116,6 +120,7 @@ impl Default for Textures {
             sizes: vec![(1, 1)],
             paths: std::collections::HashMap::new(),
             normal_maps: std::collections::HashMap::new(),
+            linear: std::collections::HashSet::new(),
         }
     }
 }
@@ -150,11 +155,33 @@ impl Textures {
             height,
             rgba,
             pixelated,
+            linear: false,
         });
         id
     }
 
+    /// Like [`Self::create_rgba`] for data that isn't colors, such as
+    /// distances: shaders get byte / 255, without the sRGB conversion.
+    ///
+    /// # Panics
+    /// Panics if `data.len() != width * height * 4` or a dimension is zero.
+    pub fn create_linear(
+        &mut self,
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
+        pixelated: bool,
+    ) -> TextureId {
+        let id = self.create_rgba(width, height, data, pixelated);
+        self.linear.insert(id);
+        if let Some(upload) = self.pending.last_mut() {
+            upload.linear = true;
+        }
+        id
+    }
+
     /// Replaces the pixels of an existing texture (e.g. a font atlas that gained glyphs).
+    /// It stays a texture of colors or of plain numbers, as it was created.
     ///
     /// # Panics
     /// Panics if `rgba.len() != width * height * 4`.
@@ -182,6 +209,7 @@ impl Textures {
             height,
             rgba,
             pixelated,
+            linear: self.linear.contains(&id),
         });
     }
 

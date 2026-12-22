@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 
 OUT=${OUT:-dist/web}
 PROFILE=web
-ALL=(platformer lights physics navigation positional_audio animation_tree shaders pathfinding ui notebook dialogue tilemap scene_file stretch coin_collector showcase)
+ALL=(platformer lights physics navigation positional_audio animation_tree shaders pathfinding ui notebook dialogue tilemap scene_file stretch star_map coin_collector showcase)
 if [ "$#" -gt 0 ]; then EXAMPLES=("$@"); else EXAMPLES=("${ALL[@]}"); fi
 
 title_of() {
@@ -36,6 +36,7 @@ title_of() {
     navigation) echo "Navigation" ;;
     positional_audio) echo "Positional Audio" ;;
     lights) echo "Lights & Normal Maps" ;;
+    star_map) echo "Star Map" ;;
     *) echo "$1" ;;
   esac
 }
@@ -57,6 +58,7 @@ hint_of() {
     navigation) echo "click: send the crowd · right click / S: scatter · A: avoidance · N: mesh · P: paths" ;;
     positional_audio) echo "click or WASD: walk (the first click starts the sound) · L: listener on/off" ;;
     lights) echo "mouse: torch · wheel or W/S: torch height · Q/E: turn the sun · 1/2: sun/torch · N: normal maps" ;;
+    star_map) echo "wheel, Q/E or a pinch: zoom · drag: move · F: sharp (MSDF) or normal font · R: reset" ;;
     *) echo "" ;;
   esac
 }
@@ -78,6 +80,7 @@ blurb_of() {
     navigation) echo "A navigation mesh baked around walls, agents that follow paths and avoid each other." ;;
     positional_audio) echo "AudioStreamPlayer2D: sounds fade with distance and pan as you walk around a camp." ;;
     lights) echo "Normal-mapped bricks, shields and crates under a torch and a low sun (DirectionalLight2D) with shadows." ;;
+    star_map) echo "Zoom into a map of the sky: MSDF fonts keep every label sharp." ;;
     *) echo "" ;;
   esac
 }
@@ -102,7 +105,7 @@ for ex in "${EXAMPLES[@]}"; do
   fi
   # Demos with a stretch mode fill the whole browser window.
   body_class=""
-  case "$ex" in stretch | platformer | physics | ui | notebook | dialogue | pathfinding | shaders | animation_tree | navigation | positional_audio | lights) body_class="fill" ;; esac
+  case "$ex" in stretch | platformer | physics | ui | notebook | dialogue | pathfinding | shaders | animation_tree | navigation | positional_audio | lights | star_map) body_class="fill" ;; esac
   sed -e "s|{{TITLE}}|$(title_of "$ex")|g" -e "s|{{HINT}}|$(hint_of "$ex")|g" \
     -e "s|{{BODY_CLASS}}|$body_class|g" \
     web/index.html > "$OUT/$ex/index.html"
