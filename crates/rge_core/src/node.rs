@@ -355,6 +355,8 @@ pub enum NodeKind {
     OptionButton(Box<crate::OptionButton>),
     /// A scrollable list of selectable items (see [`crate::ItemList`]).
     ItemList(Box<crate::ItemList>),
+    /// A hierarchy of items with columns (see [`crate::Tree`]).
+    Tree(Box<crate::Tree>),
     /// Text with BBCode markup and effects (see [`crate::RichTextLabel`]).
     RichTextLabel(Box<crate::RichTextLabel>),
     /// A filled polygon (see [`crate::Polygon2D`]).
@@ -462,6 +464,7 @@ impl NodeKind {
             NodeKind::LineEdit(_) => "LineEdit",
             NodeKind::OptionButton(_) => "OptionButton",
             NodeKind::ItemList(_) => "ItemList",
+            NodeKind::Tree(_) => "Tree",
             NodeKind::RichTextLabel(_) => "RichTextLabel",
             NodeKind::Polygon2D(_) => "Polygon2D",
             NodeKind::CanvasModulate { .. } => "CanvasModulate",
@@ -1409,6 +1412,22 @@ impl Node {
     pub fn with_item_list(mut self, f: impl FnOnce(&mut crate::ItemList)) -> Self {
         if let NodeKind::ItemList(l) = &mut self.kind {
             f(l);
+        }
+        self
+    }
+
+    /// An empty hierarchy of items with columns, scrolling when it doesn't fit
+    /// (Godot's `Tree`). Add items in [`Node::with_tree`]. Emits
+    /// `item_selected`, `multi_selected`, `item_activated`, `item_edited`,
+    /// `item_collapsed` and more (see [`crate::Tree`]).
+    pub fn tree(name: impl Into<String>, size: Vec2) -> Self {
+        Self::new(name, NodeKind::Tree(Box::new(crate::Tree::new(size))))
+    }
+
+    /// Runs `f` on a `Tree` (items, columns, select mode, colors...).
+    pub fn with_tree(mut self, f: impl FnOnce(&mut crate::Tree)) -> Self {
+        if let NodeKind::Tree(t) = &mut self.kind {
+            f(t);
         }
         self
     }

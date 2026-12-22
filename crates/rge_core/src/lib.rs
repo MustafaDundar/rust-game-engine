@@ -54,6 +54,7 @@ mod texture;
 mod theme;
 mod tilemap;
 pub mod touch;
+mod tree_view;
 mod tween;
 pub mod ui;
 mod variant;
@@ -120,6 +121,7 @@ pub use tilemap::{
     TileCollision, TileMapLayer, TileOccluder, TileSet,
 };
 pub use touch::{TouchJoystick, TouchPhase, TouchPoint, TouchScreenButton, TouchVisibility};
+pub use tree_view::{Tree, TreeCellMode, TreeItemId, TreeSelectMode};
 pub use tween::{Ease, Trans, TweenBuilder, TweenId, TweenProperty, TweenValue, ease};
 pub use ui::{
     BoxAlignment, Container, ContainerKind, FillMode, LineEdit, OptionButton, ProgressBar,

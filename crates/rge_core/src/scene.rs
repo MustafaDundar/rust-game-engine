@@ -37,7 +37,7 @@ struct PendingCall {
 /// Safety valve against signal handlers that endlessly re-emit.
 const MAX_SIGNALS_PER_FLUSH: usize = 100_000;
 /// Outline drawn behind the control that has keyboard/gamepad focus.
-const FOCUS_COLOR: Color = Color::rgba(1.0, 0.85, 0.35, 0.95);
+pub(crate) const FOCUS_COLOR: Color = Color::rgba(1.0, 0.85, 0.35, 0.95);
 
 /// Pushes a frame of thickness `t` around a box of `size` at the origin.
 fn outline(
@@ -844,9 +844,11 @@ impl SceneTree {
         self.update_option_buttons();
         self.update_tab_containers();
         self.update_item_lists();
+        self.update_trees();
         self.update_rich_texts(delta);
         self.update_scroll_containers(delta);
         self.update_line_edits();
+        self.update_tree_editor();
         self.update_buttons();
         self.update_sliders();
         self.update_focus();
@@ -1296,6 +1298,7 @@ impl SceneTree {
                 Some(NodeKind::Path2D(c)) => {
                     c.baked_points();
                 }
+                Some(NodeKind::Tree(_)) => self.measure_tree(id),
                 _ => {}
             }
         }
@@ -1822,6 +1825,78 @@ impl SceneTree {
                             items.push((key, clipped(s, off, col)));
                         };
                         outline(&mut push, l.size, 2.0, FOCUS_COLOR);
+                    }
+                    None
+                }
+                NodeKind::Tree(t) => {
+                    use crate::tree_view::TreeShape;
+                    let key = (ctx.layer, ctx.z, order);
+                    for piece in t.pieces(self.focused == Some(id), line_views.get(&id)) {
+                        let clip = piece.clip.map_or(ctx.clip, |r| {
+                            let a = n.global.transform_point2(r.position);
+                            let b = n.global.transform_point2(r.end());
+                            let (a, b) = (to_viewport(a, ctx.screen), to_viewport(b, ctx.screen));
+                            let r = [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)];
+                            Some(ctx.clip.map_or(r, |p| {
+                                [
+                                    r[0].max(p[0]),
+                                    r[1].max(p[1]),
+                                    r[2].min(p[2]),
+                                    r[3].min(p[3]),
+                                ]
+                            }))
+                        });
+                        let mut push = |d: DrawItem| items.push((key, DrawItem { clip, ..d }));
+                        let full = [0.0, 0.0, 1.0, 1.0];
+                        let white = crate::TextureId::WHITE;
+                        match piece.shape {
+                            TreeShape::Box(sb, r) => {
+                                styled(&sb, r.size, r.position).into_iter().for_each(push);
+                            }
+                            TreeShape::Rect(r, color) => {
+                                let t = quad(r.size, r.position);
+                                push(item(t, color, white, DrawShape::Rect, full));
+                            }
+                            TreeShape::Image(r, texture, uv, color) => {
+                                let t = quad(r.size, r.position);
+                                push(item(t, color, texture, DrawShape::Rect, uv));
+                            }
+                            TreeShape::Triangle([a, b, c], color) => {
+                                let t = n.global * DrawItem::triangle_transform(a, b, c);
+                                push(item(t, color, white, DrawShape::Triangle, full));
+                            }
+                            TreeShape::Stroke(a, b, width, color) => {
+                                // Half a width longer, so that strokes join up.
+                                let e = b - a;
+                                let along = e.normalize_or_zero();
+                                let t = n.global
+                                    * Affine2::from_scale_angle_translation(
+                                        Vec2::new(e.length() + width * 0.5, width),
+                                        e.y.atan2(e.x),
+                                        a - along.perp() * width * 0.5 - along * width * 0.25,
+                                    );
+                                push(item(t, color, white, DrawShape::Rect, full));
+                            }
+                            TreeShape::Text {
+                                rect,
+                                text,
+                                font,
+                                size,
+                                color,
+                                align,
+                            } => texts.push(TextJob {
+                                order,
+                                global: n.global * Affine2::from_translation(rect.position),
+                                ctx: Ctx2 { clip, ..ctx },
+                                text,
+                                font,
+                                size,
+                                color,
+                                align,
+                                center_in: Some(rect.size),
+                                inset: 0.0,
+                            }),
+                        }
                     }
                     None
                 }
