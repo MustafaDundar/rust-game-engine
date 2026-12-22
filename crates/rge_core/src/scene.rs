@@ -132,6 +132,8 @@ pub struct SceneTree {
     pub(crate) press_consumed: bool,
     pub(crate) clipboard: String,
     pub(crate) clipboard_changed: bool,
+    /// What `take_copied_text_update` returned last.
+    pub(crate) copied_text_key: Option<crate::text_edit::CopyKey>,
     /// An item list scrolled with this frame's wheel (scroll containers don't).
     pub(crate) wheel_consumed: bool,
     /// The item list whose scroll bar is being dragged.
@@ -223,6 +225,7 @@ impl SceneTree {
             touch_controls_done: false,
             body_motion: HashMap::new(),
             scroll_dragging: false,
+            copied_text_key: None,
             press_consumed: false,
             clipboard: String::new(),
             clipboard_changed: false,
@@ -2580,17 +2583,6 @@ impl SceneTree {
             let oversample = self.text_oversampling();
             for (id, order, global, ctx) in text_edit_jobs {
                 let pieces = self.text_edit_pieces(id, oversample);
-                let Some(e) = self.text_edit(id) else {
-                    continue;
-                };
-                let clip = |part: crate::text_edit::Clip| {
-                    let (at, size) = e.clip_area(part);
-                    let a = to_viewport(global.transform_point2(at), ctx.screen);
-                    let b = to_viewport(global.transform_point2(at + size), ctx.screen);
-                    let (lo, hi) = (a.min(b), a.max(b));
-                    let [x0, y0, x1, y1] = ctx.clip.unwrap_or([lo.x, lo.y, hi.x, hi.y]);
-                    Some([lo.x.max(x0), lo.y.max(y0), hi.x.min(x1), hi.y.min(y1)])
-                };
                 for p in pieces {
                     items.push((
                         (ctx.layer, ctx.z, order),
@@ -2608,7 +2600,7 @@ impl SceneTree {
                             z: ctx.z,
                             layer: ctx.layer,
                             screen_space: ctx.screen,
-                            clip: clip(p.clip),
+                            clip: ctx.clip,
                             material: ctx.material,
                         },
                     ));

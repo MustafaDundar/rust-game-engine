@@ -960,12 +960,13 @@ fn drawing_is_clipped_and_shows_extras() {
     assert!(!text.is_empty());
     for i in &items {
         if i.texture != rge_core::TextureId::WHITE {
-            let [x0, y0, x1, y1] = i.clip.expect("clipped");
+            let [x0, y0, x1, y1] = bounds(i);
             assert!(x0 >= AT.x && y0 >= AT.y && x1 <= AT.x + 300.0 && y1 <= AT.y + 200.0);
         }
     }
-    let clip = text[0].clip.unwrap();
-    assert!(clip[0] >= start - 1.0 && clip[2] <= AT.x + 300.0 - 8.0);
+    for [x0, _, x1, _] in text.iter().map(|i| bounds(i)) {
+        assert!(x0 >= start - 1.0 && x1 <= AT.x + 300.0 - 7.0);
+    }
     // Only letters in view are drawn: far fewer than 8 rows of 120.
     assert!(text.len() < 8 * 60, "{}", text.len());
     // A click on a number selects its line.
@@ -1227,4 +1228,293 @@ fn line_edits_take_the_new_keys() {
     assert_eq!(tree.line_edit_text(id), Some(""));
     keys(&mut tree, [Paste("a\nb".into())]);
     assert_eq!(tree.line_edit_text(id), Some("a b"));
+}
+
+#[test]
+fn a_drag_follows_edits() {
+    // A script drops old lines while the mouse is held.
+    let (mut tree, id, _) = editor("line 0\nline 1\nline 2\nline 3\nline 4");
+    let (from, to) = (point(&mut tree, id, 4, 6), point(&mut tree, id, 3, 2));
+    press(&mut tree, from);
+    tree.input.set_mouse_position(to);
+    frame(&mut tree);
+    assert_eq!(selected(&tree, id), "ne 3\nline 4");
+    for _ in 0..3 {
+        tree.text_edit_mut(id).unwrap().remove_line_at(0);
+    }
+    frame(&mut tree);
+    // The start moved up with its line, and the mouse is below the text now.
+    assert_eq!(selected(&tree, id), "");
+    let at = point(&mut tree, id, 1, 2);
+    tree.input.set_mouse_position(at);
+    frame(&mut tree);
+    assert_eq!(selected(&tree, id), "ne 4");
+    tree.text_edit_mut(id).unwrap().insert_line_at(0, "new");
+    let at = point(&mut tree, id, 1, 0);
+    tree.input.set_mouse_position(at);
+    frame(&mut tree);
+    assert_eq!(selected(&tree, id), "line 3\nline 4");
+    tree.text_edit_mut(id).unwrap().undo();
+    frame(&mut tree);
+    release(&mut tree);
+    let e = tree.text_edit(id).unwrap();
+    assert!(e.selected_text().ends_with("line 4"), "{:?}", e.selection());
+
+    // Typing ends the drag: what is typed is not selected again.
+    let (mut tree, id, _) = editor("one\ntwo\nthree");
+    let (from, to) = (point(&mut tree, id, 2, 3), point(&mut tree, id, 0, 1));
+    press(&mut tree, from);
+    tree.input.set_mouse_position(to);
+    frame(&mut tree);
+    keys(&mut tree, [TextEvent::SelectAll, TextEvent::Backspace]);
+    tree.input.push_text_event(TextEvent::SelectAll);
+    tree.input.push_text_event(TextEvent::Backspace);
+    frame(&mut tree);
+    for c in ["x", "y", "z"] {
+        type_text(&mut tree, c);
+    }
+    release(&mut tree);
+    assert_eq!(
+        text(&tree, id).chars().rev().collect::<String>()[..3],
+        *"zyx"
+    );
+    assert_eq!(selected(&tree, id), "");
+}
+
+#[test]
+fn undo_inside_an_operation() {
+    let mut e = TextEdit::new(vec2(300.0, 200.0));
+    e.insert_text_at_caret("hello\nworld");
+    e.insert_text_at_caret("!!!");
+    e.begin_complex_operation();
+    e.remove_text(0, 0, 1, 8);
+    assert_eq!(e.text(), "");
+    // What the operation did so far goes first, then the steps before it.
+    e.undo();
+    assert_eq!(e.text(), "hello\nworld!!!");
+    e.undo();
+    assert_eq!(e.text(), "hello\nworld");
+    e.redo();
+    assert_eq!(e.text(), "hello\nworld!!!");
+    e.redo();
+    assert_eq!(e.text(), "");
+    // It goes on: the rest is a step of its own.
+    e.insert_text("a", 0, 0);
+    e.insert_text("b", 0, 0);
+    e.redo();
+    e.end_complex_operation();
+    assert_eq!(e.text(), "ba");
+    e.undo();
+    assert_eq!(e.text(), "");
+    e.undo();
+    assert_eq!(e.text(), "hello\nworld!!!");
+    // Clearing the history forgets what an open operation did, too.
+    e.begin_complex_operation();
+    e.insert_text("a", 0, 0);
+    e.clear_undo_history();
+    e.end_complex_operation();
+    assert!(!e.has_undo() && !e.has_redo());
+}
+
+#[test]
+fn edits_elsewhere_leave_the_view_alone() {
+    let lines: Vec<String> = (0..100).map(|i| format!("line {i}")).collect();
+    let (mut tree, id, _) = editor(&lines.join("\n"));
+    let scroll = |tree: &SceneTree| tree.text_edit(id).unwrap().scroll_vertical();
+    set_caret(&mut tree, id, 0, 3);
+    tree.text_edit_mut(id).unwrap().set_scroll_vertical(60.0);
+    let edits: [fn(&mut TextEdit); 4] = [
+        |e| e.insert_text("x", 70, 0),
+        |e| e.set_line(70, "y"),
+        |e| e.set_line(0, "status"),
+        |e| e.remove_line_at(80),
+    ];
+    for edit in edits {
+        edit(tree.text_edit_mut(id).unwrap());
+        frame(&mut tree);
+        assert_eq!(scroll(&tree), 60.0);
+    }
+    assert_eq!(caret(&tree, id), (0, 3));
+    // The x that up and down aim for stays as well.
+    tree.set_text_edit_text(id, "a long line\nb\nanother one\nlast");
+    set_caret(&mut tree, id, 0, 8);
+    keys(&mut tree, [TextEvent::Down]);
+    assert_eq!(caret(&tree, id), (1, 1));
+    tree.text_edit_mut(id).unwrap().set_line(3, "changed");
+    keys(&mut tree, [TextEvent::Down]);
+    assert!(caret(&tree, id).1 > 5, "{:?}", caret(&tree, id));
+}
+
+#[test]
+fn controls_on_top_get_the_mouse() {
+    let lines = ["line"; 100].join("\n");
+    let (mut tree, id, log) = editor(&lines);
+    let ui = tree.node(id).unwrap().parent().unwrap();
+    let on_button = AT + vec2(250.0, 20.0);
+    let button = tree.add_child(
+        ui,
+        Node::button("Send", "Send", vec2(50.0, 30.0)).with_position(AT + vec2(230.0, 10.0)),
+    );
+    tree.connect(button, "pressed", ui, "pressed");
+    frame(&mut tree);
+    take(&log);
+    let caret_before = caret(&tree, id);
+    click(&mut tree, on_button);
+    assert_eq!(take(&log), ["editing_toggled(false)", "pressed()"]);
+    assert_eq!(tree.focused(), Some(button));
+    assert_eq!(caret(&tree, id), caret_before);
+    // Beside the button is the text.
+    click(&mut tree, AT + vec2(100.0, 20.0));
+    assert!(tree.is_editing_text());
+    // The wheel does not reach through a button that is not part of it.
+    let wheel = |tree: &mut SceneTree| {
+        tree.input.scroll_wheel(vec2(0.0, -1.0));
+        frame(tree);
+        tree.text_edit(id).unwrap().scroll_vertical()
+    };
+    tree.input.set_mouse_position(on_button);
+    assert_eq!(wheel(&mut tree), 0.0);
+    tree.reparent(button, id);
+    frame(&mut tree);
+    assert_eq!(wheel(&mut tree), 3.0);
+    take(&log);
+    click(&mut tree, on_button);
+    assert!(take(&log).contains(&"pressed()".to_owned()));
+
+    // Not drawn, or drawn below: no obstacle.
+    tree.node_mut(button).unwrap().visible = false;
+    click(&mut tree, on_button);
+    assert!(tree.is_editing_text());
+    tree.release_focus();
+    frame(&mut tree);
+    let root = tree.root();
+    let below = tree.add_child(root, Node::canvas_layer("Below", 0));
+    tree.add_child(below, Node::button("B", "", vec2(500.0, 500.0)));
+    click(&mut tree, on_button);
+    assert!(tree.is_editing_text());
+    // A field on top, and a panel (a dialog) with nothing to click on.
+    let above = tree.add_child(root, Node::canvas_layer("Above", 2));
+    let field = tree.add_child(
+        above,
+        Node::line_edit("L", "", vec2(80.0, 30.0)).with_position(AT + vec2(100.0, 100.0)),
+    );
+    frame(&mut tree);
+    click(&mut tree, AT + vec2(120.0, 110.0));
+    assert!(tree.line_edit(field).unwrap().is_editing());
+    assert!(!tree.text_edit(id).unwrap().is_editing());
+    let panel =
+        Node::container("Dialog", rge_core::ContainerKind::Panel).with_min_size(vec2(400.0, 400.0));
+    tree.add_child(above, panel);
+    frame(&mut tree);
+    click(&mut tree, AT + vec2(100.0, 20.0));
+    assert!(!tree.is_editing_text());
+}
+
+#[test]
+fn copied_text_is_only_built_when_it_changes() {
+    let (mut tree, id, _) = editor("one\ntwo");
+    assert_eq!(tree.take_copied_text_update().as_deref(), Some("one\n"));
+    assert_eq!(tree.take_copied_text_update(), None);
+    keys(&mut tree, [TextEvent::SelectAll]);
+    assert_eq!(tree.take_copied_text_update().as_deref(), Some("one\ntwo"));
+    frame(&mut tree);
+    assert_eq!(tree.take_copied_text_update(), None);
+    // The same selection of another text.
+    tree.text_edit_mut(id).unwrap().set_line(0, "uno");
+    assert_eq!(tree.take_copied_text_update().as_deref(), Some("uno\ntwo"));
+    // Nothing is copied from outside, and it comes back after that.
+    keys(&mut tree, [TextEvent::Escape]);
+    assert_eq!(tree.take_copied_text_update().as_deref(), Some(""));
+    tree.edit_text(id);
+    assert_eq!(tree.take_copied_text_update().as_deref(), Some("two\n"));
+}
+
+/// Checks that everything a text edit draws is inside it, and returns how
+/// many glyphs of its text that is.
+fn drawn_inside(tree: &mut SceneTree, id: NodeId) -> usize {
+    let size = tree.text_edit(id).unwrap().size;
+    let to_local = tree.global_transform(id).inverse();
+    let items = tree.draw_list().items;
+    for i in &items {
+        for corner in [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE] {
+            let p = to_local.transform_point2(i.transform.transform_point2(corner));
+            assert!(
+                p.cmpge(Vec2::splat(-0.01)).all() && p.cmple(size + 0.01).all(),
+                "{p} of {size}"
+            );
+        }
+    }
+    glyphs(&items)
+        .iter()
+        .filter(|i| i.color == Color::WHITE)
+        .count()
+}
+
+#[test]
+fn small_and_rotated_controls_keep_their_contents_inside() {
+    let source = [&*"many words ".repeat(20); 20].join("\n");
+    let (mut tree, id, _) = editor_with(&source, |e| e.draw_line_numbers = true);
+    tree.text_edit_mut(id).unwrap().select_all();
+    let resize = |tree: &mut SceneTree, size: Vec2| {
+        let e = tree.text_edit_mut(id).unwrap();
+        e.size = size;
+        e.adjust_viewport_to_caret();
+        frame(tree);
+    };
+    for (size, text_fits) in [(vec2(110.0, 60.0), true), (vec2(40.0, 60.0), false)] {
+        resize(&mut tree, size);
+        let shown = drawn_inside(&mut tree, id);
+        assert_eq!(shown > 0, text_fits, "{size}: {shown}");
+    }
+    // No room for anything but the frame.
+    for size in [vec2(3.0, 3.0), Vec2::ZERO] {
+        resize(&mut tree, size);
+        assert_eq!(glyphs(&tree.draw_list().items).len(), 0);
+    }
+    resize(&mut tree, vec2(300.0, 200.0));
+    let shown = drawn_inside(&mut tree, id);
+    for angle in [-0.588, 0.3, 1.0, 1.6, 4.0] {
+        tree.node_mut(id).unwrap().transform.rotation = angle;
+        tree.node_mut(id).unwrap().transform.position = vec2(400.0, 300.0);
+        frame(&mut tree);
+        assert_eq!(drawn_inside(&mut tree, id), shown, "{angle}");
+        // Nothing else cuts it.
+        assert!(tree.draw_list().items.iter().all(|i| i.clip.is_none()));
+    }
+}
+
+#[cfg(feature = "scene")]
+#[test]
+fn scene_files_keep_all_colors() {
+    use rge_core::PackedScene;
+    fn colors(e: &mut TextEdit) -> [&mut Color; 9] {
+        [
+            &mut e.color,
+            &mut e.text_color,
+            &mut e.readonly_color,
+            &mut e.placeholder_color,
+            &mut e.selected_text_color,
+            &mut e.caret_color,
+            &mut e.selection_color,
+            &mut e.current_line_color,
+            &mut e.line_number_color,
+        ]
+    }
+    let (mut tree, id, _) = editor("text");
+    let mut i = 0;
+    let expected = colors(tree.text_edit_mut(id).unwrap()).map(|c| {
+        i += 1;
+        *c = Color::hex(0x102030 + i);
+        *c
+    });
+    let saved = PackedScene::pack(&tree, id, ".").unwrap().to_ron().unwrap();
+    let mut tree = SceneTree::new();
+    let node = PackedScene::parse(&saved, ".")
+        .unwrap()
+        .instantiate(&mut tree)
+        .unwrap();
+    let root = tree.root();
+    let id = tree.add_child(root, node);
+    let loaded = colors(tree.text_edit_mut(id).unwrap()).map(|c| *c);
+    assert_eq!(loaded, expected);
 }

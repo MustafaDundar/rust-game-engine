@@ -1,9 +1,9 @@
 //! Text input in the browser through a hidden `<input>`, like Godot's web
 //! export does. A canvas cannot open a phone's on-screen keyboard, and its key
 //! events miss text from input methods, dead keys and soft keyboards; a real
-//! input element gets all of them. While a `LineEdit` or `TextEdit` is being edited the
-//! hidden input has the focus, and what is typed into it is passed on as
-//! [`TextEvent`]s. Copy, cut and paste use the browser's clipboard events,
+//! input element gets all of them. While a `LineEdit` or `TextEdit` is being
+//! edited the hidden input has the focus, and what is typed into it is passed
+//! on as [`TextEvent`]s. Copy, cut and paste use the browser's clipboard events,
 //! the only synchronous way to reach the clipboard from a page.
 
 use std::cell::RefCell;
@@ -72,6 +72,17 @@ impl WebText {
                 let mac = web_sys::window()
                     .and_then(|w| w.navigator().platform().ok())
                     .is_some_and(|p| p.starts_with("Mac"));
+                // Keys that pick or confirm an input method's candidate are
+                // not for the text. Safari sends the confirming Enter after
+                // the composition, told apart only by the old key code 229.
+                // (Android sends that code for ordinary keys as well.)
+                if e.is_composing() || (mac && e.key_code() == 229) {
+                    if e.key() == "Tab" {
+                        // Else the browser would focus something else.
+                        e.prevent_default();
+                    }
+                    return;
+                }
                 let (command, word) = if mac {
                     (e.meta_key(), e.alt_key())
                 } else {
