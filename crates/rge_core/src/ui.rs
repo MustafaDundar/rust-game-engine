@@ -1755,6 +1755,61 @@ impl SceneTree {
         true
     }
 
+    /// The topmost control above `id` that takes the mouse at `screen` (or at
+    /// `world`, outside of canvas layers). As in Godot, layers and the tree
+    /// order count, `z_index` does not.
+    pub(crate) fn control_above(&self, id: NodeId, screen: Vec2, world: Vec2) -> Option<NodeId> {
+        let layer = |id: NodeId| {
+            let mut cur = Some(id);
+            while let Some(n) = cur.and_then(|c| self.node(c)) {
+                if let NodeKind::CanvasLayer { layer, .. } = n.kind {
+                    return layer;
+                }
+                cur = n.parent;
+            }
+            0
+        };
+        let own = layer(id);
+        let mut found: Option<(i32, NodeId)> = None;
+        let mut after = false;
+        for n in self.tree_order() {
+            if n == id {
+                after = true;
+                continue;
+            }
+            let (at, size) = match self.node(n).map(|x| &x.kind) {
+                Some(NodeKind::Button(b)) => (Vec2::ZERO, b.size),
+                Some(NodeKind::Slider(s)) => (Vec2::ZERO, s.size),
+                Some(NodeKind::LineEdit(e)) => (Vec2::ZERO, e.size),
+                Some(NodeKind::TextEdit(e)) => (Vec2::ZERO, e.size),
+                Some(NodeKind::OptionButton(o)) => (Vec2::ZERO, o.size),
+                Some(NodeKind::ItemList(l)) => (Vec2::ZERO, l.size),
+                Some(NodeKind::Container(c)) if c.kind == ContainerKind::Panel => {
+                    (c.top_left(), c.size)
+                }
+                _ => continue,
+            };
+            let l = layer(n);
+            if l < own || (l == own && !after) || found.is_some_and(|(top, _)| l < top) {
+                continue;
+            }
+            let mouse = if self.is_in_canvas_layer(n) {
+                screen
+            } else {
+                world
+            };
+            let local = self.global_transform(n).inverse().transform_point2(mouse) - at;
+            if local.cmpge(Vec2::ZERO).all()
+                && local.cmple(size).all()
+                && self.is_visible_in_tree(n)
+                && self.visible_at(n, mouse)
+            {
+                found = Some((l, n));
+            }
+        }
+        found.map(|(_, n)| n)
+    }
+
     /// Wheel, drag, fling, scroll bars and follow-focus for scroll containers
     /// (once per frame, before buttons so a drag never clicks one).
     pub(crate) fn update_scroll_containers(&mut self, delta: f32) {

@@ -1302,6 +1302,20 @@ pub struct NodeDesc {
     pub line_spacing: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub empty_selection_clipboard_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readonly_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placeholder_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_text_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caret_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_line_color: Option<ColorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_number_color: Option<ColorValue>,
 
     // ProgressBar
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2457,6 +2471,13 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             e.font_size = d.font_size.unwrap_or(e.font_size);
             e.color = color(&d.color, e.color)?;
             e.text_color = color(&d.text_color, e.text_color)?;
+            e.readonly_color = color(&d.readonly_color, e.readonly_color)?;
+            e.placeholder_color = color(&d.placeholder_color, e.placeholder_color)?;
+            e.selected_text_color = color(&d.selected_text_color, e.selected_text_color)?;
+            e.caret_color = color(&d.caret_color, e.caret_color)?;
+            e.selection_color = color(&d.selection_color, e.selection_color)?;
+            e.current_line_color = color(&d.current_line_color, e.current_line_color)?;
+            e.line_number_color = color(&d.line_number_color, e.line_number_color)?;
             NodeKind::TextEdit(Box::new(e))
         }
         "ProgressBar" => {
@@ -3266,9 +3287,17 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                 (!e.empty_selection_clipboard_enabled).then_some(false);
             d.font = relative_asset(tree.fonts.path_of(e.font), base);
             d.font_size = (e.font_size != def.font_size).then_some(e.font_size);
-            d.color = (e.color != def.color).then(|| ColorValue::from_color(e.color));
-            d.text_color =
-                (e.text_color != def.text_color).then(|| ColorValue::from_color(e.text_color));
+            let changed =
+                |c: Color, default: Color| (c != default).then(|| ColorValue::from_color(c));
+            d.color = changed(e.color, def.color);
+            d.text_color = changed(e.text_color, def.text_color);
+            d.readonly_color = changed(e.readonly_color, def.readonly_color);
+            d.placeholder_color = changed(e.placeholder_color, def.placeholder_color);
+            d.selected_text_color = changed(e.selected_text_color, def.selected_text_color);
+            d.caret_color = changed(e.caret_color, def.caret_color);
+            d.selection_color = changed(e.selection_color, def.selection_color);
+            d.current_line_color = changed(e.current_line_color, def.current_line_color);
+            d.line_number_color = changed(e.line_number_color, def.line_number_color);
         }
         NodeKind::ProgressBar(p) => {
             let def = crate::ProgressBar::new(p.min_value, p.max_value, p.value, p.size);

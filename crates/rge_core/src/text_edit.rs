@@ -157,6 +157,8 @@ struct Cache {
     ascent: f32,
     /// Width of the line numbers.
     gutter: f32,
+    /// Goes up with every edit.
+    revision: u64,
 }
 
 impl PartialEq for Cache {
@@ -233,8 +235,17 @@ struct Pending {
     text_set: bool,
 }
 
+/// What a text edit's copied text depends on.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CopyKey {
+    id: NodeId,
+    revision: u64,
+    caret: CaretState,
+    whole_line: bool,
+}
+
 /// Offset and size of a rectangle inside the control.
-pub(crate) type Area = (Vec2, Vec2);
+type Area = (Vec2, Vec2);
 
 /// The parts of the control.
 #[derive(Clone, Copy, Debug)]
@@ -252,12 +263,34 @@ pub(crate) struct Piece {
     pub(crate) color: Color,
     /// Set for glyphs: their place in the font atlas.
     pub(crate) uv: Option<[f32; 4]>,
-    pub(crate) clip: Clip,
+    clip: Clip,
+}
+
+impl Piece {
+    /// The part of it inside `area`, if any. Cut here instead of with a clip
+    /// rectangle on screen, which could not follow a rotated control.
+    fn cut_to(mut self, (at, size): Area) -> Option<Self> {
+        let end = self.offset + self.size;
+        let (a, b) = (self.offset.max(at), end.min(at + size));
+        if !a.cmplt(b).all() {
+            return None;
+        }
+        if (a, b) != (self.offset, end) {
+            if let Some([u0, v0, u1, v1]) = self.uv {
+                let (from, to) = (Vec2::new(u0, v0), Vec2::new(u1, v1));
+                let uv = |p: Vec2| from + (to - from) * (p - self.offset) / self.size;
+                let (from, to) = (uv(a), uv(b));
+                self.uv = Some([from.x, from.y, to.x, to.y]);
+            }
+            (self.offset, self.size) = (a, b - a);
+        }
+        Some(self)
+    }
 }
 
 /// The part of the control a [`Piece`] may show in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Clip {
+enum Clip {
     /// Everything inside the frame.
     Box,
     /// Where the text is.
@@ -398,6 +431,14 @@ fn after_insertion(p: Pos, at: Pos, end: Pos, push: bool) -> Pos {
     }
 }
 
+/// Where `p` is after `from..to` was replaced with text that ends at `end`.
+/// Positions right at the new text move behind it, except for the end of
+/// `selection`, which would grow over it.
+fn after_replacing(p: Pos, from: Pos, to: Pos, end: Pos, selection: Option<(Pos, Pos)>) -> Pos {
+    let push = selection.is_none_or(|(start, _)| p == start);
+    after_insertion(after_removal(p, from, to), from, end, push)
+}
+
 fn layout_line(chars: &[char], fonts: &mut Fonts, key: &LayoutKey, generation: u32) -> Layout {
     let mut l = Layout {
         generation,
@@ -525,13 +566,14 @@ impl TextEdit {
                 row_height: 26.0,
                 ascent: 18.0,
                 gutter: 0.0,
+                revision: 0,
             },
         }
     }
 
     /// The whole text (Godot's `get_text`), lines separated by `'\n'`.
     pub fn text(&self) -> String {
-        self.text_between((0, 0), self.end())
+        self.chars_between((0, 0), self.end())
     }
 
     /// Replaces the text and moves the caret to its start. Like Godot's, this
@@ -590,7 +632,7 @@ impl TextEdit {
         (line, column.min(self.len(line)))
     }
 
-    /// Replaces a line's text; the caret keeps its column.
+    /// Replaces a line's text; the caret keeps its column, and the view stays.
     pub fn set_line(&mut self, line: usize, text: &str) {
         if line >= self.lines.len() {
             return;
@@ -600,7 +642,8 @@ impl TextEdit {
         self.replace((line, 0), (line, self.len(line)), &normalized(text));
         let added = end_of((line, 0), &normalized(text)).0 - line;
         let fix = |p: Pos| if p.0 > line { (p.0 + added, p.1) } else { p };
-        self.set_state((self.clamp(fix(caret)), anchor.map(|a| self.clamp(fix(a)))));
+        self.caret = self.clamp(fix(caret));
+        self.anchor = anchor.map(|a| self.clamp(fix(a)));
         self.end_complex_operation();
     }
 
@@ -736,22 +779,18 @@ impl TextEdit {
     /// The selected text (Godot's `get_selected_text`).
     pub fn selected_text(&self) -> String {
         self.selection()
-            .map(|(a, b)| self.text_between(a, b))
+            .map(|(a, b)| self.chars_between(a, b))
             .unwrap_or_default()
     }
 
-    fn text_between(&self, from: Pos, to: Pos) -> String {
-        self.chars_between(from, to).into_iter().collect()
-    }
-
-    fn chars_between(&self, from: Pos, to: Pos) -> Vec<char> {
-        let mut out = Vec::new();
+    fn chars_between<T: Default + Extend<char>>(&self, from: Pos, to: Pos) -> T {
+        let mut out = T::default();
         for l in from.0..=to.0 {
             let a = if l == from.0 { from.1 } else { 0 };
             let b = if l == to.0 { to.1 } else { self.len(l) };
-            out.extend_from_slice(&self.lines[l].chars[a..b]);
+            out.extend(self.lines[l].chars[a..b].iter().copied());
             if l != to.0 {
-                out.push('\n');
+                out.extend(['\n']);
             }
         }
         out
@@ -837,15 +876,12 @@ impl TextEdit {
         let removed = self.apply(from, to, inserted);
         let end = end_of(from, inserted);
         let selection = self.selection();
-        let moved = |p: Pos| {
-            let q = after_removal(p, from, to);
-            // The end of a selection does not grow over inserted text.
-            let grows = selection.is_none_or(|(a, _)| p == a);
-            after_insertion(q, from, end, grows)
-        };
+        let moved = |p: Pos| after_replacing(p, from, to, end, selection);
+        if (from.0..=to.0).contains(&self.caret.0) {
+            self.fit_x = None;
+        }
         let state = (moved(self.caret), self.anchor.map(moved));
         (self.caret, self.anchor) = state;
-        self.fit_x = None;
         if let Some(step) = &mut self.step {
             step.edits.push(Edit {
                 at: from,
@@ -858,6 +894,14 @@ impl TextEdit {
     /// Changes the lines and notes it for signals; returns what was removed.
     fn apply(&mut self, from: Pos, to: Pos, inserted: &[char]) -> Vec<char> {
         let removed = self.chars_between(from, to);
+        let selection = self.selection();
+        if let Some(Drag::Select { origin, .. }) = &mut self.drag {
+            // The mouse is still held, and what it started on moves along.
+            let end = end_of(from, inserted);
+            for p in [&mut origin.0, &mut origin.1] {
+                *p = after_replacing(*p, from, to, end, selection);
+            }
+        }
         let line = &mut self.lines[from.0];
         if from.0 == to.0 && !inserted.contains(&'\n') {
             line.chars.splice(from.1..to.1, inserted.iter().copied());
@@ -876,6 +920,7 @@ impl TextEdit {
             self.lines.splice(from.0..=to.0, lines);
         }
         self.cache.tops_dirty = true;
+        self.cache.revision += 1;
         self.cache.cursor = self.cache.cursor.min(from.0);
         if from != to {
             self.pending.lines.push((to.0, from.0));
@@ -891,14 +936,18 @@ impl TextEdit {
     fn begin(&mut self, action: Action) {
         self.depth += 1;
         if self.depth == 1 {
-            self.step = Some(UndoStep {
-                action,
-                edits: Vec::new(),
-                before: (self.caret, self.anchor),
-                after: (self.caret, self.anchor),
-                time: self.now,
-            });
+            self.start_step(action);
         }
+    }
+
+    fn start_step(&mut self, action: Action) {
+        self.step = Some(UndoStep {
+            action,
+            edits: Vec::new(),
+            before: (self.caret, self.anchor),
+            after: (self.caret, self.anchor),
+            time: self.now,
+        });
     }
 
     /// Everything until [`Self::end_complex_operation`] is undone as one step.
@@ -908,9 +957,13 @@ impl TextEdit {
 
     pub fn end_complex_operation(&mut self) {
         self.depth = self.depth.saturating_sub(1);
-        if self.depth > 0 {
-            return;
+        if self.depth == 0 {
+            self.finish_step();
         }
+    }
+
+    /// Puts the recorded step, if it did anything, on the undo stack.
+    fn finish_step(&mut self) {
         let Some(mut step) = self.step.take().filter(|s| !s.edits.is_empty()) else {
             return;
         };
@@ -956,34 +1009,46 @@ impl TextEdit {
         !self.redo.is_empty()
     }
 
-    /// Takes the last step back, caret and selection included.
+    /// Takes the last step back, caret and selection included. Inside a
+    /// complex operation that is what it did so far; the rest of it becomes
+    /// another step.
     pub fn undo(&mut self) {
-        let Some(step) = self.undo.pop() else {
-            return;
-        };
-        for e in step.edits.iter().rev() {
-            self.apply(e.at, end_of(e.at, &e.inserted), &e.removed);
+        self.finish_step();
+        if let Some(step) = self.undo.pop() {
+            for e in step.edits.iter().rev() {
+                self.apply(e.at, end_of(e.at, &e.inserted), &e.removed);
+            }
+            self.set_state(step.before);
+            self.step_ended = true;
+            self.redo.push(step);
         }
-        self.set_state(step.before);
-        self.step_ended = true;
-        self.redo.push(step);
+        self.restart_step();
     }
 
     pub fn redo(&mut self) {
-        let Some(step) = self.redo.pop() else {
-            return;
-        };
-        for e in &step.edits {
-            self.apply(e.at, end_of(e.at, &e.removed), &e.inserted);
+        self.finish_step();
+        if let Some(step) = self.redo.pop() {
+            for e in &step.edits {
+                self.apply(e.at, end_of(e.at, &e.removed), &e.inserted);
+            }
+            self.set_state(step.after);
+            self.step_ended = true;
+            self.undo.push(step);
         }
-        self.set_state(step.after);
-        self.step_ended = true;
-        self.undo.push(step);
+        self.restart_step();
     }
 
     pub fn clear_undo_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.restart_step();
+    }
+
+    /// Records from here on if a complex operation is open.
+    fn restart_step(&mut self) {
+        if self.depth > 0 {
+            self.start_step(Action::Other);
+        }
     }
 
     /// The position a word before `p`, crossing lines.
@@ -1318,16 +1383,19 @@ impl TextEdit {
         }
     }
 
-    /// The rectangle a [`Piece`] is clipped to.
-    pub(crate) fn clip_area(&self, clip: Clip) -> Area {
+    /// The rectangle a [`Piece`] is cut to: inside the control, also when the
+    /// line numbers alone are wider than it.
+    fn clip_area(&self, clip: Clip) -> Area {
         let frame = Vec2::splat(BAR_INSET);
         let (at, size) = self.view().text;
-        match clip {
-            Clip::Box => (frame, self.size - frame * 2.0),
+        let (from, to) = match clip {
+            Clip::Box => (frame, self.size - frame),
             // A pixel more, for letters that lean out of their box.
-            Clip::Text => (at - Vec2::X, size + Vec2::new(2.0, 0.0)),
-            Clip::Numbers => (Vec2::new(frame.x, at.y), Vec2::new(at.x - frame.x, size.y)),
-        }
+            Clip::Text => (at - Vec2::X, at + size + Vec2::X),
+            Clip::Numbers => (Vec2::new(frame.x, at.y), Vec2::new(at.x, at.y + size.y)),
+        };
+        let (from, to) = (from.max(Vec2::ZERO), to.min(self.size));
+        (from, to - from)
     }
 
     /// Furthest scroll offset (pixels, rows).
@@ -1576,7 +1644,7 @@ impl TextEdit {
         (line, layout.column_at(row, x, cell))
     }
 
-    /// Everything inside the box, back to front.
+    /// Everything inside the box, back to front, cut to where it may show.
     pub(crate) fn pieces(&mut self, fonts: &mut Fonts, oversample: f32) -> Vec<Piece> {
         self.settle(fonts);
         let View {
@@ -1757,7 +1825,13 @@ impl TextEdit {
                 ));
             }
         }
-        back
+        let areas = [Clip::Box, Clip::Text, Clip::Numbers].map(|c| (c, self.clip_area(c)));
+        back.into_iter()
+            .filter_map(|p| {
+                let (_, area) = areas.iter().find(|(c, _)| *c == p.clip)?;
+                p.cut_to(*area)
+            })
+            .collect()
     }
 }
 
@@ -2029,6 +2103,27 @@ impl SceneTree {
             .unwrap_or_default()
     }
 
+    /// For platform layers: [`SceneTree::copied_text`], if it may be another
+    /// than at the last call. Asking every frame is cheap, also with a long
+    /// text selected.
+    pub fn take_copied_text_update(&mut self) -> Option<String> {
+        let key = self.focused.and_then(|id| {
+            let e = self.text_edit(id).filter(|e| e.editing)?;
+            Some(CopyKey {
+                id,
+                revision: e.cache.revision,
+                caret: (e.caret, e.anchor),
+                whole_line: e.empty_selection_clipboard_enabled,
+            })
+        });
+        // Other controls' texts are short.
+        if key.is_some() && key == self.copied_text_key {
+            return None;
+        }
+        self.copied_text_key = key;
+        Some(self.copied_text())
+    }
+
     fn text_edits(&self) -> Vec<NodeId> {
         self.tree_order()
             .into_iter()
@@ -2078,7 +2173,15 @@ impl SceneTree {
             let inside = local.cmpge(Vec2::ZERO).all()
                 && local.cmple(e.size).all()
                 && self.visible_at(id, mouse);
-            if inside && (wheel != Vec2::ZERO || pixels != Vec2::ZERO) && !self.wheel_consumed {
+            let scrolled = wheel != Vec2::ZERO || pixels != Vec2::ZERO;
+            let above = if inside && (scrolled || down) {
+                self.control_above(id, screen, world)
+            } else {
+                None
+            };
+            // As in Godot, the wheel goes on from a control to its parents.
+            let reached = above.is_none_or(|c| self.is_ancestor(id, c));
+            if inside && scrolled && reached && !self.wheel_consumed {
                 let e = self.text_edit_mut(id).expect("filtered");
                 let before = e.scroll;
                 let row = e.cache.row_height;
@@ -2099,7 +2202,7 @@ impl SceneTree {
                     }
                 });
             }
-            if down && inside && !self.press_consumed {
+            if down && inside && above.is_none() && !self.press_consumed {
                 self.press_consumed = true;
                 pressed = Some(id);
                 self.focus_text_edit(id);
@@ -2126,7 +2229,16 @@ impl SceneTree {
                     self.unedit_text(id);
                     break;
                 }
-                let copied = self.with_text_edit_fonts(id, |e, fonts| e.text_event(event, fonts));
+                let copied = self.with_text_edit_fonts(id, |e, fonts| {
+                    let revision = e.cache.revision;
+                    let copied = e.text_event(event, fonts);
+                    if e.cache.revision != revision {
+                        // A mouse still held would select what was typed, and
+                        // the next letter replace it.
+                        e.drag.take_if(|d| matches!(d, Drag::Select { .. }));
+                    }
+                    copied
+                });
                 if let Some(text) = copied.flatten() {
                     self.clipboard_set(&text);
                 }

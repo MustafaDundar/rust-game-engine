@@ -575,7 +575,9 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         if let Some(web_text) = &mut self.web_text {
             // What a browser copy or cut event takes.
-            web_text.set_selection(self.tree.copied_text());
+            if let Some(text) = self.tree.take_copied_text_update() {
+                web_text.set_selection(text);
+            }
             use winit::platform::web::WindowExtWebSys;
             let canvas = self.window.as_ref().and_then(|w| w.canvas());
             let editing = self.tree.is_editing_text();
