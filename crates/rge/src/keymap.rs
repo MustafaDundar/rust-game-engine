@@ -52,9 +52,31 @@ pub(crate) fn text_event(
         (mods.control_key(), mods.control_key())
     };
     let shift = mods.shift_key();
+    // Cmd+arrow goes to the ends of a line or of the text on macOS.
+    let mac_command = cfg!(target_os = "macos") && command;
     Some(match &event.logical_key {
+        L::Named(N::Backspace) if word => T::DeleteWordLeft,
+        L::Named(N::Delete) if word => T::DeleteWordRight,
         L::Named(N::Backspace) => T::Backspace,
         L::Named(N::Delete) => T::Delete,
+        L::Named(N::ArrowLeft) if mac_command && shift => T::SelectHome,
+        L::Named(N::ArrowRight) if mac_command && shift => T::SelectEnd,
+        L::Named(N::ArrowLeft) if mac_command => T::Home,
+        L::Named(N::ArrowRight) if mac_command => T::End,
+        L::Named(N::ArrowUp) if mac_command && shift => T::SelectDocumentStart,
+        L::Named(N::ArrowDown) if mac_command && shift => T::SelectDocumentEnd,
+        L::Named(N::ArrowUp) if mac_command => T::DocumentStart,
+        L::Named(N::ArrowDown) if mac_command => T::DocumentEnd,
+        L::Named(N::ArrowUp) if shift => T::SelectUp,
+        L::Named(N::ArrowDown) if shift => T::SelectDown,
+        L::Named(N::ArrowUp) => T::Up,
+        L::Named(N::ArrowDown) => T::Down,
+        L::Named(N::PageUp) if shift => T::SelectPageUp,
+        L::Named(N::PageDown) if shift => T::SelectPageDown,
+        L::Named(N::PageUp) => T::PageUp,
+        L::Named(N::PageDown) => T::PageDown,
+        // Not Alt+Tab and the like.
+        L::Named(N::Tab) if mods.is_empty() => T::Tab,
         L::Named(N::ArrowLeft) => match (shift, word) {
             (false, false) => T::Left,
             (true, false) => T::SelectLeft,
@@ -67,6 +89,10 @@ pub(crate) fn text_event(
             (false, true) => T::WordRight,
             (true, true) => T::SelectWordRight,
         },
+        L::Named(N::Home) if command && shift => T::SelectDocumentStart,
+        L::Named(N::End) if command && shift => T::SelectDocumentEnd,
+        L::Named(N::Home) if command => T::DocumentStart,
+        L::Named(N::End) if command => T::DocumentEnd,
         L::Named(N::Home) if shift => T::SelectHome,
         L::Named(N::End) if shift => T::SelectEnd,
         L::Named(N::Home) => T::Home,
@@ -78,6 +104,9 @@ pub(crate) fn text_event(
             "c" => T::Copy,
             "x" => T::Cut,
             "v" => T::Paste(paste()),
+            "z" if shift => T::Redo,
+            "z" => T::Undo,
+            "y" => T::Redo,
             _ => return None,
         },
         _ => {

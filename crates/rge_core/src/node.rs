@@ -351,6 +351,8 @@ pub enum NodeKind {
     Slider(Box<crate::Slider>),
     /// A one-line text field (see [`crate::LineEdit`]).
     LineEdit(Box<crate::LineEdit>),
+    /// A multi-line text editor (see [`crate::TextEdit`]).
+    TextEdit(Box<crate::TextEdit>),
     /// A drop-down list (see [`crate::OptionButton`]).
     OptionButton(Box<crate::OptionButton>),
     /// A scrollable list of selectable items (see [`crate::ItemList`]).
@@ -462,6 +464,7 @@ impl NodeKind {
             },
             NodeKind::Slider(_) => "HSlider",
             NodeKind::LineEdit(_) => "LineEdit",
+            NodeKind::TextEdit(_) => "TextEdit",
             NodeKind::OptionButton(_) => "OptionButton",
             NodeKind::ItemList(_) => "ItemList",
             NodeKind::Tree(_) => "Tree",
@@ -1188,13 +1191,31 @@ impl Node {
         Self::new(name, NodeKind::LineEdit(Box::new(e)))
     }
 
-    /// Initial text of a `LineEdit`.
+    /// A multi-line text editor (Godot's `TextEdit`). Emits `text_changed`,
+    /// `text_set`, `caret_changed`, `lines_edited_from(from_line, to_line)`
+    /// and `editing_toggled(on)`.
+    pub fn text_edit(name: impl Into<String>, placeholder: impl Into<String>, size: Vec2) -> Self {
+        let mut e = crate::TextEdit::new(size);
+        e.placeholder = placeholder.into();
+        Self::new(name, NodeKind::TextEdit(Box::new(e)))
+    }
+
+    /// Runs `f` on a `TextEdit` (wrapping, line numbers, colors...).
+    pub fn with_text_edit(mut self, f: impl FnOnce(&mut crate::TextEdit)) -> Self {
+        if let NodeKind::TextEdit(e) = &mut self.kind {
+            f(e);
+        }
+        self
+    }
+
+    /// Initial text of a `LineEdit` or `TextEdit`.
     pub fn with_text(mut self, text: impl Into<String>) -> Self {
         match &mut self.kind {
             NodeKind::LineEdit(e) => {
                 e.text = text.into();
                 e.caret = e.text.chars().count();
             }
+            NodeKind::TextEdit(e) => e.init_text(&text.into()),
             NodeKind::Label { text: t, .. } => *t = text.into(),
             NodeKind::Button(b) => b.text = text.into(),
             _ => {}
