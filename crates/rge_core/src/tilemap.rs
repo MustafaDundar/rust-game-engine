@@ -555,10 +555,13 @@ impl TileMapLayer {
     pub fn used_rect(&self) -> Option<(Cell, Cell)> {
         let mut it = self.cells.keys();
         let &(x, y) = it.next()?;
-        let (mut min, mut max) = ((x, y), (x + 1, y + 1));
+        let (mut min, mut max) = ((x, y), (x.saturating_add(1), y.saturating_add(1)));
         for &(x, y) in it {
             min = (min.0.min(x), min.1.min(y));
-            max = (max.0.max(x + 1), max.1.max(y + 1));
+            max = (
+                max.0.max(x.saturating_add(1)),
+                max.1.max(y.saturating_add(1)),
+            );
         }
         Some((min, max))
     }

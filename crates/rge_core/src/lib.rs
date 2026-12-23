@@ -33,6 +33,7 @@ pub mod fs;
 mod geometry;
 mod input;
 mod item_list;
+mod item_rect;
 mod joints;
 mod lights;
 mod material;

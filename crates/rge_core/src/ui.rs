@@ -674,7 +674,7 @@ impl SceneTree {
             NodeKind::Container(c) => c.kind == ContainerKind::Tabs && c.tabs_visible,
             _ => false,
         };
-        enabled && self.is_visible_in_tree(id)
+        enabled && self.is_visible_in_tree(id) && !self.is_behind_modal(id)
     }
 
     /// Screen-ish rectangle (min, max) of a focusable control, for navigation.
@@ -1738,8 +1738,11 @@ impl SceneTree {
 
     /// False if a scroll container above `id` hides the point `mouse`
     /// (given in the space `id` is drawn in), so clicks on scrolled-away
-    /// controls do nothing.
+    /// controls do nothing. Nor do clicks behind a modal branch.
     pub(crate) fn visible_at(&self, id: NodeId, mouse: Vec2) -> bool {
+        if self.is_behind_modal(id) {
+            return false;
+        }
         let mut cur = self.node(id).and_then(|n| n.parent);
         while let Some(p) = cur {
             let Some(n) = self.node(p) else { break };

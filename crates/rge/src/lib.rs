@@ -686,7 +686,12 @@ impl ApplicationHandler for App {
         self.poll_pending(event_loop);
         let Some(gfx) = &mut self.gfx else { return };
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.tree.request_close();
+                if self.tree.is_quit_requested() {
+                    event_loop.exit();
+                }
+            }
             WindowEvent::Resized(size) => {
                 gfx.renderer.resize(size.width, size.height);
                 self.tree.set_window_size(

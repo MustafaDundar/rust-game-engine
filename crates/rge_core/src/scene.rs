@@ -140,6 +140,8 @@ pub struct SceneTree {
     pub(crate) dragged_list: Option<NodeId>,
     /// The control with keyboard/gamepad focus.
     pub(crate) focused: Option<NodeId>,
+    /// The branch that alone gets the mouse and focus (see `set_modal`).
+    modal: Option<NodeId>,
     /// Gravity, damping and solver settings for rigid bodies.
     pub(crate) physics: crate::PhysicsSettings,
     /// Contact impulses from the last step, to warm-start the solver.
@@ -148,6 +150,8 @@ pub struct SceneTree {
     last_camera: Option<NodeId>,
     time: f64,
     quit_requested: bool,
+    auto_accept_quit: bool,
+    close_requested: bool,
     window_title: Option<String>,
     screenshot_requests: Vec<std::path::PathBuf>,
     /// Work done so far (see [`crate::Counters`]).
@@ -234,11 +238,14 @@ impl SceneTree {
             wheel_consumed: false,
             dragged_list: None,
             focused: None,
+            modal: None,
             physics: crate::PhysicsSettings::default(),
             rigid_cache: HashMap::new(),
             last_camera: None,
             time: 0.0,
             quit_requested: false,
+            auto_accept_quit: true,
+            close_requested: false,
             window_title: None,
             screenshot_requests: Vec::new(),
             totals: Default::default(),
@@ -461,6 +468,26 @@ impl SceneTree {
         self.node_mut(new_parent).unwrap().children.push(id);
         self.node_mut(id).unwrap().parent = Some(new_parent);
         self.refresh_globals(id);
+    }
+
+    /// Moves a node among its siblings, to `index` (Godot's `move_child`):
+    /// later ones are drawn on top. Negative indexes count from the end.
+    pub fn move_child(&mut self, id: NodeId, index: i32) {
+        let Some(parent) = self.node(id).and_then(|n| n.parent) else {
+            return;
+        };
+        let siblings = &mut self.node_mut(parent).expect("alive").children;
+        let count = siblings.len() as i32;
+        let to = if index < 0 { index + count } else { index };
+        if to < 0 || to >= count {
+            log::warn!(
+                "move_child: index {index} is out of range (0 to {})",
+                count - 1
+            );
+            return;
+        }
+        siblings.retain(|&c| c != id);
+        siblings.insert(to as usize, id);
     }
 
     /// True if `ancestor` is a (grand)parent of `id`.
@@ -2679,6 +2706,48 @@ impl SceneTree {
         true
     }
 
+    /// Lets only the controls in the branch at `id` get the mouse and keyboard
+    /// focus, for a dialog over the rest of the interface (Godot's exclusive
+    /// windows). Text editing, focus and open lists elsewhere end. `None`, or
+    /// freeing the branch, gives everything back.
+    pub fn set_modal(&mut self, id: Option<NodeId>) {
+        self.modal = id.filter(|&id| self.is_alive(id));
+        if self.modal.is_none() {
+            return;
+        }
+        if let Some(focused) = self.focused
+            && self.is_behind_modal(focused)
+        {
+            self.unedit_line(focused);
+            self.unedit_text(focused);
+            self.focused = None;
+        }
+        for id in self.tree_order() {
+            if !self.is_behind_modal(id) {
+                continue;
+            }
+            match self.node_mut(id).map(|n| &mut n.kind) {
+                Some(NodeKind::OptionButton(o)) => o.open = false,
+                Some(NodeKind::Slider(s)) => s.dragging = false,
+                _ => {}
+            }
+            if self.dragged_list == Some(id) {
+                self.dragged_list = None;
+            }
+        }
+    }
+
+    /// The branch set with [`Self::set_modal`].
+    pub fn modal(&self) -> Option<NodeId> {
+        self.modal.filter(|&id| self.is_alive(id))
+    }
+
+    /// Whether a modal branch keeps the mouse and focus from `id`.
+    pub(crate) fn is_behind_modal(&self, id: NodeId) -> bool {
+        self.modal()
+            .is_some_and(|m| m != id && !self.is_ancestor_of(m, id))
+    }
+
     /// True if the node is drawn in screen space (inside a `CanvasLayer`).
     pub fn is_in_canvas_layer(&self, id: NodeId) -> bool {
         let mut cur = self.node(id).and_then(|n| n.parent);
@@ -3102,6 +3171,29 @@ impl SceneTree {
 
     pub fn is_quit_requested(&self) -> bool {
         self.quit_requested
+    }
+
+    /// Whether the window's close button ends the app (it does unless turned
+    /// off), like Godot's `auto_accept_quit`. Without it, ask
+    /// [`Self::take_close_request`] every frame, for example to offer to save,
+    /// and call [`Self::quit`].
+    pub fn set_auto_accept_quit(&mut self, on: bool) {
+        self.auto_accept_quit = on;
+    }
+
+    /// Whether the player wanted to close the window since the last call. Only
+    /// with [`Self::set_auto_accept_quit`] off.
+    pub fn take_close_request(&mut self) -> bool {
+        std::mem::take(&mut self.close_requested)
+    }
+
+    /// Called by the platform layer when the window is asked to close.
+    pub fn request_close(&mut self) {
+        if self.auto_accept_quit {
+            self.quit();
+        } else {
+            self.close_requested = true;
+        }
     }
 
     pub fn set_window_title(&mut self, title: impl Into<String>) {
