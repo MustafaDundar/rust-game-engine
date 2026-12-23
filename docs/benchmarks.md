@@ -41,8 +41,8 @@ The counters are averages per frame:
   the boxes around shapes up to date, to find a child by its name, and to add, move or free a node.
 - Transforms updated: global transforms computed and stored.
 - Pairs tested: pairs of shapes compared to find collisions, touching or not. Pairs that were left out
-  because the boxes around them are apart do not count; `Counters::boxes_tested`, which is not in the
-  table, tells how many boxes were looked at for that.
+  because the boxes around them are apart do not count, nor do pairs of rigid bodies that both sleep;
+  `Counters::boxes_tested`, which is not in the table, tells how many boxes were looked at for that.
 - Draw items: items in the draw list, such as sprites and tiles.
 - Draw calls: calls to the graphics driver.
 
@@ -79,9 +79,8 @@ and without it, the times below differ by less than two runs of the same program
 > **Measured in a 4-core cloud container without a GPU.** `render` drew with a software driver. Use
 > these numbers to compare RGE with itself, not with other engines or machines. The two programs took
 > turns, five full runs each; the tables show the median of the five. The container is shared, so the
-> medians of single runs differ: by up to 14% for the sprites and everything that collides, and up to
-> 73% for the others. The counters were the same every time, except that they are averages over as
-> many frames as were measured.
+> medians of single runs differ, by up to 23%. The counters were the same every time, except that they
+> are averages over as many frames as were measured.
 
 ```text
 RGE 0.1.0, release build, full run, at most 20 s per scenario
@@ -98,36 +97,36 @@ its own rectangles. The results are the same as before, to the last bit.
 
 | Scenario | Size | Frames | Median ms | p99 ms | Nodes visited | Transforms updated | Pairs tested | Draw items | Draw calls | Notes |
 |---|---|--:|--:|--:|--:|--:|--:|--:|--:|---|
-| Idle nodes | 50,000 | 300 | 0.974 | 1.216 | 50,501 | 0 | 0 | 0 | – | of which draw_list 0.973 ms |
-| Moving nodes | 10,000 | 300 | 1.016 | 1.263 | 60,101 | 10,000 | 0 | 0 | – | of which draw_list 0.175 ms |
-| Add nodes | 16,000 | 20 | 5.384 | 7.672 | 95,335 | 16,000 | 0 | – | – | |
-| Remove nodes | 16,000 | 20 | 4.506 | 5.400 | 48,000 | 0 | 0 | – | – | |
-| Add nodes | 50,000 | 20 | 23.708 | 28.848 | 297,635 | 50,000 | 0 | – | – | |
-| Remove nodes | 50,000 | 20 | 16.247 | 18.309 | 150,000 | 0 | 0 | – | – | |
-| Add nodes, one name | 16,000 | 20 | 6.928 | 9.658 | 112,150 | 16,000 | 0 | – | – | |
-| Remove nodes, one name | 16,000 | 20 | 5.571 | 6.073 | 48,000 | 0 | 0 | – | – | |
-| Rigid bodies | 2,000 | 300 | 6.013 | 7.722 | 11,900 | 1,873 | 5,489 | 0 | – | of which draw_list 0.030 ms |
-| Moving characters | 1,000 | 300 | 1.255 | 1.625 | 9,415 | 1,000 | 3,852 | 0 | – | of which draw_list 0.016 ms |
-| Ray casts | 10,000 among 1,000 bodies | 300 | 5.925 | 6.369 | 2,014 | 0 | 32,653 | 0 | – | of which draw_list 0.013 ms |
-| Sprites: step | 20,000 | 300 | 1.162 | 1.562 | 21,000 | 20,200 | 0 | 0 | – | |
-| Sprites: draw_list | 20,000 | 300 | 1.404 | 2.062 | 20,201 | 0 | 0 | 20,000 | – | |
-| Sprites: render | 20,000 | 300 | 1.486 | 2.350 | – | – | – | – | 200 | |
-| Tile map: step | 1,000 x 1,000 | 300 | 0.020 | 0.036 | 17 | 1 | 0 | 0 | – | |
-| Tile map: draw_list | 1,000 x 1,000 | 300 | 0.901 | 1.884 | 5 | 0 | 0 | 3,726 | – | |
-| Tile map: render | 1,000 x 1,000 | 300 | 0.337 | 0.529 | – | – | – | – | 1 | |
-| Characters on a tile map | 100 on 1,000 x 1,000 | 300 | 0.224 | 0.275 | 1,005 | 100 | 321 | 328 | – | of which draw_list 0.084 ms |
+| Idle nodes | 50,000 | 300 | 0.948 | 1.042 | 50,501 | 0 | 0 | 0 | – | of which draw_list 0.963 ms |
+| Moving nodes | 10,000 | 300 | 1.114 | 1.229 | 60,101 | 10,000 | 0 | 0 | – | of which draw_list 0.178 ms |
+| Add nodes | 16,000 | 20 | 5.214 | 6.817 | 95,335 | 16,000 | 0 | – | – | |
+| Remove nodes | 16,000 | 20 | 4.309 | 4.712 | 48,000 | 0 | 0 | – | – | |
+| Add nodes | 50,000 | 20 | 20.056 | 25.759 | 297,635 | 50,000 | 0 | – | – | |
+| Remove nodes | 50,000 | 20 | 15.493 | 17.137 | 150,000 | 0 | 0 | – | – | |
+| Add nodes, one name | 16,000 | 20 | 6.997 | 9.035 | 112,150 | 16,000 | 0 | – | – | |
+| Remove nodes, one name | 16,000 | 20 | 5.765 | 6.032 | 48,000 | 0 | 0 | – | – | |
+| Rigid bodies | 2,000 | 300 | 5.879 | 7.345 | 11,900 | 1,873 | 4,332 | 0 | – | of which draw_list 0.031 ms |
+| Moving characters | 1,000 | 300 | 1.243 | 1.486 | 9,415 | 1,000 | 3,852 | 0 | – | of which draw_list 0.016 ms |
+| Ray casts | 10,000 among 1,000 bodies | 300 | 5.996 | 6.251 | 2,014 | 0 | 32,653 | 0 | – | of which draw_list 0.013 ms |
+| Sprites: step | 20,000 | 300 | 1.079 | 1.316 | 21,000 | 20,200 | 0 | 0 | – | |
+| Sprites: draw_list | 20,000 | 300 | 1.268 | 1.649 | 20,201 | 0 | 0 | 20,000 | – | |
+| Sprites: render | 20,000 | 300 | 1.396 | 1.727 | – | – | – | – | 200 | |
+| Tile map: step | 1,000 x 1,000 | 300 | 0.015 | 0.029 | 17 | 1 | 0 | 0 | – | |
+| Tile map: draw_list | 1,000 x 1,000 | 300 | 0.587 | 0.955 | 5 | 0 | 0 | 3,726 | – | |
+| Tile map: render | 1,000 x 1,000 | 300 | 0.281 | 0.371 | – | – | – | – | 1 | |
+| Characters on a tile map | 100 on 1,000 x 1,000 | 300 | 0.228 | 0.270 | 1,005 | 100 | 321 | 328 | – | of which draw_list 0.082 ms |
 
 What stands out:
 
-- Ray casts take 1/79 of the time, characters 1/22, characters on the tile map 1/620, and rigid bodies
-  1/60. Before, only 45 frames of the rigid bodies fitted into the time. In the first 60 frames, while
-  they still fall, one takes 3.1 ms now; later, in the pile, 6.0.
+- Ray casts take 1/77 of the time, characters 1/22, characters on the tile map 1/610, and rigid bodies
+  1/59. Before, only 49 frames of the rigid bodies fitted into the time. In the first 60 frames, while
+  they still fall, one takes 2.9 ms now; later, in the pile, 5.9.
 - The work no longer grows with what is far away. Four times as many characters or bodies in the same
-  crowd, or eight times as many elsewhere, do not make more pairs for each; a test holds the scenes to
+  crowd, or a map with four times the area, do not make more pairs for each; a test holds the scenes to
   that.
 - The solver of the rigid bodies did not change. With 10,000 of them in a pile a step takes 22 ms.
 - The other rows do the same work as before. Their times differ by less than single runs do, except the
-  step of the sprites: each of the five runs was slower than each before, by 5% in the median. A node
+  step of the sprites: each of the five runs was slower than each before, by 7% in the median. A node
   that changes is noted for the boxes too, whatever its kind.
 
 Cases that are not in the table, measured with a separate program, also taking turns; 20 platforms and:
@@ -136,32 +135,53 @@ Cases that are not in the table, measured with a separate program, also taking t
 |---|--:|--:|
 | 1 rigid body, awake | 6.9 µs | 2.4 µs |
 | 10 | 30 µs | 11 µs |
-| 50 | 183 µs | 42 µs |
-| 1 character | 4.6 µs | 1.7 µs |
+| 50 | 180 µs | 40 µs |
+| 1 character | 4.6 µs | 1.6 µs |
 | 10 | 35 µs | 7.8 µs |
-| 50 | 365 µs | 42 µs |
-| 1 character, and 10,000 sprites that move | 0.66 ms | 0.82 ms |
-| 1 character, and 10,000 sprites that move, with a child each | 1.32 ms | 1.69 ms |
+| 50 | 365 µs | 44 µs |
+| 1 character, and 10,000 sprites that move | 0.60 ms | 0.82 ms |
+| 1 character, and 10,000 sprites that move, with a child each | 1.24 ms | 1.69 ms |
 
 Without the platforms:
 
 | Case | Before | Now |
 |---|--:|--:|
-| 1,000 moving areas and 200 bodies | 1.9 ms | 0.34 ms |
-| 2,000 sleeping rigid bodies in a pile | 4.5 ms | 0.89 ms |
-| 100 areas on top of 300 bodies, all touching | 4.8 ms | 5.5 ms |
-| 100 times: move the parent of 1,000 bodies, cast a ray | 6.9 ms | 17.4 ms |
+| 1,000 moving areas and 200 bodies | 2.0 ms | 0.37 ms |
+| 2,000 sleeping rigid bodies in a pile | 4.5 ms | 0.84 ms |
+| 1,000 sleeping rigid bodies, and 1,000 turned bodies with a collision polygon each | 6.1 ms | 0.31 ms |
+| 100 times: move the parent of 1,000 bodies, cast a ray | 6.8 ms | 7.5 ms |
+| 3 characters, and 10,000 moving areas that do not monitor | 0.81 ms | 1.35 ms |
+| 100 areas on top of 300 bodies, all touching | 4.4 ms | 5.6 ms |
+| 100 areas at one place | 0.50 ms | 0.71 ms |
+| 300 areas at one place | 5.9 ms | 7.7 ms |
+| 1,000 characters that start within 10 px, first frame | 146 ms | 242 ms |
+| slowest later step of these | 160 ms | 110 ms |
+
+1,000 rays among 1,000 bodies took 45 ms before, whatever their length. Now it matters:
+
+| Length of each ray | Pairs tested | Now |
+|---|--:|--:|
+| 100 px | 1,005 | 0.37 ms |
+| 1,000 px | 7,142 | 1.3 ms |
+| 10,000 px | 25,269 | 2.2 ms |
+| 1,000,000 px | 1,000,000 | 32 ms |
 
 What this costs:
 
 - The first question after a change looks at each node that changed since the last one, whether it can
-  collide or not, and at all shapes below those that moved. The table above shows it for sprites. It is
-  most for a script that moves the parent of many bodies before each ray: with 1,000 of them a ray takes
-  174 instead of 69 µs. Moving first and then casting all rays costs that once.
-- Where everything touches everything the boxes leave out nothing, and looking at them comes on top.
+  collide or not, and at all shapes below those that moved. The tables above show it for sprites and for
+  areas such as coins, which slides did not look at before. A script that moves the parent of many bodies
+  before each ray pays it for each ray. Moving first and then casting all rays costs that once.
+- Boxes that moved far are looked at one by one, until that has cost as much as sorting all boxes anew.
+- Where everything touches everything the boxes leave out nothing, and looking at them comes on top. Two
+  areas that touch also find each other twice. A character in a heap asks for what is near again when it
+  is pushed far, each time with twice the room.
 - Shapes with an endless box are compared with everything, as before: polygons so thin or bent that
-  rounding decides what they contain, and whatever lies more than 100 million pixels away or has a
-  number that is none.
+  rounding decides what they contain, or thinner than a thousandth of a pixel, and whatever lies more
+  than 100 million pixels away or has a number that is none.
+- Rounding makes long rays less exact, so they look at more on both sides: at 2 px for each 1,000 px of
+  their length, all along. A ray of 1,000,000 px takes in a whole screen. A ray that is
+  only as long as needed is quicker.
 - A shape takes about 80 bytes more, a rectangle of a tile map 18. A changed cell still builds all
   rectangles of its map anew, and now their blocks.
 
@@ -197,21 +217,21 @@ at every merged rectangle of tiles, and rigid bodies tested every pair, twice.
 
 | Scenario | Size | Frames | Median ms | p99 ms | Nodes visited | Transforms updated | Pairs tested | Draw items | Draw calls | Notes |
 |---|---|--:|--:|--:|--:|--:|--:|--:|--:|---|
-| Idle nodes | 50,000 | 300 | 0.933 | 1.110 | 50,501 | 0 | 0 | 0 | – | of which draw_list 0.850 ms |
-| Moving nodes | 10,000 | 300 | 1.037 | 1.164 | 60,101 | 10,000 | 0 | 0 | – | of which draw_list 0.155 ms |
-| Add nodes | 16,000 | 20 | 5.208 | 7.302 | 95,335 | 16,000 | 0 | – | – | |
-| Remove nodes | 16,000 | 20 | 4.428 | 5.131 | 48,000 | 0 | 0 | – | – | |
-| Add nodes | 50,000 | 20 | 22.762 | 25.944 | 297,635 | 50,000 | 0 | – | – | |
-| Remove nodes | 50,000 | 20 | 15.785 | 17.426 | 150,000 | 0 | 0 | – | – | |
-| Add nodes, one name | 16,000 | 20 | 6.732 | 9.396 | 112,150 | 16,000 | 0 | – | – | |
-| Remove nodes, one name | 16,000 | 20 | 5.631 | 6.218 | 48,000 | 0 | 0 | – | – | |
-| Rigid bodies | 2,000 | 45 of 300 | 358.672 | 426.188 | 12,032 | 1,999 | 4,010,003 | 0 | – | of which draw_list 0.050 ms |
-| Moving characters | 1,000 | 300 | 27.616 | 30.543 | 1,209,616 | 1,000 | 1,323,600 | 0 | – | of which draw_list 0.020 ms |
-| Ray casts | 10,000 among 1,000 bodies | 33 of 300 | 469.336 | 489.138 | 10,003,014 | 0 | 10,499,500 | 0 | – | of which draw_list 0.025 ms |
-| Sprites: step | 20,000 | 300 | 1.107 | 1.659 | 21,000 | 20,200 | 0 | 0 | – | |
-| Sprites: draw_list | 20,000 | 300 | 1.429 | 2.139 | 20,201 | 0 | 0 | 20,000 | – | |
-| Sprites: render | 20,000 | 300 | 1.507 | 2.476 | – | – | – | – | 200 | |
-| Tile map: step | 1,000 x 1,000 | 300 | 0.026 | 0.050 | 17 | 1 | 0 | 0 | – | |
-| Tile map: draw_list | 1,000 x 1,000 | 300 | 1.040 | 2.080 | 5 | 0 | 0 | 3,726 | – | |
-| Tile map: render | 1,000 x 1,000 | 300 | 0.369 | 0.608 | – | – | – | – | 1 | |
-| Characters on a tile map | 100 on 1,000 x 1,000 | 136 of 300 | 139.401 | 221.345 | 10,905 | 100 | 118,497,450 | 328 | – | of which draw_list 0.266 ms |
+| Idle nodes | 50,000 | 300 | 0.963 | 1.123 | 50,501 | 0 | 0 | 0 | – | of which draw_list 0.956 ms |
+| Moving nodes | 10,000 | 300 | 1.042 | 1.148 | 60,101 | 10,000 | 0 | 0 | – | of which draw_list 0.181 ms |
+| Add nodes | 16,000 | 20 | 5.177 | 7.230 | 95,335 | 16,000 | 0 | – | – | |
+| Remove nodes | 16,000 | 20 | 4.515 | 4.966 | 48,000 | 0 | 0 | – | – | |
+| Add nodes | 50,000 | 20 | 17.533 | 25.200 | 297,635 | 50,000 | 0 | – | – | |
+| Remove nodes | 50,000 | 20 | 14.232 | 15.988 | 150,000 | 0 | 0 | – | – | |
+| Add nodes, one name | 16,000 | 20 | 6.396 | 8.078 | 112,150 | 16,000 | 0 | – | – | |
+| Remove nodes, one name | 16,000 | 20 | 5.314 | 5.430 | 48,000 | 0 | 0 | – | – | |
+| Rigid bodies | 2,000 | 49 of 300 | 345.850 | 360.535 | 12,032 | 1,999 | 4,010,003 | 0 | – | of which draw_list 0.046 ms |
+| Moving characters | 1,000 | 300 | 26.990 | 28.315 | 1,209,616 | 1,000 | 1,323,600 | 0 | – | of which draw_list 0.019 ms |
+| Ray casts | 10,000 among 1,000 bodies | 34 of 300 | 463.682 | 482.061 | 10,003,014 | 0 | 10,499,500 | 0 | – | of which draw_list 0.022 ms |
+| Sprites: step | 20,000 | 300 | 1.010 | 1.292 | 21,000 | 20,200 | 0 | 0 | – | |
+| Sprites: draw_list | 20,000 | 300 | 1.274 | 1.863 | 20,201 | 0 | 0 | 20,000 | – | |
+| Sprites: render | 20,000 | 300 | 1.400 | 1.748 | – | – | – | – | 200 | |
+| Tile map: step | 1,000 x 1,000 | 300 | 0.015 | 0.030 | 17 | 1 | 0 | 0 | – | |
+| Tile map: draw_list | 1,000 x 1,000 | 300 | 0.580 | 0.753 | 5 | 0 | 0 | 3,726 | – | |
+| Tile map: render | 1,000 x 1,000 | 300 | 0.280 | 0.385 | – | – | – | – | 1 | |
+| Characters on a tile map | 100 on 1,000 x 1,000 | 138 of 300 | 138.124 | 145.681 | 10,905 | 100 | 118,497,450 | 328 | – | of which draw_list 0.240 ms |

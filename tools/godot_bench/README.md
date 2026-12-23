@@ -52,7 +52,7 @@ The counters are not the same as RGE's:
 
 - Nodes visited and transforms updated: Godot does not count them, so the columns are empty.
 - Pairs tested: `Performance.PHYSICS_2D_COLLISION_PAIRS`, the pairs its broad phase found, in the
-  last frame. RGE counts every pair of shapes it looked at.
+  last frame. RGE counts every pair of shapes it compared.
 - Draw items and draw calls: `RenderingServer.viewport_get_render_info` for the canvas, in the last
   frame.
 
