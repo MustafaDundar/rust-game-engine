@@ -1,8 +1,12 @@
 use std::any::Any;
 
-use glam::Vec2;
+use glam::{Quat, Vec2, Vec3};
 
-use crate::{CharacterBody, Input, Node, NodeData, NodeId, NodeKind, SceneTree, SoundId, Variant};
+use crate::transform_3d::unit;
+use crate::{
+    CharacterBody, Input, Node, NodeData, NodeId, NodeKind, SceneTree, SoundId, Transform3D,
+    Variant,
+};
 
 /// Game logic attached to a node, like a GDScript.
 ///
@@ -48,7 +52,21 @@ impl<'a> Ctx<'a> {
             .unwrap_or("")
     }
 
+    /// What only `method` does for a 3D node: its 2D transform means nothing.
+    fn expect_not_3d(&self, method: &str) {
+        debug_assert!(
+            !self.is_3d(),
+            "'{}' is a 3D node: use Ctx::{method}",
+            self.name()
+        );
+    }
+
+    fn is_3d(&self) -> bool {
+        self.tree.node(self.id).is_some_and(|n| n.kind.is_3d())
+    }
+
     pub fn position(&mut self) -> Vec2 {
+        self.expect_not_3d("transform_3d");
         // Not `self.node()`, which notes a change.
         self.tree
             .node(self.id)
@@ -58,21 +76,115 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn set_position(&mut self, position: Vec2) {
+        self.expect_not_3d("transform_3d_mut");
         self.node().transform.position = position;
     }
 
     /// Moves the node by `offset`.
     pub fn translate(&mut self, offset: Vec2) {
+        self.expect_not_3d("move_3d");
         self.node().transform.position += offset;
     }
 
     pub fn rotate(&mut self, radians: f32) {
+        self.expect_not_3d("rotate_3d");
         self.node().transform.rotation += radians;
     }
 
     /// Up-to-date global position, including changes made this frame.
     pub fn global_position(&self) -> Vec2 {
+        self.expect_not_3d("global_position_3d");
         self.tree.global_transform(self.id).translation
+    }
+
+    /// This node's 3D transform, relative to its parent.
+    ///
+    /// # Panics
+    /// Panics if this node is not 3D, like all methods for 3D nodes here.
+    pub fn transform_3d(&self) -> Transform3D {
+        let transform = self.tree.transform_3d(self.id);
+        transform.expect("a method for 3D nodes called on a node that is not 3D")
+    }
+
+    /// Like [`Self::transform_3d`], to change it:
+    /// `ctx.transform_3d_mut().position.y += 1.0`.
+    pub fn transform_3d_mut(&mut self) -> &mut Transform3D {
+        let transform = self.tree.transform_3d_mut(self.id);
+        transform.expect("a method for 3D nodes called on a node that is not 3D")
+    }
+
+    /// See [`SceneTree::rotation_degrees_3d`].
+    pub fn rotation_degrees_3d(&self) -> Vec3 {
+        self.transform_3d();
+        self.tree.rotation_degrees_3d(self.id)
+    }
+
+    pub fn set_rotation_degrees_3d(&mut self, degrees: Vec3) {
+        self.transform_3d();
+        self.tree.set_rotation_degrees_3d(self.id, degrees);
+    }
+
+    /// Up-to-date global position, including changes made this frame.
+    pub fn global_position_3d(&self) -> Vec3 {
+        self.transform_3d();
+        self.tree.global_position_3d(self.id)
+    }
+
+    /// See [`SceneTree::set_global_position_3d`].
+    pub fn set_global_position_3d(&mut self, position: Vec3) -> bool {
+        self.transform_3d();
+        self.tree.set_global_position_3d(self.id, position)
+    }
+
+    /// Where this node looks (its -Z) in the world, with length 1.
+    pub fn global_forward_3d(&self) -> Vec3 {
+        self.transform_3d();
+        self.tree.global_forward_3d(self.id)
+    }
+
+    /// Moves the node by `offset` in its parent's space, however it is turned
+    /// itself.
+    pub fn move_3d(&mut self, offset: Vec3) {
+        let mut t = self.transform_3d();
+        t.position += offset;
+        self.tree.set_transform_3d(self.id, t);
+    }
+
+    /// Moves the node along its own axes: `vec3(0.0, 0.0, -1.0)` is forward. Its
+    /// own scale counts too (Godot's `translate_object_local`).
+    pub fn translate_object_local(&mut self, offset: Vec3) {
+        let mut t = self.transform_3d();
+        t.position += unit(t.rotation) * (t.scale * offset);
+        self.tree.set_transform_3d(self.id, t);
+    }
+
+    /// Turns the node around an axis of its parent's space.
+    pub fn rotate_3d(&mut self, axis: Vec3, radians: f32) {
+        self.turn(axis, radians, |rotation, turn| turn * rotation);
+    }
+
+    /// Turns the node around an axis of its own.
+    pub fn rotate_object_local(&mut self, axis: Vec3, radians: f32) {
+        self.turn(axis, radians, |rotation, turn| rotation * turn);
+    }
+
+    fn turn(&mut self, axis: Vec3, radians: f32, with: impl Fn(Quat, Quat) -> Quat) {
+        let mut t = self.transform_3d();
+        let Some(axis) = axis.try_normalize().filter(|_| radians.is_finite()) else {
+            let path = self.tree.path_of(self.id);
+            log::warn!("cannot turn '{path}' by {radians} around {axis}");
+            return;
+        };
+        let turn = Quat::from_axis_angle(axis, radians);
+        t.rotation = unit(with(unit(t.rotation), turn));
+        self.tree.set_transform_3d(self.id, t);
+    }
+
+    /// Turns the node to look at a global position (see
+    /// [`SceneTree::look_at_3d`]).
+    pub fn look_at_3d(&mut self, target: Vec3, up: Vec3) -> bool {
+        self.transform_3d();
+        self.tree.look_at_3d(self.id, target, up)
     }
 
     pub fn input(&self) -> &Input {
