@@ -1,4 +1,4 @@
-use glam::Vec2;
+use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     CharacterBody, Color, FontId, HAlign, NodeId, Particles, Script, SoundId, TextureId,
@@ -1849,19 +1849,63 @@ impl Node {
         self
     }
 
+    /// A 3D node has no 2D transform, and only 3D nodes have a 3D one.
+    fn expect_space(&self, is_3d: bool, method: &str) {
+        debug_assert!(
+            self.kind.is_3d() == is_3d,
+            "Node::{method} does nothing for '{}', a {}",
+            self.name,
+            self.kind.class_name()
+        );
+    }
+
+    /// For 3D nodes there is [`Self::with_position_3d`].
     pub fn with_position(mut self, position: Vec2) -> Self {
+        self.expect_space(false, "with_position");
         self.transform.position = position;
         self
     }
 
     pub fn with_rotation(mut self, radians: f32) -> Self {
+        self.expect_space(false, "with_rotation");
         self.transform.rotation = radians;
         self
     }
 
-    /// The transform of a 3D node.
+    fn local_3d(&mut self, method: &str) -> &mut crate::transforms_3d::Local3D {
+        self.expect_space(true, method);
+        self.transform_3d.get_or_insert_default()
+    }
+
+    /// The position of a 3D node, relative to a 3D parent.
+    pub fn with_position_3d(mut self, position: Vec3) -> Self {
+        self.local_3d("with_position_3d").transform.position = position;
+        self
+    }
+
+    /// The rotation of a 3D node.
+    pub fn with_rotation_3d(mut self, rotation: Quat) -> Self {
+        self.local_3d("with_rotation_3d").transform.rotation = rotation;
+        self
+    }
+
+    /// The rotation of a 3D node in degrees (see
+    /// [`SceneTree::rotation_degrees_3d`](crate::SceneTree::rotation_degrees_3d)).
+    pub fn with_rotation_degrees_3d(mut self, degrees: Vec3) -> Self {
+        let local = self.local_3d("with_rotation_degrees_3d");
+        local.set_rotation_degrees(degrees);
+        self
+    }
+
+    /// The scale of a 3D node.
+    pub fn with_scale_3d(mut self, scale: Vec3) -> Self {
+        self.local_3d("with_scale_3d").transform.scale = scale;
+        self
+    }
+
+    /// Position, rotation and scale of a 3D node.
     pub fn with_transform_3d(mut self, transform: Transform3D) -> Self {
-        self.transform_3d.get_or_insert_default().transform = transform;
+        self.local_3d("with_transform_3d").transform = transform;
         self
     }
 
@@ -1913,6 +1957,7 @@ impl Node {
     }
 
     pub fn with_scale(mut self, scale: Vec2) -> Self {
+        self.expect_space(false, "with_scale");
         self.transform.scale = scale;
         self
     }

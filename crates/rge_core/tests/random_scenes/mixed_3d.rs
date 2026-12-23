@@ -240,14 +240,43 @@ fn change(w: &World, tree: &mut SceneTree, id: NodeId) {
     if tree.transform_3d(id).is_none() {
         return;
     }
-    match w.below(4) {
+    match w.below(9) {
         0 => tree.transform_3d_mut(id).unwrap().position = w.vec3(),
         1 => tree.transform_3d_mut(id).unwrap().scale = w.scale(),
         2 => {
             let same = tree.transform_3d(id).unwrap();
             tree.set_transform_3d(id, same);
         }
-        _ => tree.set_transform_3d(id, w.transform()),
+        3 => tree.set_transform_3d(id, w.transform()),
+        4 => {
+            let degrees = w.vec3() * 90.0;
+            tree.set_rotation_degrees_3d(id, degrees);
+            assert_eq!(tree.rotation_degrees_3d(id), degrees);
+        }
+        5 => {
+            let global = w.transform().to_affine();
+            changes_if(tree, id, |t| t.set_global_transform_3d(id, global));
+        }
+        6 => {
+            let position = w.vec3();
+            changes_if(tree, id, |t| t.set_global_position_3d(id, position));
+        }
+        7 => {
+            let global = tree.global_transform_3d(w.node(tree));
+            changes_if(tree, id, |t| t.set_global_transform_3d(id, global));
+        }
+        _ => {
+            let (target, up) = (w.vec3(), w.vec3());
+            changes_if(tree, id, |t| t.look_at_3d(id, target, up));
+        }
+    }
+}
+
+/// What returns false changes nothing.
+fn changes_if(tree: &mut SceneTree, id: NodeId, f: impl FnOnce(&mut SceneTree) -> bool) {
+    let before = tree.transform_3d(id);
+    if !f(tree) {
+        assert_eq!(tree.transform_3d(id), before);
     }
 }
 

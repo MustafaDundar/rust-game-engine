@@ -403,3 +403,316 @@ fn a_2d_tree_pays_nothing() {
     assert_eq!(with.transforms_updated, without.transforms_updated + 1);
     assert_eq!(with.nodes_visited, without.nodes_visited + 2);
 }
+
+/// Runs a function on a node's `Ctx`.
+fn with_ctx(tree: &mut SceneTree, id: NodeId, f: impl FnOnce(&mut Ctx) + 'static) {
+    struct Once<F>(Option<F>);
+    impl<F: FnOnce(&mut Ctx) + 'static> Script for Once<F> {
+        fn ready(&mut self, ctx: &mut Ctx) {
+            self.0.take().unwrap()(ctx);
+        }
+    }
+    let script = Rc::new(Cell::new(false));
+    let ran = script.clone();
+    let once = Once(Some(move |ctx: &mut Ctx| {
+        ran.set(true);
+        let mut ctx = Ctx { tree: ctx.tree, id };
+        f(&mut ctx);
+    }));
+    tree.add_child(id, Node::node("Runs").with_script(once));
+    tree.flush_ready();
+    assert!(script.get());
+}
+
+fn assert_near(a: Vec3, b: Vec3) {
+    assert!(a.abs_diff_eq(b, 1e-4), "{a} is not {b}");
+}
+
+#[test]
+fn angles_stay_as_they_were_given() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let node = Node::node3d("N").with_rotation_degrees_3d(vec3(0.0, 270.0, 0.0));
+    let id = tree.add_child(root, node);
+    assert_eq!(tree.rotation_degrees_3d(id), vec3(0.0, 270.0, 0.0));
+    // Steadily through straight up and over, where the angles of the rotation
+    // alone would jump.
+    tree.set_rotation_degrees_3d(id, Vec3::ZERO);
+    let mut before = tree.global_rotation_3d(id);
+    for i in 1..=100 {
+        let mut degrees = tree.rotation_degrees_3d(id);
+        degrees.x += 5.0;
+        tree.set_rotation_degrees_3d(id, degrees);
+        assert_eq!(degrees, vec3(5.0 * i as f32, 0.0, 0.0));
+        let now = tree.global_rotation_3d(id);
+        let step = before.angle_between(now).to_degrees();
+        assert!((step - 5.0).abs() < 0.05, "{step} at {degrees}");
+        before = now;
+    }
+    // Yaw and roll do the same here; what was given stays.
+    let up = vec3(90.0, 30.0, 20.0);
+    tree.set_rotation_degrees_3d(id, up);
+    assert_eq!(tree.rotation_degrees_3d(id), up);
+    // A move or another scale does not touch them.
+    let t = tree.transform_3d_mut(id).unwrap();
+    (t.position.x, t.scale.y) = (3.0, 2.0);
+    assert_eq!(tree.rotation_degrees_3d(id), up);
+    // Another rotation does.
+    let quarter = Quat::from_rotation_y(90f32.to_radians());
+    tree.transform_3d_mut(id).unwrap().rotation = quarter;
+    assert_near(tree.rotation_degrees_3d(id), vec3(0.0, 90.0, 0.0));
+    assert_eq!(tree.rotation_degrees_3d(root), Vec3::ZERO);
+    tree.set_rotation_degrees_3d(root, up);
+}
+
+#[test]
+fn other_angles_for_the_same_rotation_stay_too() {
+    let mut tree = SceneTree::new();
+    let id = tree.add_child(tree.root(), Node::node3d("N"));
+    update(&mut tree);
+    // Both are no rotation, bit for bit.
+    for degrees in [vec3(0.0, 0.0, 0.0), vec3(-0.0, 0.0, 0.0)] {
+        tree.set_rotation_degrees_3d(id, degrees);
+        let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+        assert_eq!(bits(tree.rotation_degrees_3d(id)), bits(degrees));
+    }
+}
+
+/// Parents that make it hard: scaled, mirrored, turned, skewed.
+fn hard_parents() -> Vec<(&'static str, Vec<Transform3D>)> {
+    let scaled = |x, y, z| Transform3D {
+        scale: vec3(x, y, z),
+        ..at(1.0, 2.0, 3.0)
+    };
+    let turned = Transform3D::from_euler(vec3(-1.0, 0.5, 2.0), vec3(0.4, 1.1, -0.7));
+    vec![
+        ("none", vec![]),
+        ("scaled", vec![scaled(2.0, 1.0, 1.0)]),
+        ("mirrored", vec![scaled(-1.0, 1.0, 1.0)]),
+        ("turned", vec![turned]),
+        ("skewed", vec![scaled(3.0, 1.0, 0.5), turned]),
+        (
+            "all",
+            vec![
+                scaled(-2.0, 1.0, 0.5),
+                turned,
+                scaled(1.0, -3.0, 1.0),
+                turned,
+            ],
+        ),
+    ]
+}
+
+/// A node below such parents.
+fn below(tree: &mut SceneTree, parents: &[Transform3D], node: Node) -> NodeId {
+    let mut parent = tree.root();
+    for t in parents {
+        parent = tree.add_child(parent, Node::node3d("Parent").with_transform_3d(*t));
+    }
+    tree.add_child(parent, node)
+}
+
+#[test]
+fn look_at_points_at_the_target_below_any_parent() {
+    for (name, parents) in hard_parents() {
+        for scale in [
+            Vec3::ONE,
+            vec3(2.0, 0.5, 3.0),
+            vec3(1.0, 1.0, -1.0),
+            vec3(-1.0, -2.0, 1.0),
+        ] {
+            let mut tree = SceneTree::new();
+            let start = Transform3D {
+                scale,
+                ..at(0.5, -1.0, 2.0)
+            };
+            let node = Node::node3d("Eye").with_transform_3d(start);
+            let id = below(&mut tree, &parents, node);
+            for target in [
+                vec3(5.0, 1.0, -7.0),
+                vec3(-3.0, 9.0, 4.0),
+                vec3(0.0, -8.0, 0.5),
+            ] {
+                assert!(tree.look_at_3d(id, target, Vec3::Y));
+                let to = (target - tree.global_position_3d(id)).normalize();
+                let looks = tree.global_forward_3d(id);
+                assert!(
+                    looks.abs_diff_eq(to, 1e-3),
+                    "{name} {scale}: {looks}, not {to}"
+                );
+                // Y points up, not down: seen in the space of the parent.
+                let now = tree.transform_3d(id).unwrap();
+                assert_eq!((now.position, now.scale), (start.position, scale));
+                assert!((now.rotation.length() - 1.0).abs() < 1e-5);
+                let parent = tree.node(id).unwrap().parent().unwrap();
+                let up = tree
+                    .global_transform_3d(parent)
+                    .inverse()
+                    .transform_vector3(Vec3::Y);
+                let y = now.to_affine().transform_vector3(Vec3::Y);
+                assert!(y.dot(up) > 0.0, "{name} {scale}: {y} for {up}");
+                check_current_3d(&tree, id);
+            }
+        }
+    }
+}
+
+#[test]
+fn look_at_without_a_direction() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let id = tree.add_child(root, node("Eye", 1.0));
+    let turned = Transform3D::from_euler(vec3(1.0, 0.0, 0.0), vec3(0.1, 0.2, 0.3));
+    tree.set_transform_3d(id, turned);
+    // No way to go, or nothing that is a number.
+    let nan = vec3(f32::NAN, 0.0, 0.0);
+    let infinite = vec3(0.0, f32::INFINITY, 0.0);
+    for (target, up) in [
+        (vec3(1.0, 0.0, 0.0), Vec3::Y),
+        (nan, Vec3::Y),
+        (infinite, Vec3::Y),
+        (Vec3::ZERO, nan),
+        (Vec3::ZERO, infinite),
+    ] {
+        assert!(!tree.look_at_3d(id, target, up), "{target} {up}");
+        assert_eq!(tree.transform_3d(id), Some(turned));
+    }
+    // Another direction is up.
+    for (target, up) in [
+        (vec3(1.0, 5.0, 0.0), Vec3::Y),
+        (vec3(1.0, -5.0, 0.0), Vec3::Y),
+        (vec3(1.0, 0.0, 5.0), Vec3::ZERO),
+        (vec3(9.0, 0.0, 0.0), vec3(-3.0, 0.0, 0.0)),
+    ] {
+        assert!(tree.look_at_3d(id, target, up), "{target} {up}");
+        let to = (target - vec3(1.0, 0.0, 0.0)).normalize();
+        assert_near(tree.global_forward_3d(id), to);
+    }
+    // A parent that is flat, and a node that is not 3D.
+    let flat = Transform3D {
+        scale: vec3(1.0, 0.0, 1.0),
+        ..Transform3D::IDENTITY
+    };
+    let flat = tree.add_child(root, Node::node3d("Flat").with_transform_3d(flat));
+    let on_it = tree.add_child(flat, Node::node3d("N").with_transform_3d(turned));
+    assert!(!tree.look_at_3d(on_it, vec3(5.0, 5.0, 5.0), Vec3::Y));
+    assert!(!tree.set_global_position_3d(on_it, Vec3::ONE));
+    assert!(!tree.set_global_transform_3d(on_it, Affine3::IDENTITY));
+    assert_eq!(tree.transform_3d(on_it), Some(turned));
+    assert!(!tree.look_at_3d(root, vec3(5.0, 5.0, 5.0), Vec3::Y));
+    assert!(!tree.set_global_position_3d(root, Vec3::ONE));
+    assert!(!tree.set_global_transform_3d(root, Affine3::IDENTITY));
+    // Flat itself, it can still be moved.
+    assert!(tree.set_global_position_3d(flat, Vec3::ONE));
+    assert_eq!(tree.global_position_3d(flat), Vec3::ONE);
+}
+
+#[test]
+fn global_places_are_set_below_any_parent() {
+    for (name, parents) in hard_parents() {
+        let mut tree = SceneTree::new();
+        let id = below(&mut tree, &parents, Node::node3d("N"));
+        let goal = vec3(4.0, -5.0, 6.0);
+        assert!(tree.set_global_position_3d(id, goal), "{name}");
+        assert_near(tree.global_position_3d(id), goal);
+        let point = vec3(0.3, 0.6, -0.9);
+        let global = tree.to_global_3d(id, point);
+        assert_near(global, tree.global_transform_3d(id).transform_point3(point));
+        assert_near(tree.to_local_3d(id, global), point);
+        let mut goal = Transform3D::from_euler(goal, vec3(0.5, -1.0, 2.0));
+        goal.scale = vec3(2.0, 2.0, 2.0);
+        assert!(tree.set_global_transform_3d(id, goal.to_affine()));
+        assert_near(tree.global_position_3d(id), goal.position);
+        // Skew cannot be taken back by a node.
+        if ["none", "turned", "mirrored"].contains(&name) {
+            let is = tree.global_transform_3d(id);
+            assert!(is.abs_diff_eq(goal.to_affine(), 1e-4), "{name}: {is}");
+        }
+        check_current_3d(&tree, id);
+    }
+}
+
+#[test]
+fn scripts_move_and_turn_their_node() {
+    let quarter = 90f32.to_radians();
+    let mut tree = SceneTree::new();
+    let parent = tree.add_child(tree.root(), node("Parent", 10.0));
+    let start = Node::node3d("N")
+        .with_position_3d(vec3(1.0, 0.0, 0.0))
+        .with_rotation_3d(Quat::from_rotation_y(quarter))
+        .with_scale_3d(vec3(1.0, 1.0, 2.0));
+    let id = tree.add_child(parent, start);
+    with_ctx(&mut tree, id, move |ctx| {
+        // It looks to -X.
+        assert_near(ctx.global_forward_3d(), Vec3::NEG_X);
+        ctx.move_3d(vec3(0.0, 0.0, -1.0));
+        assert_near(ctx.transform_3d().position, vec3(1.0, 0.0, -1.0));
+        ctx.translate_object_local(vec3(0.0, 0.0, -1.0));
+        assert_near(ctx.transform_3d().position, vec3(-1.0, 0.0, -1.0));
+        assert_near(ctx.global_position_3d(), vec3(9.0, 0.0, -1.0));
+        // Around the X of the parent, along which it looks: only a roll.
+        ctx.rotate_3d(vec3(5.0, 0.0, 0.0), quarter);
+        assert_near(ctx.global_forward_3d(), Vec3::NEG_X);
+        // Around its own X, which points up now: to the left.
+        ctx.rotate_object_local(Vec3::X, quarter);
+        assert_near(ctx.global_forward_3d(), Vec3::Z);
+        let before = ctx.transform_3d();
+        for axis in [
+            Vec3::ZERO,
+            vec3(f32::NAN, 0.0, 0.0),
+            vec3(f32::INFINITY, 0.0, 0.0),
+        ] {
+            ctx.rotate_3d(axis, 1.0);
+            ctx.rotate_object_local(axis, 1.0);
+        }
+        ctx.rotate_3d(Vec3::Y, f32::NAN);
+        assert_eq!(ctx.transform_3d(), before);
+        assert!(ctx.look_at_3d(vec3(9.0, 7.0, -1.0), Vec3::Y));
+        assert_near(ctx.global_forward_3d(), Vec3::Y);
+        assert!(ctx.set_global_position_3d(vec3(1.0, 2.0, 3.0)));
+        ctx.transform_3d_mut().position.y += 1.0;
+        assert_near(ctx.global_position_3d(), vec3(1.0, 3.0, 3.0));
+        ctx.set_rotation_degrees_3d(vec3(0.0, 720.0, 0.0));
+        assert_eq!(ctx.rotation_degrees_3d(), vec3(0.0, 720.0, 0.0));
+    });
+    check_current_3d(&tree, id);
+}
+
+/// Many small turns do not let the rotation grow or shrink.
+#[test]
+fn turning_forever_keeps_the_length() {
+    let mut tree = SceneTree::new();
+    let id = tree.add_child(tree.root(), Node::node3d("N"));
+    with_ctx(&mut tree, id, |ctx| {
+        for _ in 0..20_000 {
+            ctx.rotate_3d(vec3(1.0, 2.0, 3.0), 0.01);
+            ctx.rotate_object_local(Vec3::X, 0.02);
+        }
+        let length = ctx.transform_3d().rotation.length();
+        assert!((length - 1.0).abs() < 1e-5, "{length}");
+    });
+}
+
+#[test]
+#[should_panic(expected = "a node that is not 3D")]
+fn a_2d_node_has_no_3d_transform() {
+    let mut tree = SceneTree::new();
+    let id = tree.add_child(tree.root(), Node::node2d("N"));
+    with_ctx(&mut tree, id, |ctx| ctx.move_3d(Vec3::X));
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "'N' is a 3D node: use Ctx::move_3d")]
+fn a_3d_node_is_not_moved_in_2d() {
+    let mut tree = SceneTree::new();
+    let id = tree.add_child(tree.root(), Node::node3d("N"));
+    with_ctx(&mut tree, id, |ctx| ctx.translate(Vec2::X));
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "Node::with_position does nothing for 'N', a Node3D")]
+fn a_3d_node_is_not_built_in_2d() {
+    let _ = Node::node3d("N").with_position(Vec2::X);
+}

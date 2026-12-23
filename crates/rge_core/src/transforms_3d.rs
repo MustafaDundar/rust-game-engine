@@ -7,9 +7,10 @@
 //! `Transforms3D::noted`. The next update places that node and all 3D nodes
 //! below it. For the others in the tree, what is stored holds.
 
-use glam::{Affine3, Affine3A};
+use glam::{Affine3, Affine3A, Mat3, Quat, Vec3};
 
 use crate::touched::PLACE_3D;
+use crate::transform_3d::is_same_rotation;
 use crate::transforms::Role;
 use crate::{NodeId, SceneTree, Transform3D};
 
@@ -17,6 +18,30 @@ use crate::{NodeId, SceneTree, Transform3D};
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Local3D {
     pub transform: Transform3D,
+    /// The angles in degrees that were last given for its rotation, which does
+    /// not tell 270 from -90, nor yaw from roll when it looks straight up.
+    angles: Vec3,
+}
+
+impl Local3D {
+    /// The angles that were given, as long as the rotation is the one that they
+    /// make; else some that make it.
+    pub fn rotation_degrees(&self) -> Vec3 {
+        if is_same_rotation(turn(self.angles), self.transform.rotation) {
+            self.angles
+        } else {
+            self.transform.euler().map(f32::to_degrees)
+        }
+    }
+
+    pub fn set_rotation_degrees(&mut self, degrees: Vec3) {
+        self.angles = degrees;
+        self.transform.rotation = turn(degrees);
+    }
+}
+
+fn turn(degrees: Vec3) -> Quat {
+    Transform3D::from_euler(Vec3::ZERO, degrees.map(f32::to_radians)).rotation
 }
 
 #[derive(Clone, Copy, Default)]
@@ -94,6 +119,18 @@ impl Transforms3D {
     }
 }
 
+/// The axis that points along `direction` the least.
+fn least_along(direction: Vec3) -> Vec3 {
+    let d = direction.abs();
+    if d.x <= d.y && d.x <= d.z {
+        Vec3::X
+    } else if d.y <= d.z {
+        Vec3::Y
+    } else {
+        Vec3::Z
+    }
+}
+
 /// Whether two transforms have the same bits; NaN is NaN.
 #[cfg(test)]
 fn is_same(a: Affine3A, b: Affine3A) -> bool {
@@ -148,6 +185,26 @@ impl SceneTree {
         }
     }
 
+    /// The rotation of a 3D node in degrees: `y` (yaw), then `x` (pitch), then
+    /// `z` (roll), as in Godot. These are the angles that were set, also those
+    /// beyond a half turn, unless the rotation was changed in another way since.
+    pub fn rotation_degrees_3d(&self, id: NodeId) -> Vec3 {
+        if !self.is_3d(id) {
+            return Vec3::ZERO;
+        }
+        self.transforms_3d.local(id.index).rotation_degrees()
+    }
+
+    pub fn set_rotation_degrees_3d(&mut self, id: NodeId, degrees: Vec3) {
+        if !self.is_3d(id) {
+            return self.warn_not_3d("set_rotation_degrees_3d", id);
+        }
+        let mut local = self.transforms_3d.local(id.index);
+        local.set_rotation_degrees(degrees);
+        self.set_transform_3d(id, local.transform);
+        self.transforms_3d.set_local(id.index, local);
+    }
+
     fn warn_not_3d(&self, method: &str, id: NodeId) {
         match self.node(id) {
             Some(n) => log::warn!(
@@ -165,6 +222,134 @@ impl SceneTree {
     /// for nodes that are not 3D.
     pub fn global_transform_3d(&self, id: NodeId) -> Affine3 {
         self.global_3d(id).into()
+    }
+
+    /// The up-to-date global position of a 3D node.
+    pub fn global_position_3d(&self, id: NodeId) -> Vec3 {
+        self.global_3d(id).translation.into()
+    }
+
+    /// The up-to-date global rotation of a 3D node. Below parents that mirror or
+    /// skew it no rotation tells how it is turned: use
+    /// [`Self::global_forward_3d`] for where it looks.
+    pub fn global_rotation_3d(&self, id: NodeId) -> Quat {
+        Transform3D::from_affine(&self.global_transform_3d(id)).rotation
+    }
+
+    /// Where -Z of a 3D node points in the world (length 1).
+    pub fn global_forward_3d(&self, id: NodeId) -> Vec3 {
+        let global = self.global_transform_3d(id);
+        let forward = global.transform_vector3(Vec3::NEG_Z).try_normalize();
+        forward.unwrap_or_else(|| Transform3D::from_affine(&global).forward())
+    }
+
+    /// Moves, turns and scales a 3D node so that its global transform is
+    /// `global`. Skew is lost: a node has none of its own. Returns false, and
+    /// changes nothing, if a parent is scaled to nothing.
+    ///
+    /// [`Self::reparent`] keeps the local transform. To keep the global one:
+    ///
+    /// ```
+    /// use rge_core::prelude::*;
+    /// let mut tree = SceneTree::new();
+    /// let root = tree.root();
+    /// let hand = tree.add_child(root, Node::node3d("Hand").with_position_3d(vec3(1.0, 2.0, 0.0)));
+    /// let cup = tree.add_child(root, Node::node3d("Cup").with_position_3d(vec3(1.0, 2.5, 0.0)));
+    /// let global = tree.global_transform_3d(cup);
+    /// tree.reparent(cup, hand);
+    /// tree.set_global_transform_3d(cup, global);
+    /// assert_eq!(tree.transform_3d(cup).unwrap().position, vec3(0.0, 0.5, 0.0));
+    /// ```
+    pub fn set_global_transform_3d(&mut self, id: NodeId, global: Affine3) -> bool {
+        let Some(to_parent) = self.to_parent_3d("set_global_transform_3d", id) else {
+            return false;
+        };
+        let local = to_parent.map_or(global, |m| m * global);
+        self.set_transform_3d(id, Transform3D::from_affine(&local));
+        true
+    }
+
+    /// Moves a 3D node so that its global position is `position`. Returns false,
+    /// and changes nothing, if a parent is scaled to nothing.
+    pub fn set_global_position_3d(&mut self, id: NodeId, position: Vec3) -> bool {
+        let Some(to_parent) = self.to_parent_3d("set_global_position_3d", id) else {
+            return false;
+        };
+        let mut t = self.transforms_3d.local(id.index).transform;
+        t.position = to_parent.map_or(position, |m| m.transform_point3(position));
+        self.set_transform_3d(id, t);
+        true
+    }
+
+    /// From the space of a 3D node to the world.
+    pub fn to_global_3d(&self, id: NodeId, local: Vec3) -> Vec3 {
+        self.global_transform_3d(id).transform_point3(local)
+    }
+
+    /// From the world to the space of a 3D node. Not finite if the node or a
+    /// parent is scaled to nothing.
+    pub fn to_local_3d(&self, id: NodeId, global: Vec3) -> Vec3 {
+        let to_local = self.global_transform_3d(id).inverse();
+        to_local.transform_point3(global)
+    }
+
+    /// Turns a 3D node so that its -Z points at `target`, a global position, and
+    /// its Y as far to `up` as it can (mostly `Vec3::Y`). It keeps its position
+    /// and scale. Holds below parents that are scaled or mirrored, too.
+    ///
+    /// Returns false, and changes nothing, if `target` is where the node is, if
+    /// a parent is scaled to nothing or if a number is not finite. If `up` is
+    /// zero or along the way to the target, another direction replaces it.
+    pub fn look_at_3d(&mut self, id: NodeId, target: Vec3, up: Vec3) -> bool {
+        // In the parent's space, where the rotation counts.
+        let Some(to_parent) = self.to_parent_3d("look_at_3d", id) else {
+            return false;
+        };
+        let to_parent = to_parent.unwrap_or(Affine3::IDENTITY);
+        let mut t = self.transforms_3d.local(id.index).transform;
+        let way = to_parent.transform_point3(target) - t.position;
+        let Some(back) = (-way).try_normalize().filter(|_| up.is_finite()) else {
+            let path = self.path_of(id);
+            log::warn!("look_at_3d: no direction from '{path}' to {target} with {up} as up");
+            return false;
+        };
+        let up = to_parent.transform_vector3(up).try_normalize();
+        let right = up.map(|up| up.cross(back));
+        let right = right.filter(|r| r.length_squared() > 1e-10);
+        let right = right.unwrap_or_else(|| {
+            let path = self.path_of(id);
+            log::warn!("look_at_3d: up is zero or along the direction of '{path}'");
+            least_along(back).cross(back)
+        });
+        let right = right.normalize();
+        let axes = Mat3::from_cols(right, back.cross(right), back);
+        // A negative scale turns axes around: they must point the other way
+        // before. Two of them, or none, or it would be no rotation.
+        let [y, z] = [t.scale.y, t.scale.z].map(|s| if s < 0.0 { -1.0 } else { 1.0 });
+        let axes = axes * Mat3::from_diagonal(Vec3::new(y * z, y, z));
+        t.rotation = Quat::from_mat3(&axes);
+        self.set_transform_3d(id, t);
+        true
+    }
+
+    /// From the world to the space that the transform of a 3D node is in: its
+    /// parent's, or `Some(None)` if that is the world. A warning and `None` if
+    /// there is no way back, or if the node is not 3D.
+    fn to_parent_3d(&self, method: &str, id: NodeId) -> Option<Option<Affine3>> {
+        if !self.is_3d(id) {
+            self.warn_not_3d(method, id);
+            return None;
+        }
+        let Some(parent) = self.parent_3d(id) else {
+            return Some(None);
+        };
+        let inverse = self.global_transform_3d(parent).inverse();
+        if !inverse.is_finite() {
+            let path = self.path_of(parent);
+            log::warn!("{method}: '{path}' is scaled to nothing, or not finite");
+            return None;
+        }
+        Some(Some(inverse))
     }
 
     fn global_3d(&self, id: NodeId) -> Affine3A {
