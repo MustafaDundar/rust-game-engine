@@ -18,15 +18,16 @@ With a window, for the scenes that are drawn:
 godot --path tools/godot_bench --fixed-fps 60 --disable-vsync -- --quick
 ```
 
-Without one, for everything else. Nothing is drawn or shown then, so the frame times hold nothing
-but the scene's own work:
+Without one, for everything else. Nothing is drawn, shown or prepared for drawing then, so the
+frame times hold nothing but the scene's own work:
 
 ```bash
 godot --headless --path tools/godot_bench --fixed-fps 60 -- --quick
 ```
 
 Options after `--`: `--quick` (fewer frames), `--budget SECONDS` (the most time for one scenario;
-3 when quick, else 20) and `--only TEXT` (only scenarios whose name contains the text).
+3 when quick, else 20) and `--only TEXT` (only scenarios with the text in their name or in the name
+of one of their rows).
 
 `--fixed-fps 60` is needed: it gives every frame exactly one physics step, as in `rge_bench`.
 The Notes column says so when that did not happen.
@@ -54,6 +55,10 @@ The counters are not the same as RGE's:
   last frame. RGE counts every pair of shapes it looked at.
 - Draw items and draw calls: `RenderingServer.viewport_get_render_info` for the canvas, in the last
   frame.
+
+RGE's whole frames always include its draw list, even when there is nothing to see. Godot's do the
+matching work (finding what is visible) only with a window. So compare a `--headless` row with RGE's
+time minus the `draw_list` part that RGE's Notes column gives, or use a window for all scenes.
 
 Differences that cannot be avoided: Godot's bodies need a `CollisionShape2D` child, so its physics
 scenes have about twice the nodes; and scripts are GDScript here and Rust there. That second one is

@@ -16,7 +16,7 @@ Usage: cargo run --release -p rge_bench -- [options]
 
   --quick            fewer frames: about a minute instead of several
   --budget SECONDS   the most time for one scenario (quick: 3, else 20)
-  --only TEXT        only scenarios whose name contains TEXT
+  --only TEXT        only scenarios with TEXT in their name or in a row's
 ";
 
 fn main() {
@@ -83,6 +83,12 @@ fn main() {
         300,
         || scenes::tile_map_characters(1_000, 100),
     );
+    if bench.rows.is_empty() {
+        let only = bench.options.only.unwrap_or_default();
+        let names = bench.left_out.join("\n  ");
+        eprintln!("no scenario has \"{only}\" in its name; there are:\n  {names}");
+        std::process::exit(2);
+    }
     print!("{}", table(&bench.rows));
 }
 

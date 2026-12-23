@@ -10,6 +10,8 @@ cargo run --release -p rge_bench -- --quick   # fewer frames: under a minute
 cargo run --release -p rge_bench -- --only sprites --budget 60
 ```
 
+`--only` takes any part of a name in the table; a scenario with several rows runs whole.
+
 The command prints a Markdown table. `--budget` is the most time, in seconds, for the frames of one
 scenario (20, or 3 when quick). A scenario that needs longer is stopped, and the table tells how
 many frames were measured. A frame that has begun is finished, so a run can take a little longer.
@@ -21,7 +23,9 @@ been run yet, so there are no Godot numbers here.
 
 A frame is one physics step, one process step and the draw list, at a fixed 1/60 s, after 10
 frames of warm-up. Building the scene is not included. Times are wall-clock times of the main
-thread, where all of RGE's own work happens. For the scenes that draw, there are three rows:
+thread, where all of RGE's own work happens. The Notes column tells how much of that the draw list
+took (its median), since Godot does the same work only with a window. Adding and removing nodes is
+measured without the draw list. For the scenes that draw, there are three rows:
 
 - `step`: the physics and process steps.
 - `draw_list`: turning the tree into a list of things to draw.
@@ -62,6 +66,8 @@ and without it, the times below differ by less than two runs of the same program
 - Release builds of both engines. Godot's editor is not one.
 - Compare median and p99, and the same number of frames: a scenario that was stopped early in one
   engine (rigid bodies above all, which first fall and then settle) needs a larger `--budget`.
+- Godot without a window (`--headless`) prepares nothing to draw. Compare such a row with RGE's
+  time minus the `draw_list` part in the Notes column, or run Godot with a window.
 - Publish the whole table, also the rows RGE loses, with the header lines about the machine.
 - Claims about speed in this repository need a table made this way.
 
@@ -69,10 +75,10 @@ and without it, the times below differ by less than two runs of the same program
 
 RGE before the speedups that this benchmark was made for.
 
-> **Measured in a 4-core cloud container without a GPU**, which other programs were using at the
-> same time. `render` drew with a software driver. Use these numbers to compare RGE with itself, not
-> with other engines or machines. Between six runs the medians moved by up to 20% (adding nodes by
-> 40%, the sprites' `step` by 50%); the counters did not change.
+> **Measured in a 4-core cloud container without a GPU.** `render` drew with a software driver. Use
+> these numbers to compare RGE with itself, not with other engines or machines. A second run right
+> after this one gave medians up to 12% away; runs while the container was busy with other work were
+> up to 65% slower (the sprites' `step`). The counters were the same every time.
 
 ```text
 RGE 0.1.0, release build, full run, at most 20 s per scenario
@@ -82,29 +88,29 @@ Graphics: llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan, software)
 
 | Scenario | Size | Frames | Median ms | p99 ms | Nodes visited | Pairs tested | Draw items | Draw calls | Notes |
 |---|---|--:|--:|--:|--:|--:|--:|--:|---|
-| Idle nodes | 50,000 | 300 | 59.356 | 70.841 | 2,272,545 | 0 | 0 | – | |
-| Moving nodes | 10,000 | 300 | 8.980 | 11.499 | 454,545 | 0 | 0 | – | |
-| Add nodes | 16,000 | 20 | 692.260 | 756.796 | 128,648,080 | 0 | – | – | |
-| Remove nodes | 16,000 | 20 | 56.634 | 69.846 | 128,264,080 | 0 | – | – | |
-| Add nodes | 50,000 | 1 of 20 | 11123.868 | 11123.868 | 1,252,025,080 | 0 | – | – | |
-| Remove nodes | 50,000 | 1 of 20 | 535.917 | 535.917 | 1,250,825,080 | 0 | – | – | |
-| Add nodes, one name | 16,000 | 0 of 20 | – | – | – | – | – | – | stopped after 20.3 s with 3,840 of 16,000 nodes added |
+| Idle nodes | 50,000 | 300 | 58.545 | 68.228 | 2,272,545 | 0 | 0 | – | of which draw_list 6.054 ms |
+| Moving nodes | 10,000 | 300 | 9.363 | 10.780 | 454,545 | 0 | 0 | – | of which draw_list 0.952 ms |
+| Add nodes | 16,000 | 20 | 776.495 | 867.320 | 128,648,080 | 0 | – | – | |
+| Remove nodes | 16,000 | 20 | 58.503 | 65.290 | 128,264,080 | 0 | – | – | |
+| Add nodes | 50,000 | 1 of 20 | 11152.458 | 11152.458 | 1,252,025,080 | 0 | – | – | |
+| Remove nodes | 50,000 | 1 of 20 | 513.416 | 513.416 | 1,250,825,080 | 0 | – | – | |
+| Add nodes, one name | 16,000 | 0 of 20 | – | – | – | – | – | – | stopped after 20.5 s with 3,904 of 16,000 nodes added |
 | Remove nodes, one name | 16,000 | 0 of 20 | – | – | – | – | – | – | nothing to remove |
-| Rigid bodies | 2,000 | 39 of 300 | 406.155 | 451.472 | 93,104 | 4,010,003 | 0 | – | |
-| Moving characters | 1,000 | 300 | 37.825 | 45.060 | 1,269,630 | 1,323,600 | 0 | – | |
-| Ray casts | 10,000 among 1,000 bodies | 19 of 300 | 709.574 | 736.274 | 10,165,540 | 10,499,500 | 0 | – | |
-| Sprites: step | 20,000 | 148 of 300 | 38.057 | 59.441 | 808,040 | 0 | 0 | – | |
-| Sprites: draw_list | 20,000 | 148 of 300 | 3.559 | 11.741 | 101,005 | 0 | 20,000 | – | |
-| Sprites: render | 20,000 | 148 of 300 | 1.717 | 16.337 | – | – | – | 200 | |
-| Tile map: step | 1,000 x 1,000 | 300 | 0.035 | 0.052 | 120 | 0 | 0 | – | |
-| Tile map: draw_list | 1,000 x 1,000 | 300 | 1.168 | 2.203 | 15 | 0 | 3,726 | – | |
-| Tile map: render | 1,000 x 1,000 | 300 | 0.413 | 8.795 | – | – | – | 1 | |
-| Characters on a tile map | 100 on 1,000 x 1,000 | 101 of 300 | 178.973 | 205.228 | 15,035 | 118,497,450 | 328 | – | |
+| Rigid bodies | 2,000 | 37 of 300 | 435.220 | 488.475 | 93,104 | 4,010,003 | 0 | – | of which draw_list 0.076 ms |
+| Moving characters | 1,000 | 300 | 39.388 | 43.675 | 1,269,630 | 1,323,600 | 0 | – | of which draw_list 0.052 ms |
+| Ray casts | 10,000 among 1,000 bodies | 19 of 300 | 696.528 | 713.093 | 10,165,540 | 10,499,500 | 0 | – | of which draw_list 0.046 ms |
+| Sprites: step | 20,000 | 278 of 300 | 22.933 | 31.808 | 808,040 | 0 | 0 | – | |
+| Sprites: draw_list | 20,000 | 278 of 300 | 3.341 | 4.386 | 101,005 | 0 | 20,000 | – | |
+| Sprites: render | 20,000 | 278 of 300 | 1.740 | 2.330 | – | – | – | 200 | |
+| Tile map: step | 1,000 x 1,000 | 300 | 0.032 | 0.062 | 120 | 0 | 0 | – | |
+| Tile map: draw_list | 1,000 x 1,000 | 300 | 1.231 | 2.480 | 15 | 0 | 3,726 | – | |
+| Tile map: render | 1,000 x 1,000 | 300 | 0.408 | 0.628 | – | – | – | 1 | |
+| Characters on a tile map | 100 on 1,000 x 1,000 | 100 of 300 | 182.874 | 198.195 | 15,035 | 118,497,450 | 328 | – | of which draw_list 0.306 ms |
 
 What stands out:
 
 - Adding nodes compares each name with those of all siblings, so 50,000 children take 11 seconds.
-  With one name for all it is worse: after 20 seconds, 3,840 of 16,000 were added.
+  With one name for all it is worse: after 20 seconds, 3,904 of 16,000 were added.
 - Rigid bodies test every pair, twice: once to push them apart, and once more while looking for
   areas that something overlaps (this scene has none).
 - Every ray cast and every `move_and_slide` walks the whole tree and looks at every shape, and
