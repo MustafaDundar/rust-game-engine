@@ -219,6 +219,10 @@ fn random_kind(w: &World) -> NodeKind {
             false,
         ),
     };
+    kind_of(w, node)
+}
+
+fn kind_of(w: &World, node: Node) -> NodeKind {
     let mut tree = w.workshop.borrow_mut();
     let root = tree.root();
     let id = tree.add_child(root, node);
@@ -704,6 +708,12 @@ pub fn play(mut tree: SceneTree, seed: u64, purpose: Purpose) -> Vec<String> {
         w.themes.borrow_mut().push(tree.themes.add(theme));
     }
     tree.set_viewport_size(vec2(260.0, 200.0));
+    if w.purpose.every_kind && w.one_in(3) {
+        // A root that has a place, and slides like any other body.
+        let shape = Shape2D::Circle { radius: 8.0 };
+        let root = tree.root();
+        tree.node_mut(root).unwrap().kind = kind_of(&w, Node::character_body("", shape));
+    }
     for _ in 0..15 {
         edit(&w, &mut tree);
         let root = tree.root();

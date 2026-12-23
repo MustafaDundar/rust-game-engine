@@ -346,7 +346,9 @@ impl SceneTree {
             self.names.get_mut().touch(id.index);
         }
         if new & TRANSFORMS != 0 {
-            let has_children = self.node(id).is_some_and(|n| !n.children.is_empty());
+            // The slot is noted, even if `id` is a node that had it before.
+            let node = self.node_at(id.index);
+            let has_children = node.is_some_and(|(_, n)| !n.children.is_empty());
             self.transforms.touch(id.index, has_children);
         }
     }
@@ -543,6 +545,9 @@ impl SceneTree {
             p.children.push(id);
             if let Some(freed) = &mut p.freed_children {
                 freed.added(id);
+            }
+            if p.children.len() == 1 && self.touched.has(parent.index, TRANSFORMS) {
+                self.transforms.has_grown = true;
             }
         }
         let name = self.slots[id.index as usize].node.as_ref();
@@ -850,34 +855,36 @@ impl SceneTree {
         let Some(node) = self.node(id).filter(|n| n.kind.is_2d()) else {
             return Affine2::IDENTITY;
         };
-        if self.is_settled(id) {
-            debug_assert!(
-                crate::transforms::is_same(node.global, self.walk_up(id)),
+        let areas = self.areas();
+        if self.is_settled(id, &areas) {
+            #[cfg(test)]
+            assert!(
+                crate::transforms::is_same(node.global, self.walk_up(id, &areas)),
                 "{}: {} is stored, not {}",
                 self.path_of(id),
                 node.global,
-                self.walk_up(id)
+                self.walk_up(id, &areas)
             );
             return node.global;
         }
         self.totals.add_walk();
-        self.walk_up(id)
+        self.walk_up(id, &areas)
     }
 
-    fn walk_up(&self, id: NodeId) -> Affine2 {
+    fn walk_up(&self, id: NodeId, areas: &Areas) -> Affine2 {
         let Some(node) = self.node(id) else {
             return Affine2::IDENTITY;
         };
         if !node.kind.is_2d() {
             return Affine2::IDENTITY;
         }
-        let local = node.local_affine(self.anchor_area(id));
+        let local = node.local_affine(areas.rect(self.area_of(id)));
         if matches!(node.kind, NodeKind::CanvasLayer { .. }) {
             return local;
         }
         let parent = node
             .parent
-            .map(|p| self.walk_up(p))
+            .map(|p| self.walk_up(p, areas))
             .unwrap_or(Affine2::IDENTITY);
         parent * local
     }
@@ -887,14 +894,18 @@ impl SceneTree {
     /// out of date.
     pub(crate) fn refresh_globals(&mut self, id: NodeId) {
         let parent = self.node(id).and_then(|n| n.parent);
-        let is_settled = parent.is_none_or(|p| self.is_settled(p));
+        let areas = self.areas();
+        let is_settled = match parent {
+            Some(p) => self.is_settled(p, &areas),
+            None => areas == self.transforms.areas,
+        };
         let area = if is_settled {
             debug_assert_eq!(self.area_below(parent), self.area_of(id));
             self.area_below(parent)
         } else {
             self.area_of(id)
         };
-        self.place_branch(id, area, self.areas(), false);
+        self.place_branch(id, area, areas, false);
         if !is_settled && let Some(n) = self.untouched_mut(id) {
             // The area is the one of this moment. If it changes back until the
             // next update, nothing else would tell.
@@ -957,9 +968,8 @@ impl SceneTree {
 
     /// Whether what is stored for `id` holds now: nothing that places it has
     /// changed since the last update, neither its own nor further up.
-    fn is_settled(&self, id: NodeId) -> bool {
-        let areas = self.areas();
-        if areas != self.transforms.areas {
+    fn is_settled(&self, id: NodeId, areas: &Areas) -> bool {
+        if *areas != self.transforms.areas {
             return false;
         }
         let has_insets = areas.has_insets();
@@ -1043,6 +1053,16 @@ impl SceneTree {
         let mut branches = std::mem::take(&mut self.transforms.branches);
         let mut leaves = std::mem::take(&mut self.transforms.leaves);
         let mut sorted = std::mem::take(&mut self.transforms.sorted);
+        if std::mem::take(&mut self.transforms.has_grown) {
+            leaves.retain(|&slot| {
+                let node = self.node_at(slot);
+                let is_leaf = node.is_none_or(|(_, n)| n.children.is_empty());
+                if !is_leaf {
+                    branches.push(slot);
+                }
+                is_leaf
+            });
+        }
         self.totals.add_nodes(branches.len() + leaves.len());
         for slot in branches.drain(..) {
             if self.pending_at(slot).is_some() {
@@ -1071,12 +1091,13 @@ impl SceneTree {
             let parent = n.parent.and_then(|p| self.node(p));
             let (above, area) =
                 parent.map_or((Affine2::IDENTITY, Area::Whole), |p| (p.global, p.below));
-            if !n.children.is_empty() {
-                // Added since it was noted.
-                self.place_branch(id, area, areas, true);
-            } else {
+            if n.children.is_empty() {
                 self.store_place(id, above, area, &areas);
                 placed += 1;
+            } else {
+                // Not a leaf after all. That may cost time, but must not leave
+                // the nodes below where they were.
+                self.place_branch(id, area, areas, true);
             }
         }
         self.totals.add_nodes(placed);
@@ -1084,12 +1105,13 @@ impl SceneTree {
         self.transforms.branches = branches;
         self.transforms.leaves = leaves;
         self.transforms.sorted = sorted;
-        #[cfg(debug_assertions)]
+        #[cfg(test)]
         self.check_transforms();
     }
 
     /// Computes all global transforms anew and compares them with the stored ones.
-    #[cfg(debug_assertions)]
+    /// Only in unit tests: this is most of what a step of a debug build takes.
+    #[cfg(test)]
     fn check_transforms(&self) {
         let (full, safe) = (self.viewport_rect(), self.viewport_safe_area());
         let mut stack = vec![(self.root, Affine2::IDENTITY, full)];

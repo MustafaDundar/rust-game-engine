@@ -126,6 +126,7 @@ fn bits(r: Rect2) -> [u32; 4] {
 }
 
 /// Whether two transforms have the same bits; NaN is NaN.
+#[cfg(test)]
 pub(crate) fn is_same(a: Affine2, b: Affine2) -> bool {
     let numbers = a.to_cols_array().into_iter().zip(b.to_cols_array());
     let mut numbers = numbers.into_iter();
@@ -139,6 +140,8 @@ pub(crate) struct Transforms {
     /// done with one takes it out of `SceneTree::touched` first.
     pub branches: Vec<u32>,
     pub leaves: Vec<u32>,
+    /// Some of the `leaves` may have children by now.
+    pub has_grown: bool,
     /// By slot: what the stored transform was computed from. Only updates need
     /// it, and nodes are quicker to draw without it in between.
     inputs: Vec<Inputs>,
@@ -261,7 +264,6 @@ mod tests {
     }
 
     /// A parent that was moved without `node_mut` knowing, and its child.
-    #[cfg(debug_assertions)]
     fn missed_change() -> (SceneTree, NodeId) {
         let mut tree = SceneTree::new();
         let root = tree.root();
@@ -273,7 +275,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(debug_assertions)]
     #[should_panic = "/root/Parent"]
     fn an_update_notices_a_missed_change() {
         let (mut tree, _) = missed_change();
@@ -281,7 +282,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(debug_assertions)]
     #[should_panic = "/root/Parent/Child"]
     fn a_read_notices_a_missed_change() {
         let (tree, child) = missed_change();

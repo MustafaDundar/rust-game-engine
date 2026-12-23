@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use reference::{check_current, check_stored, is_same};
 use rge_core::prelude::*;
-use rge_core::{Affine2, CanvasView, Spatial2D};
+use rge_core::{Affine2, CanvasView, Spatial2D, TweenValue};
 
 const DT: f32 = 1.0 / 60.0;
 const WINDOW: Vec2 = vec2(400.0, 200.0);
@@ -357,6 +357,26 @@ fn a_number_used_again_does_not_keep_the_old_place() {
     assert_eq!(current(&tree, old), Vec2::ZERO);
 }
 
+/// The old handle notes the number, not the node that has it now.
+#[test]
+fn a_handle_to_a_freed_node_does_not_hide_a_change() {
+    let mut tree = tree();
+    let root = tree.root();
+    let old = tree.add_child(root, rect("Old"));
+    tree.queue_free(old);
+    tree.process_step(DT);
+    let child = rect("Child").with_position(vec2(1.0, 0.0));
+    let new = tree.add_child(root, Node::node2d("New").with_child(child));
+    let child = tree.node(new).unwrap().children()[0];
+    update(&mut tree);
+    change(&mut tree, |t| {
+        assert!(t.node_mut(old).is_none());
+        t.node_mut(new).unwrap().transform.position.x = 10.0;
+        assert_eq!(current(t, child), vec2(11.0, 0.0));
+    });
+    assert_eq!(stored(&tree, child), vec2(11.0, 0.0));
+}
+
 #[test]
 fn a_node_left_outside_the_tree_keeps_its_stored_place() {
     /// Leaves a node behind that is in no tree.
@@ -455,6 +475,56 @@ fn the_root_can_have_a_place() {
         t.node_mut(root).unwrap().kind = NodeKind::Node
     });
     assert_eq!(stored(&tree, child), vec2(1.0, 0.0));
+}
+
+/// A root that slides is placed by the window of that moment, like any body.
+#[test]
+fn a_root_that_slid_while_something_was_different_is_corrected() {
+    let circle = Shape2D::Circle { radius: 4.0 };
+    let mut other = SceneTree::new();
+    let body = other.add_child(other.root(), Node::character_body("Body", circle));
+    let body = other.node(body).unwrap().kind.clone();
+    for live in [Live::Window, Live::Scale] {
+        let mut tree = tree();
+        let root = tree.root();
+        tree.node_mut(root).unwrap().kind = body.clone();
+        let [layer, ..] = hud(&mut tree, root, true);
+        let child = tree.add_child(root, rect("Child").with_anchor(vec2(1.0, 1.0)));
+        update(&mut tree);
+        live.set(&mut tree, layer, true);
+        tree.move_and_slide(root, 1.0);
+        check_all_current(&tree);
+        assert_ne!(stored(&tree, child), WINDOW, "{live:?}");
+        live.set(&mut tree, layer, false);
+        check_all_current(&tree);
+        update(&mut tree);
+        assert_eq!(stored(&tree, child), WINDOW, "{live:?}");
+    }
+}
+
+#[test]
+fn tweens_move_what_is_below_too() {
+    let mut tree = tree();
+    let root = tree.root();
+    let parent = tree.add_child(root, Node::node2d("Parent"));
+    let child = tree.add_child(parent, rect("Child").with_position(vec2(4.0, 0.0)));
+    update(&mut tree);
+    let to: [(&str, TweenValue, Vec2); 4] = [
+        ("position", vec2(8.0, 16.0).into(), vec2(12.0, 16.0)),
+        ("position:x", 0.0.into(), vec2(4.0, 16.0)),
+        ("scale", vec2(2.0, 1.0).into(), vec2(8.0, 16.0)),
+        ("rotation", std::f32::consts::PI.into(), vec2(-8.0, 16.0)),
+    ];
+    for (property, value, at) in to {
+        let tween = tree.create_tween(parent);
+        tween.tween_property(parent, property, value, 0.5);
+        for _ in 0..3 {
+            tree.process_step(0.25);
+            check_stored(&tree);
+            check_all_current(&tree);
+        }
+        assert!(stored(&tree, child).distance(at) < 0.001, "{property}");
+    }
 }
 
 #[test]
