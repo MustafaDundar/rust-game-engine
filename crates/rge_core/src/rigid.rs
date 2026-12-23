@@ -1696,4 +1696,64 @@ mod tests {
         let c = collide(&ball, &ramp);
         assert!((c[0].normal + up).length() < 1e-4);
     }
+
+    /// The solver finds what it knew of a contact in the last step by the number
+    /// of its piece.
+    #[test]
+    fn pieces_are_numbered_over_the_polygons_that_count() {
+        use crate::Node;
+        // A bowl: not convex, so it is made of several pieces.
+        let bowl = [
+            (-60, 0),
+            (-60, 40),
+            (60, 40),
+            (60, 0),
+            (40, 0),
+            (40, 20),
+            (-40, 20),
+            (-40, 0),
+        ];
+        let bowl = |x: f32| {
+            bowl.map(|(px, y)| Vec2::new(px as f32 + x, y as f32))
+                .to_vec()
+        };
+        let polygon = |x: f32| Node::collision_polygon("Polygon", bowl(x));
+        let mut off = polygon(0.0);
+        if let NodeKind::CollisionPolygon2D(p) = &mut off.kind {
+            p.disabled = true;
+        }
+        let NodeKind::CollisionPolygon2D(p) = polygon(0.0).kind else {
+            unreachable!()
+        };
+        let count = p.pieces().len() as u32;
+        assert!(count > 1);
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let mut ground = Node::static_body("Ground", Shape2D::EMPTY);
+        for child in [off, polygon(-200.0), Node::node2d("Other"), polygon(200.0)] {
+            ground = ground.with_child(child);
+        }
+        let ground = tree.add_child(root, ground);
+        for x in [-200.0, 200.0] {
+            let ball = Node::rigid_body("Ball", Shape2D::Circle { radius: 8.0 });
+            tree.add_child(root, ball.with_position(Vec2::new(x, 13.0)));
+        }
+        tree.physics_step(1.0 / 60.0);
+        let mut numbers: Vec<u32> = tree
+            .rigid_cache
+            .keys()
+            .map(|k| k.1)
+            .map(|(id, n)| {
+                assert_eq!(id, ground);
+                n
+            })
+            .collect();
+        numbers.sort_unstable();
+        // The ball lies on the same piece of both.
+        let [first, second] = numbers[..] else {
+            panic!("{numbers:?}")
+        };
+        assert!((1..=count).contains(&first), "{numbers:?}");
+        assert_eq!(second, first + count, "{numbers:?}");
+    }
 }

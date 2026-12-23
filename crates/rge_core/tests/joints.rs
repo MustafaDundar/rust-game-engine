@@ -408,30 +408,48 @@ fn a_moving_body_far_away_wakes_what_is_joined_to_it() {
 /// A joint whose bodies are gone still knows them, though their slots may have
 /// new nodes.
 #[test]
-fn an_old_joint_does_not_hide_new_bodies() {
+fn old_joints_do_not_hide_new_bodies() {
     let mut tree = SceneTree::new();
     let root = tree.root();
-    let ends = ["A", "B"].map(|name| tree.add_child(root, ball(name, Vec2::ZERO)));
-    tree.add_child(root, Node::pin_joint("Pin", "../A", "../B"));
+    let mut ends = Vec::new();
+    for i in 0..30 {
+        let names = ["A", "B"].map(|end| format!("{end}{i}"));
+        ends.extend(
+            names
+                .each_ref()
+                .map(|n| tree.add_child(root, ball(n, Vec2::ZERO))),
+        );
+        let [a, b] = names.map(|n| format!("../{n}"));
+        tree.add_child(root, Node::pin_joint("Pin", &a, &b));
+    }
     tree.physics_step(DT);
-    for id in ends {
+    for &id in &ends {
         tree.queue_free(id);
     }
     tree.process_step(DT);
-    let floor = Shape2D::Rect {
-        size: vec2(200.0, 20.0),
+    // The joints still know the slots that the floors get now.
+    let size = vec2(40.0, 20.0);
+    let place = |i: usize| vec2((i % 10) as f32 * 100.0, (i / 10) as f32 * 100.0);
+    let floors: Vec<NodeId> = (0..60)
+        .map(|i| Node::static_body("Floor", Shape2D::Rect { size }).with_position(place(i)))
+        .map(|floor| tree.add_child(root, floor))
+        .collect();
+    let slots = |ids: &[NodeId]| {
+        let slot = |id: &NodeId| format!("{id:?}").split(',').next().map(String::from);
+        let mut slots: Vec<_> = ids.iter().map(slot).collect();
+        slots.sort();
+        slots
     };
-    let floors = [0.0, 100.0].map(|x| {
-        let floor = Node::static_body("Floor", floor).with_position(vec2(x, 100.0));
-        tree.add_child(root, floor)
-    });
-    let slot = |id: NodeId| format!("{id:?}").split(',').next().map(String::from);
-    let mut slots = floors.map(slot);
-    slots.sort();
-    assert_eq!(slots, ends.map(slot));
-    let b = tree.add_child(root, ball("Ball", vec2(50.0, 0.0)));
-    run(&mut tree, 2.0, |_| ());
-    assert!((pos(&tree, b).y - 82.0).abs() < 1.0, "{}", pos(&tree, b));
-    let touching = tree.rigid_body(b).unwrap().colliding_bodies();
-    assert!(floors.iter().all(|f| touching.contains(f)), "{touching:?}");
+    assert_eq!(slots(&floors), slots(&ends));
+    let balls: Vec<NodeId> = (0..60)
+        .map(|i| ball("Ball", place(i) - vec2(0.0, 30.0)))
+        .map(|ball| tree.add_child(root, ball))
+        .collect();
+    run(&mut tree, 1.0, |_| ());
+    for (i, (&ball, &floor)) in balls.iter().zip(&floors).enumerate() {
+        let above = place(i).y - pos(&tree, ball).y;
+        assert!((above - 18.0).abs() < 1.0, "ball {i} is {above} above");
+        let touching = tree.rigid_body(ball).unwrap().colliding_bodies();
+        assert_eq!(touching, [floor], "ball {i}");
+    }
 }

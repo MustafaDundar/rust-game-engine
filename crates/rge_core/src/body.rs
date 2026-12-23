@@ -576,7 +576,7 @@ mod tests {
     }
 
     /// Each overlap pushes by up to the size of the body, so that a heap pushes
-    /// it far beyond where it asked first, which is 8 px around it.
+    /// it far beyond where it asked first, which is 8 px more than the motion.
     #[test]
     fn a_body_pushed_out_of_a_heap_meets_what_is_there() {
         let mut seed = 1u32;
@@ -591,8 +591,9 @@ mod tests {
                 (vec2(4.0 + below(40), 4.0 + below(40)), at)
             };
             let blocks: Vec<Block> = (0..30).map(&mut block).collect();
-            let (at, ..) = slide(&blocks, Vec2::ZERO);
-            far += usize::from(at.length() > 30.0);
+            let velocity = vec2(below(60), below(60));
+            let (at, ..) = slide(&blocks, velocity);
+            far += usize::from(at.distance(velocity) > 30.0);
         }
         assert!(far > 20, "{far} went far");
     }
