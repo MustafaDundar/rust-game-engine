@@ -1634,7 +1634,8 @@ impl Editor {
         self.canvas.redraw();
         self.problems = self.stage.problems().to_vec();
         if let Some(document) = &self.document {
-            self.problems.extend(dangling(document.scene()));
+            self.problems
+                .extend(dangling(document.scene(), document.base_dir()));
         }
         self.show_panel(ctx);
         self.show_inspector(ctx);

@@ -2,9 +2,14 @@
 //! `from` of a connection or the tracks of an animation. They are kept right
 //! when nodes are renamed or moved.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use rge::PackedScene;
+use rge::rge_core::scene_file::NodeDesc;
 use rge::rge_core::{PropertyKind, node_type, node_types};
 
 use crate::literal::{quote, unquote};
@@ -36,21 +41,133 @@ enum From {
 enum Target {
     /// To a node of the file, or into the instance there.
     Node(NodeUid, Vec<String>),
-    /// Out of the scene, which only the game knows.
-    Outside,
+    /// Out of the scene, which only the game knows: so many levels above its
+    /// root, and down from there.
+    Above(usize, Vec<String>),
+    /// From the root of the game, or perhaps to an instance whose file cannot be
+    /// read.
+    Unknown,
     Nowhere,
+}
+
+/// What the files of instanced scenes say about their roots. Each is read once.
+pub(crate) struct Instances {
+    base: PathBuf,
+    known: RefCell<HashMap<PathBuf, Option<Rc<Root>>>>,
+}
+
+struct Root {
+    name: String,
+    type_name: String,
+}
+
+impl Instances {
+    /// `base` is the folder that paths in the scene start from.
+    pub(crate) fn new(base: &Path) -> Self {
+        Self {
+            base: base.to_path_buf(),
+            known: RefCell::default(),
+        }
+    }
+
+    fn root(&self, path: PathBuf, depth: usize) -> Option<Rc<Root>> {
+        if let Some(known) = self.known.borrow().get(&path) {
+            return known.clone();
+        }
+        let read = || {
+            let scene = PackedScene::load(&path).ok()?;
+            let NodeDesc {
+                name,
+                type_name,
+                instance,
+                ..
+            } = scene.root;
+            let Some(file) = instance else {
+                return Some(Rc::new(Root {
+                    name: non_empty(&name).unwrap_or("Node").to_owned(),
+                    type_name: type_name.unwrap_or_else(|| "Node2D".to_owned()),
+                }));
+            };
+            // An instance itself. They cannot go round in circles.
+            let next = (depth < 32).then(|| self.root(scene.base_dir.join(file), depth + 1));
+            let inner = next??;
+            Some(Rc::new(Root {
+                name: non_empty(&name).unwrap_or(&inner.name).to_owned(),
+                type_name: inner.type_name.clone(),
+            }))
+        };
+        let found = read();
+        self.known.borrow_mut().insert(path, found.clone());
+        found
+    }
+
+    fn of(&self, node: &NodeText) -> Option<Rc<Root>> {
+        let file = node.desc().instance.as_ref()?;
+        self.root(self.base.join(file), 0)
+    }
+
+    /// The name a node asks for: its own, or that of the instanced scene's
+    /// root. `None`: nobody knows.
+    pub(crate) fn name(&self, node: &NodeText) -> Option<String> {
+        match own_name(node) {
+            Some(name) => Some(name.to_owned()),
+            None => self.of(node).map(|r| r.name.clone()),
+        }
+    }
+
+    /// Whether a node is laid out by containers.
+    fn is_control(&self, node: &NodeText) -> bool {
+        let is_control = |name: &str| node_type(name).is_some_and(|t| t.is_control());
+        match node.desc().instance {
+            Some(_) => self.of(node).is_some_and(|r| is_control(&r.type_name)),
+            None => is_control(type_name(node)),
+        }
+    }
+
+    /// The pages of a tab container.
+    pub(crate) fn pages(&self, node: &NodeText) -> Vec<NodeUid> {
+        let pages = node.children().filter(|c| self.is_control(c));
+        pages.map(|c| c.uid()).collect()
+    }
+
+    /// The children of a node but for `except`, with the names the engine gives
+    /// them. A second "Coin" is "Coin2", as `add_child` does it.
+    pub(crate) fn child_names(
+        &self,
+        node: &NodeText,
+        except: &[NodeUid],
+    ) -> Vec<(NodeUid, Option<String>)> {
+        let mut taken = HashSet::new();
+        let mut free_name = |name: String| {
+            let mut free = name.clone();
+            let mut i = 2;
+            while !taken.insert(free.clone()) {
+                free = format!("{name}{i}");
+                i += 1;
+            }
+            free
+        };
+        let children = node.children().filter(|c| !except.contains(&c.uid()));
+        children
+            .map(|c| (c.uid(), self.name(c).map(&mut free_name)))
+            .collect()
+    }
+}
+
+fn non_empty(text: &str) -> Option<&str> {
+    Some(text).filter(|t| !t.is_empty())
 }
 
 /// The nodes of a scene with the names the engine gives them.
 struct Names<'a> {
     nodes: HashMap<NodeUid, &'a NodeText>,
     parents: HashMap<NodeUid, NodeUid>,
-    /// `None` for an instance without a name of its own.
+    /// `None` if nobody knows it.
     names: HashMap<NodeUid, Option<String>>,
 }
 
 impl<'a> Names<'a> {
-    fn new(scene: &'a SceneText) -> Self {
+    fn new(scene: &'a SceneText, instances: &Instances) -> Self {
         let mut out = Self {
             nodes: HashMap::new(),
             parents: HashMap::new(),
@@ -58,20 +175,9 @@ impl<'a> Names<'a> {
         };
         for n in scene.nodes() {
             out.nodes.insert(n.uid(), n);
-            let mut taken = HashSet::new();
-            for c in n.children() {
-                out.parents.insert(c.uid(), n.uid());
-                let name = own_name(c).map(|name| {
-                    // As `add_child` does it with a second "Coin".
-                    let mut free = name.to_owned();
-                    let mut i = 2;
-                    while !taken.insert(free.clone()) {
-                        free = format!("{name}{i}");
-                        i += 1;
-                    }
-                    free
-                });
-                out.names.insert(c.uid(), name);
+            for (child, name) in instances.child_names(n, &[]) {
+                out.parents.insert(child, n.uid());
+                out.names.insert(child, name);
             }
         }
         out
@@ -81,32 +187,48 @@ impl<'a> Names<'a> {
         let mut at = from;
         // The way inside an instance.
         let mut inside: Vec<String> = Vec::new();
+        // How far above the root, and the way down from there.
+        let mut above = 0;
+        let mut below: Vec<String> = Vec::new();
         if path.starts_with('/') {
-            return Target::Outside;
+            return Target::Unknown;
         }
         for part in path.split('/') {
             match part {
                 "" | "." => {}
+                ".." if above > 0 => {
+                    if below.pop().is_none() {
+                        above += 1;
+                    }
+                }
+                name if above > 0 => below.push(name.to_owned()),
                 ".." if inside.pop().is_some() => {}
                 ".." => match self.parents.get(&at) {
                     Some(&parent) => at = parent,
-                    None => return Target::Outside,
+                    None => above = 1,
                 },
                 name if !inside.is_empty() => inside.push(name.to_owned()),
                 name => {
                     let node = self.nodes[&at];
-                    let child = node
-                        .children()
-                        .find(|c| self.names[&c.uid()].as_deref() == Some(name));
+                    let mut unknown = false;
+                    let child = node.children().find(|c| {
+                        let found = self.names[&c.uid()].as_deref();
+                        unknown |= found.is_none();
+                        found == Some(name)
+                    });
                     match child {
                         Some(c) => at = c.uid(),
                         None if node.desc().instance.is_some() => inside.push(name.to_owned()),
+                        None if unknown => return Target::Unknown,
                         None => return Target::Nowhere,
                     }
                 }
             }
         }
-        Target::Node(at, inside)
+        match above {
+            0 => Target::Node(at, inside),
+            _ => Target::Above(above, below),
+        }
     }
 
     fn above(&self, node: NodeUid) -> Vec<NodeUid> {
@@ -114,7 +236,17 @@ impl<'a> Names<'a> {
     }
 
     /// The path from one node to a target.
-    fn path(&self, from: NodeUid, to: NodeUid, inside: &[String]) -> Option<String> {
+    fn path(&self, from: NodeUid, to: &Target) -> Option<String> {
+        let (to, inside) = match to {
+            Target::Node(to, inside) => (*to, inside),
+            Target::Above(up, below) => {
+                let up = self.above(from).len() - 1 + up;
+                let mut parts = vec!["..".to_owned(); up];
+                parts.extend_from_slice(below);
+                return Some(parts.join("/"));
+            }
+            Target::Unknown | Target::Nowhere => return None,
+        };
         let (up, down) = (self.above(from), self.above(to));
         let common = up.iter().position(|n| down.contains(n))?;
         let below = down.iter().position(|n| *n == up[common])?;
@@ -130,8 +262,8 @@ impl<'a> Names<'a> {
     }
 }
 
-/// The name a node asks for. `None` for that of an instance's root, which the
-/// file does not say.
+/// The name a node asks for. `None` for an instance that keeps the name of its
+/// root.
 pub(crate) fn own_name(node: &NodeText) -> Option<&str> {
     match &*node.desc().name {
         "" if node.desc().instance.is_some() => None,
@@ -235,10 +367,11 @@ impl Reference {
 pub(crate) fn follow(
     old: &SceneText,
     new: &mut SceneText,
+    instances: &Instances,
 ) -> Result<Vec<(NodeUid, String)>, String> {
-    let before = Names::new(old);
+    let before = Names::new(old, instances);
     let now = new.clone();
-    let after = Names::new(&now);
+    let after = Names::new(&now, instances);
     let mut warnings = Vec::new();
     for node in now.nodes() {
         let uid = node.uid();
@@ -252,15 +385,28 @@ pub(crate) fn follow(
             let Some(start) = r.start(old_node, &before) else {
                 continue;
             };
-            let Target::Node(to, inside) = before.resolve(start, &r.path) else {
-                continue;
-            };
-            let there = after.nodes.contains_key(&start) && after.nodes.contains_key(&to);
-            if !there || after.resolve(start, &r.path) == Target::Node(to, inside.clone()) {
+            let target = before.resolve(start, &r.path);
+            if matches!(target, Target::Unknown | Target::Nowhere)
+                || !after.nodes.contains_key(&start)
+            {
                 continue;
             }
-            let path = after.path(start, to, &inside);
-            let path = path.filter(|p| after.resolve(start, p) == Target::Node(to, inside.clone()));
+            let found = after.resolve(start, &r.path);
+            if found == target {
+                continue;
+            }
+            if let Target::Node(to, _) = target
+                && !after.nodes.contains_key(&to)
+            {
+                // `dangling` tells of paths to nowhere.
+                if let Target::Node(..) = found {
+                    let text = format!("{}: \"{}\" now leads to another node", r.field, r.path);
+                    warnings.push((uid, text));
+                }
+                continue;
+            }
+            let path = after.path(start, &target);
+            let path = path.filter(|p| after.resolve(start, p) == target);
             let Some(path) = path else {
                 warnings.push((uid, format!("no path leads to \"{}\" any more", r.path)));
                 continue;
@@ -280,9 +426,14 @@ pub(crate) fn follow(
 }
 
 /// Paths that lead to no node of the scene, with the node that has them and
-/// what to say about it.
-pub fn dangling(scene: &SceneText) -> Vec<(NodeUid, String)> {
-    let names = Names::new(scene);
+/// what to say about it. `base` is the folder that files in the scene are
+/// relative to.
+pub fn dangling(scene: &SceneText, base: &Path) -> Vec<(NodeUid, String)> {
+    dangling_with(scene, &Instances::new(base))
+}
+
+pub(crate) fn dangling_with(scene: &SceneText, instances: &Instances) -> Vec<(NodeUid, String)> {
+    let names = Names::new(scene, instances);
     let mut out = Vec::new();
     for node in scene.nodes() {
         for r in references(node) {

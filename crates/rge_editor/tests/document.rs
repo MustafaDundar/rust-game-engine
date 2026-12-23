@@ -1,5 +1,7 @@
 //! Edits of a scene: what they do, what they refuse, and undo.
 
+use std::path::Path;
+
 use rge::rge_core::{node_type, node_types};
 use rge::{Color, Vec2};
 use rge_editor::document::{Document, Edit, EditError, FieldChange, MergeKey, Note};
@@ -373,7 +375,6 @@ fn adding_and_removing() {
         "(name: \"A\"",
         "(name: \"A\") b",
         "(name: \"A\", nothing: 1)",
-        "(name: \"A\", position: (inf, 0))",
         "(name: \"A\", children: [(name: \"B\", type: \"Label\", color: \"red\")])",
     ] {
         refuse(&mut d, add(0, bad));
@@ -478,7 +479,7 @@ fn names_that_a_file_has_twice() {
     let text = "(children: [\n (name: \"A\"),\n (name: \"A\"),\n (name: \"J\", type: \"PinJoint2D\", node_a: \"../A2\", node_b: \"../A\"),\n])";
     let mut d = open(text);
     // The engine calls the second one A2.
-    assert!(dangling(d.scene()).is_empty());
+    assert!(dangling(d.scene(), Path::new("")).is_empty());
     let edit = set(&d, "J", "z_index", "1");
     apply(&mut d, edit);
     assert_eq!(names(&d, "J").len(), 0);
@@ -495,7 +496,7 @@ fn names_that_a_file_has_twice() {
 #[test]
 fn paths_that_lead_nowhere() {
     let d = open(LEVEL);
-    let found = dangling(d.scene());
+    let found = dangling(d.scene(), Path::new(""));
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].0, find(&d, "Score"));
     assert!(found[0].1.contains("../Lost"));
@@ -556,7 +557,7 @@ fn random_edits_keep_paths_and_can_be_undone() {
         file("level.ron"),
     ] {
         let mut d = open(&text);
-        let lost = dangling(d.scene()).len();
+        let lost = dangling(d.scene(), Path::new("")).len();
         for step in 0..120 {
             let nodes: Vec<NodeUid> = d.scene().nodes().map(|n| n.uid()).collect();
             let node = nodes[below(nodes.len())];
@@ -588,7 +589,7 @@ fn random_edits_keep_paths_and_can_be_undone() {
             let before = d.scene().print();
             match d.apply(edit.clone(), "Random", None, 0.0) {
                 Ok(_) => {
-                    let found = dangling(d.scene());
+                    let found = dangling(d.scene(), Path::new(""));
                     assert_eq!(
                         found.len(),
                         lost,
@@ -606,4 +607,218 @@ fn random_edits_keep_paths_and_can_be_undone() {
         while d.undo() {}
         assert_eq!(d.scene().print(), text);
     }
+}
+
+/// A folder with files, gone at the end.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let folder = format!("rge_editor_{name}_{}", std::process::id());
+        let folder = Self(std::env::temp_dir().join(folder));
+        let _ = std::fs::remove_dir_all(&folder.0);
+        for (file, text) in files {
+            let file = folder.0.join(file);
+            std::fs::create_dir_all(file.parent().expect("one")).expect("a folder");
+            std::fs::write(file, text).expect("written");
+        }
+        folder
+    }
+
+    fn open(&self, file: &str) -> Document {
+        rge_editor::file::open(self.0.join(file)).expect("a scene")
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn move_to(node: NodeUid, parent: NodeUid, index: usize) -> Edit {
+    Edit::Move {
+        nodes: vec![node],
+        parent,
+        index,
+        changes: Vec::new(),
+    }
+}
+
+#[test]
+fn moving_keeps_paths_out_of_the_scene() {
+    let text = r#"(name: "Player", children: [
+    (name: "Body"),
+    (name: "Area", type: "Area2D", connections: [
+        (from: "../../Door", signal: "a", method: "b"),
+        (from: "../../../World/Sun", signal: "a", method: "b"),
+        (from: "../..", signal: "a", method: "b"),
+        (from: "/root/Game", signal: "a", method: "b"),
+    ]),
+])"#;
+    let mut d = open(text);
+    let edit = move_to(find(&d, "Area"), find(&d, "Body"), 0);
+    assert!(apply(&mut d, edit).is_empty());
+    let moved = d.scene().print();
+    for path in [
+        "\"../../../Door\"",
+        "\"../../../../World/Sun\"",
+        "\"../../..\"",
+        "\"/root/Game\"",
+    ] {
+        assert!(moved.contains(path), "{path} in {moved}");
+    }
+    let edit = move_to(find(&d, "Area"), d.scene().root().uid(), 1);
+    assert!(apply(&mut d, edit).is_empty());
+    assert!(d.scene().print().contains("\"../../Door\""));
+}
+
+#[test]
+fn deleting_one_of_two_with_the_same_name() {
+    let text = r#"(children: [
+    (name: "Coin", type: "Timer"),
+    (name: "Coin", type: "Timer"),
+    (name: "L", connections: [
+        (from: "../Coin2", signal: "a", method: "b"),
+        (from: "../Coin", signal: "c", method: "d"),
+    ]),
+])"#;
+    let mut d = open(text);
+    let first = d.scene().at(&[0]).expect("exists").uid();
+    let notes = apply(&mut d, Edit::Remove(vec![first]));
+    let connections = field(&d, "L", "connections").expect("some");
+    assert!(
+        connections.contains("(from: \"../Coin\", signal: \"a\""),
+        "the one that is left is called Coin now: {connections}"
+    );
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].node, Some(find(&d, "L")));
+    assert!(notes[0].text.contains("another node"), "{notes:?}");
+
+    // One more in front of them changes their names too, but not where the
+    // paths lead.
+    let mut d = open(text);
+    let edit = Edit::Add {
+        parent: d.scene().root().uid(),
+        index: 0,
+        text: "(name: \"Coin\")".into(),
+    };
+    apply(&mut d, edit);
+    assert_eq!(names(&d, "")[0], "Coin3");
+    assert_eq!(
+        field(&d, "L", "connections"),
+        field(&open(text), "L", "connections")
+    );
+}
+
+#[test]
+fn paths_to_instances_that_keep_their_name() {
+    let folder = Folder::new(
+        "unnamed",
+        &[
+            ("coin.ron", "(name: \"Coin\", type: \"Area2D\")"),
+            ("sub/gold.ron", "(instance: \"../coin.ron\")"),
+            (
+                "main.ron",
+                r#"(name: "Main", children: [
+    (instance: "coin.ron"),
+    (instance: "sub/gold.ron"),
+    (instance: "lost.ron"),
+    (name: "Box"),
+    (name: "L", connections: [
+        (from: "../Coin", signal: "a", method: "b"),
+        (from: "../Coin2", signal: "a", method: "b"),
+        (from: "../Lost", signal: "a", method: "b"),
+    ]),
+])"#,
+            ),
+        ],
+    );
+    let mut d = folder.open("main.ron");
+    // Nobody knows the name of the third.
+    assert_eq!(dangling(d.scene(), d.base_dir()), []);
+    let edit = move_to(find(&d, "L"), find(&d, "Box"), 0);
+    assert!(apply(&mut d, edit).is_empty());
+    let text = d.scene().print();
+    assert!(text.contains("\"../../Coin\""), "{text}");
+    assert!(text.contains("\"../../Coin2\""), "{text}");
+    let first = d.scene().at(&[0]).expect("exists").uid();
+    let edit = Edit::Rename {
+        node: first,
+        name: "Gold".into(),
+    };
+    assert!(apply(&mut d, edit).is_empty());
+    let text = d.scene().print();
+    assert!(text.contains("\"../../Gold\""), "{text}");
+    assert!(
+        text.contains("\"../../Coin\""),
+        "the other one is Coin now: {text}"
+    );
+    // A new instance is called like the root of its scene, not like the file.
+    let edit = Edit::Add {
+        parent: d.scene().root().uid(),
+        index: 9,
+        text: "(instance: \"sub/gold.ron\")".into(),
+    };
+    apply(&mut d, edit);
+    assert_eq!(names(&d, "Main").last().expect("one"), "Coin2");
+}
+
+#[test]
+fn pages_keep_their_tab_titles() {
+    let text = r#"(name: "T", type: "TabContainer", current_tab: 1, tab_titles: {0: "General", 1: "Sound", 7: "Later"}, children: [
+    (name: "Timer", type: "Timer"),
+    (name: "A", type: "Label"),
+    (name: "B", type: "Label"),
+    (name: "C", type: "VBoxContainer"),
+])"#;
+    let mut d = open(text);
+    let root = d.scene().root().uid();
+    let tabs = |d: &Document| {
+        let desc = d.scene().root().desc().clone();
+        let titles: Vec<_> = desc.tab_titles.into_iter().collect();
+        (format!("{titles:?}"), desc.current_tab)
+    };
+    let edit = move_to(find(&d, "B"), root, 0);
+    assert!(apply(&mut d, edit).is_empty());
+    let expected = r#"[(0, "Sound"), (1, "General"), (7, "Later")]"#;
+    assert_eq!(tabs(&d), (expected.to_owned(), Some(0)));
+    // Moving what is no page changes nothing.
+    let edit = move_to(find(&d, "Timer"), root, 9);
+    apply(&mut d, edit);
+    assert_eq!(tabs(&d), (expected.to_owned(), Some(0)));
+    let edit = Edit::Add {
+        parent: root,
+        index: 0,
+        text: "[(name: \"D\", type: \"Label\"), (name: \"E\", type: \"Node2D\")]".into(),
+    };
+    apply(&mut d, edit);
+    let expected = r#"[(1, "Sound"), (2, "General"), (8, "Later")]"#;
+    assert_eq!(tabs(&d), (expected.to_owned(), Some(1)));
+    let edit = Edit::Remove(vec![find(&d, "D"), find(&d, "B")]);
+    apply(&mut d, edit);
+    let expected = r#"[(0, "General"), (6, "Later")]"#;
+    assert_eq!(tabs(&d).0, expected);
+    // A page that goes elsewhere leaves its title behind.
+    let edit = move_to(find(&d, "A"), find(&d, "C"), 0);
+    let notes = apply(&mut d, edit);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].text.contains("\"General\""), "{notes:?}");
+}
+
+/// What a file may have, copies of its nodes may have too.
+#[test]
+fn unusual_numbers_can_be_pasted() {
+    let node = "(name: \"C\", type: \"RigidBody2D\", max_value: inf, mass: 0, z_index: 99999999, position: (1e60, -inf))";
+    let mut d = open(&format!("(name: \"A\", children: [{node}])"));
+    let copy = d.scene().copy(&[find(&d, "C")]).expect("a text");
+    let edit = Edit::Remove(vec![find(&d, "C")]);
+    apply(&mut d, edit);
+    let edit = Edit::Add {
+        parent: d.scene().root().uid(),
+        index: 0,
+        text: copy,
+    };
+    assert!(apply(&mut d, edit).is_empty());
+    assert!(d.scene().print().contains(node), "{}", d.scene().print());
 }

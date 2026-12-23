@@ -1,13 +1,13 @@
 //! A scene being edited: the one place where it changes, with undo and redo.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use rge::rge_core::{INSTANCE_OVERRIDES, node_type};
+use rge::rge_core::{INSTANCE_OVERRIDES, PropertyKind, node_type};
 
 use crate::literal::{check, check_finite, quote, without_position};
-use crate::refs::{dangling, follow, own_name, type_name};
+use crate::refs::{Instances, dangling_with, follow, own_name, type_name};
 use crate::text::{NodeText, NodeUid, SceneText, read_scene, single_value};
 
 /// Edits with the same key follow each other this closely to become one step.
@@ -267,6 +267,7 @@ impl Document {
         let old = &self.now.scene;
         let mut work = Work {
             old,
+            instances: Instances::new(self.base_dir()),
             scene: old.clone(),
             selection: self.now.selection.clone(),
             notes: Vec::new(),
@@ -369,6 +370,7 @@ fn free_name(name: &str, taken: &HashSet<String>) -> String {
 /// An edit on its way. `old` stays as it is.
 struct Work<'a> {
     old: &'a SceneText,
+    instances: Instances,
     scene: SceneText,
     selection: Vec<NodeUid>,
     notes: Vec<Note>,
@@ -438,11 +440,9 @@ impl Work<'_> {
     /// The names of the children of a node.
     fn names(&self, parent: NodeUid, except: &[NodeUid]) -> HashSet<String> {
         let parent = self.scene.node(parent);
-        let children = parent.into_iter().flat_map(|p| p.children());
-        children
-            .filter(|c| !except.contains(&c.uid()))
-            .filter_map(|c| own_name(c).map(str::to_owned))
-            .collect()
+        let children = parent.map(|p| self.instances.child_names(p, except));
+        let names = children.into_iter().flatten();
+        names.filter_map(|(_, name)| name).collect()
     }
 
     /// Gives a node a name that none of its siblings has.
@@ -483,8 +483,53 @@ impl Work<'_> {
 
     /// Keeps the paths to nodes with a new name or place right.
     fn follow(&mut self) -> Done {
-        for (node, text) in follow(self.old, &mut self.scene)? {
+        for (node, text) in follow(self.old, &mut self.scene, &self.instances)? {
             self.note(node, text);
+        }
+        Ok(())
+    }
+
+    /// Keeps what a tab container knows by the number of its page with the page.
+    fn follow_pages(&mut self) -> Done {
+        let uses = |n: &NodeText| n.field("tab_titles").or(n.field("current_tab")).is_some();
+        let now = self.scene.clone();
+        for node in now.nodes().filter(|n| uses(n)) {
+            let uid = node.uid();
+            let Some(old) = self.old.node(uid) else {
+                continue;
+            };
+            let (before, after) = (self.instances.pages(old), self.instances.pages(node));
+            if before == after {
+                continue;
+            }
+            let place = |i: usize| match before.get(i) {
+                Some(page) => after.iter().position(|p| p == page),
+                // Of pages that are not there.
+                None => Some(i - before.len() + after.len()),
+            };
+            let desc = node.desc();
+            let mut titles = BTreeMap::new();
+            for (&i, title) in &desc.tab_titles {
+                if let Some(i) = place(i) {
+                    titles.insert(i, title);
+                } else if self.scene.node(before[i]).is_some() {
+                    self.note(before[i], format!("its tab title \"{title}\" is gone"));
+                }
+            }
+            if !titles.iter().map(|(i, t)| (i, *t)).eq(&desc.tab_titles) {
+                let items = titles.iter().map(|(i, t)| format!("{i}: {}", quote(t)));
+                let items: Vec<String> = items.collect();
+                let value = format!("{{{}}}", items.join(", "));
+                let value = (!titles.is_empty()).then_some(&*value);
+                self.scene.set_field(uid, "tab_titles", value)?;
+            }
+            let current = desc.current_tab.and_then(|i| usize::try_from(i).ok());
+            if let Some(old) = current
+                && let Some(new) = place(old).filter(|&new| new != old)
+            {
+                let value = new.to_string();
+                self.scene.set_field(uid, "current_tab", Some(&value))?;
+            }
         }
         Ok(())
     }
@@ -500,39 +545,22 @@ impl Work<'_> {
             let uid = piece.uid();
             self.scene.insert(parent, index + i, piece)?;
             self.selection.push(uid);
-            self.check_new(uid)?;
             let node = self.node(uid)?;
+            check_new(&node)?;
             let desc = node.desc();
             let file = desc.instance.as_ref().map(Path::new);
             let name = match (&*desc.name, file.and_then(Path::file_stem)) {
-                ("", Some(stem)) => stem.to_string_lossy().into_owned(),
+                ("", Some(stem)) => self
+                    .instances
+                    .name(&node)
+                    .unwrap_or_else(|| stem.to_string_lossy().into_owned()),
                 ("", None) => type_name(&node).to_owned(),
                 (name, _) => name.to_owned(),
             };
             self.name(uid, &name.replace(['/', ':'], ""))?;
         }
-        Ok(())
-    }
-
-    /// Checks the fields of an added node and of those inside of it.
-    fn check_new(&mut self, uid: NodeUid) -> Done {
-        let node = self.node(uid)?;
-        for field in node.field_names() {
-            let value = node.field(field).unwrap_or_default();
-            let checked = self.checked(&node, field, value);
-            let checked = checked.map_err(|message| EditError {
-                node: None,
-                field: Some(field.to_owned()),
-                message,
-            })?;
-            if checked != value {
-                self.scene.set_field(uid, field, Some(&checked))?;
-            }
-        }
-        for c in node.children() {
-            self.check_new(c.uid())?;
-        }
-        Ok(())
+        self.follow()?;
+        self.follow_pages()
     }
 
     /// `nodes` without those inside of others, in the order of the scene.
@@ -569,8 +597,10 @@ impl Work<'_> {
                 text: format!("{comments} comment{s} beside it went too"),
             });
         }
-        let before = dangling(self.old);
-        for problem in dangling(&self.scene) {
+        self.follow()?;
+        self.follow_pages()?;
+        let before = dangling_with(self.old, &self.instances);
+        for problem in dangling_with(&self.scene, &self.instances) {
             if !before.contains(&problem) {
                 self.note(problem.0, problem.1);
             }
@@ -611,8 +641,28 @@ impl Work<'_> {
                 self.name(node, name)?;
             }
         }
-        self.follow()
+        self.follow()?;
+        self.follow_pages()
     }
+}
+
+/// Checks an added node and those inside of it. Numbers that nobody could type
+/// here may have come from a file, where the engine takes them.
+fn check_new(node: &NodeText) -> Done {
+    for field in node.field_names() {
+        let value = node.field(field).unwrap_or_default();
+        let info = node_type(type_name(node)).and_then(|t| t.property(field));
+        if let Some(info) = info
+            && matches!(info.kind, PropertyKind::Color | PropertyKind::Choice(_))
+        {
+            check(info, value).map_err(|message| EditError {
+                node: None,
+                field: Some(field.to_owned()),
+                message,
+            })?;
+        }
+    }
+    node.children().try_for_each(|c| check_new(c))
 }
 
 fn unquoted_type_exists(value: &str) -> bool {
