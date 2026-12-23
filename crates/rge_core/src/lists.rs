@@ -464,8 +464,9 @@ mod tests {
     /// it can handle: nothing may change when it gets all nodes instead.
     #[test]
     fn no_walk_misses_a_kind() {
-        use crate::random_scenes::{FRAMES, Purpose, play};
-        for seed in 1000..1024 {
+        use crate::random_scenes::{Purpose, bodies, play};
+        let scenes = (1000..1024).map(|seed| (seed, false));
+        for (seed, of_bodies) in scenes.chain((1000..1012).map(|seed| (seed, true))) {
             let [with_lists, with_everything] = [false, true].map(|everything| {
                 let tree = SceneTree::new();
                 tree.lists.borrow_mut().everything = everything;
@@ -473,9 +474,12 @@ mod tests {
                     every_kind: true,
                     all_details: true,
                 };
-                play(tree, seed, purpose)
+                match of_bodies {
+                    true => bodies::play(tree, seed, purpose),
+                    false => play(tree, seed, purpose),
+                }
             });
-            for frame in 0..FRAMES {
+            for frame in 0..with_lists.len() {
                 let lines = with_lists[frame]
                     .lines()
                     .zip(with_everything[frame].lines());
