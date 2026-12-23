@@ -619,6 +619,7 @@ impl App {
             }
             gfx.window.pre_present_notify();
             gfx.renderer.render(&list, uploads);
+            self.tree.add_render_errors(gfx.renderer.take_errors());
             if let Some(image) = gfx.renderer.take_capture() {
                 for path in self.screenshots.drain(..) {
                     match image.save_png(&path) {

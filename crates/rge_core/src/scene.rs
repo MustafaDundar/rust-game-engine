@@ -159,6 +159,7 @@ pub struct SceneTree {
     /// Pictures of other scenes for the next frame.
     scene_textures: Vec<crate::SceneTexture>,
     window_title: Option<String>,
+    render_errors: Vec<String>,
     screenshot_requests: Vec<std::path::PathBuf>,
     /// Work done so far (see [`crate::Counters`]).
     pub(crate) totals: crate::counters::Totals,
@@ -257,6 +258,7 @@ impl SceneTree {
             auto_accept_quit: true,
             close_requested: false,
             window_title: None,
+            render_errors: Vec::new(),
             screenshot_requests: Vec::new(),
             totals: Default::default(),
         }
@@ -3300,6 +3302,20 @@ impl SceneTree {
     /// Used by the platform layer to apply a pending title change.
     pub fn take_window_title(&mut self) -> Option<String> {
         self.window_title.take()
+    }
+
+    /// What the renderer could not draw as asked, such as a shader that does not
+    /// compile (also in the log). A tool can show it; the last few are kept.
+    pub fn take_render_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.render_errors)
+    }
+
+    /// Used by the platform layer to pass on what the renderer reported.
+    pub fn add_render_errors(&mut self, errors: Vec<String>) {
+        const KEPT: usize = 20;
+        self.render_errors.extend(errors);
+        let extra = self.render_errors.len().saturating_sub(KEPT);
+        self.render_errors.drain(..extra);
     }
 
     /// Saves the next frame as a PNG file (`user://` paths work), like Godot's

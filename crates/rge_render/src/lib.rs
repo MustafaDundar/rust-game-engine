@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2};
@@ -185,6 +186,40 @@ pub fn validate_wgsl(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The error that a scope caught, if any (already known, except with WebGPU in
+/// browsers).
+fn caught(scope: wgpu::ErrorScopeGuard) -> Option<wgpu::Error> {
+    let error = std::pin::pin!(scope.pop());
+    match error.poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(error) => error,
+        Poll::Pending => None,
+    }
+}
+
+/// The same picture with neither side longer than `most`, leaving out pixels.
+fn shrink(from: &TextureUpload, most: u32) -> TextureUpload {
+    let long = u64::from(from.width.max(from.height));
+    let side = |n: u32| (u64::from(n) * u64::from(most) / long).max(1) as u32;
+    let (width, height) = (side(from.width), side(from.height));
+    let at = |i: u32, new: u32, old: u32| {
+        ((2 * u64::from(i) + 1) * u64::from(old) / (2 * u64::from(new))) as usize
+    };
+    let mut rgba = Vec::with_capacity(4 * width as usize * height as usize);
+    for y in 0..height {
+        let row = at(y, height, from.height) * from.width as usize;
+        for x in 0..width {
+            let pixel = 4 * (row + at(x, width, from.width));
+            rgba.extend_from_slice(&from.rgba[pixel..pixel + 4]);
+        }
+    }
+    TextureUpload {
+        width,
+        height,
+        rgba,
+        ..*from
+    }
+}
+
 /// An offscreen image to render into and then draw.
 /// The normal buffer stores unit normals as `n * 0.5 + 0.5`, so not sRGB.
 const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -351,6 +386,8 @@ pub struct Renderer {
     capture: bool,
     /// The last captured frame, until taken.
     captured: Option<rge_core::Image>,
+    /// What could not be drawn as asked (see [`Renderer::take_errors`]).
+    errors: Vec<String>,
     /// Without a window: the texture frames are drawn into.
     headless: Option<wgpu::Texture>,
     adapter_info: wgpu::AdapterInfo,
@@ -715,6 +752,7 @@ impl Renderer {
             config,
             capture: false,
             captured: None,
+            errors: Vec::new(),
             headless: None,
             adapter_info,
             draw_calls: 0,
@@ -832,6 +870,17 @@ impl Renderer {
         format!("{} ({:?}{kind})", info.name, info.backend)
     }
 
+    /// What could not be drawn as asked since the last call: shaders that do
+    /// not compile and pictures the GPU has no room for.
+    pub fn take_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.errors)
+    }
+
+    fn error(&mut self, error: String) {
+        log::error!("{error}");
+        self.errors.push(error);
+    }
+
     /// How many draw calls the last frame took.
     pub fn draw_calls(&self) -> u32 {
         self.draw_calls
@@ -882,6 +931,11 @@ impl Renderer {
         shader: Option<rge_core::ShaderId>,
         blend: rge_core::BlendMode,
     ) {
+        let name = |id: rge_core::ShaderId| {
+            let path = materials.shaders.get(id.0 as usize)?.path.as_ref()?;
+            Some(path.display().to_string())
+        };
+        let name = |id| name(id).unwrap_or_else(|| format!("shader {}", id.0));
         let shader = shader.filter(|id| {
             if !self.canvas.shader_modules.contains_key(id) {
                 let module = materials.shaders.get(id.0 as usize).and_then(|s| {
@@ -894,11 +948,7 @@ impl Renderer {
                             },
                         )),
                         Err(e) => {
-                            let name = s.path.as_ref().map_or_else(
-                                || format!("shader {}", id.0),
-                                |p| p.display().to_string(),
-                            );
-                            log::error!("{name} does not compile:\n{e}");
+                            self.error(format!("{} does not compile:\n{e}", name(*id)));
                             None
                         }
                     }
@@ -918,6 +968,11 @@ impl Renderer {
             Some(id) => self.canvas.shader_modules[&id].as_ref().expect("filtered"),
             None => &self.base_shader,
         };
+        // Mistakes only the GPU's rules know, such as a binding that is not there,
+        // would otherwise stop the program. Browsers with WebGPU report them
+        // later, in their console.
+        let scope = (self.adapter_info.backend != wgpu::Backend::BrowserWebGpu)
+            .then(|| self.device.push_error_scope(wgpu::ErrorFilter::Validation));
         let pipeline = self
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -945,6 +1000,11 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             });
+        if let (Some(error), Some(id)) = (scope.and_then(caught), shader) {
+            self.error(format!("{} cannot be used:\n{error}", name(id)));
+            self.canvas.shader_modules.insert(id, None);
+            return self.prepare_pipeline(materials, None, blend);
+        }
         self.canvas
             .material_pipelines
             .insert((shader, blend), pipeline);
@@ -1257,7 +1317,20 @@ impl Renderer {
     }
 
     /// Uploads RGBA pixel data for a texture handle (replacing any previous data).
+    /// One larger than the GPU allows is made smaller first.
     pub fn upload_texture(&mut self, upload: &TextureUpload) {
+        let most = self.device.limits().max_texture_dimension_2d;
+        let smaller;
+        let upload = if upload.width.max(upload.height) > most {
+            self.error(format!(
+                "a picture of {}x{} pixels is drawn smaller: this GPU allows {most}x{most}",
+                upload.width, upload.height
+            ));
+            smaller = shrink(upload, most);
+            &smaller
+        } else {
+            upload
+        };
         let size = wgpu::Extent3d {
             width: upload.width,
             height: upload.height,

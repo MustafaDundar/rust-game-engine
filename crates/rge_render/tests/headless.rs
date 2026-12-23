@@ -156,4 +156,115 @@ fn a_scene_in_a_texture() {
     let list = picture_of(&mut tree, picture, &mut third);
     let image = renderer.render_to_image(&list, Vec::new());
     assert_eq!(pixel(&image.expect("a frame"), 40, 8), [0, 0, 0, 255]);
+
+    // Pixels of its own take the picture's place, until a scene is drawn there
+    // again.
+    let mut plain = SceneTree::new();
+    let root = plain.root();
+    let rect = Node::rect("Rect", vec2(32.0, 32.0), Color::rgb(0.0, 0.0, 1.0));
+    plain.add_child(root, rect);
+    plain.refresh();
+    let mut show = |scene: Option<&mut SceneTree>| {
+        let list = match scene {
+            Some(scene) => picture_of(&mut tree, picture, scene),
+            None => {
+                let pixels = GREEN.repeat(32 * 32);
+                tree.textures.update_rgba(picture, 32, 32, pixels, true);
+                tree.draw_list()
+            }
+        };
+        let image = renderer.render_to_image(&list, tree.textures.take_pending());
+        pixel(&image.expect("a frame"), 40, 8)
+    };
+    assert_eq!(show(Some(&mut plain)), BLUE);
+    assert_eq!(show(None), GREEN);
+    assert_eq!(show(Some(&mut plain)), BLUE);
+}
+
+/// A rectangle covering 32 x 32 pixels, drawn by a shader.
+fn shaded(code: &str) -> SceneTree {
+    let mut tree = SceneTree::new();
+    let material = Material {
+        shader: Some(tree.materials.add_shader(code).unwrap()),
+        ..Material::default()
+    };
+    let material = tree.materials.add(material);
+    let root = tree.root();
+    let rect = Node::rect("Rect", vec2(32.0, 32.0), Color::WHITE);
+    tree.add_child(root, rect.with_material(material));
+    tree.refresh();
+    tree
+}
+
+/// Shaders of two scenes have the same ids too.
+#[test]
+fn scenes_in_a_texture_keep_their_shaders_apart() {
+    let Some(mut renderer) = renderer(64, 32) else {
+        return;
+    };
+    let mut tree = SceneTree::new();
+    tree.set_window_size(vec2(64.0, 32.0), 1.0);
+    let picture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
+    let root = tree.root();
+    let view = Node::sprite("View", picture, vec2(32.0, 32.0));
+    tree.add_child(root, view.with_position(vec2(48.0, 16.0)));
+    tree.refresh();
+    for (color, bytes) in [
+        ("1.0, 0.0", [255, 0, 0, 255]),
+        ("0.0, 1.0", [0, 255, 0, 255]),
+    ] {
+        let mut other = shaded(&format!(
+            "fn fragment(f: Fragment) -> vec4<f32> {{ return vec4({color}, 0.0, 1.0); }}"
+        ));
+        let list = picture_of(&mut tree, picture, &mut other);
+        let image = renderer.render_to_image(&list, tree.textures.take_pending());
+        assert_eq!(pixel(&image.expect("a frame"), 40, 8), bytes);
+    }
+}
+
+#[test]
+fn shaders_the_gpu_refuses_draw_plainly() {
+    let Some(mut renderer) = renderer(32, 32) else {
+        return;
+    };
+    // Valid WGSL, but nothing is bound there.
+    let mut tree = shaded(
+        "@group(3) @binding(7) var<uniform> nothing: vec4<f32>;\n\
+         fn fragment(f: Fragment) -> vec4<f32> { return nothing; }",
+    );
+    tree.set_window_size(vec2(32.0, 32.0), 1.0);
+    for _ in 0..2 {
+        let image = renderer.render_to_image(&tree.draw_list(), Vec::new());
+        assert_eq!(pixel(&image.expect("a frame"), 8, 8), [255; 4]);
+    }
+    let errors = renderer.take_errors();
+    assert_eq!(errors.len(), 1, "once: {errors:?}");
+    assert!(errors[0].contains("shader 0 cannot be used"), "{errors:?}");
+    assert!(renderer.take_errors().is_empty());
+}
+
+#[test]
+fn pictures_too_large_for_the_gpu_are_drawn_smaller() {
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let Some(mut renderer) = renderer(32, 32) else {
+        return;
+    };
+    // No GPU allows this many. Left half red, right half blue.
+    let width: usize = 1 << 20;
+    let pixels = [RED.repeat(width / 2), BLUE.repeat(width / 2)].concat();
+    let mut tree = SceneTree::new();
+    tree.set_window_size(vec2(32.0, 32.0), 1.0);
+    let picture = tree.textures.create_rgba(width as u32, 1, pixels, true);
+    let root = tree.root();
+    let sprite = Node::sprite("Sprite", picture, vec2(32.0, 32.0));
+    tree.add_child(root, sprite.with_position(vec2(16.0, 16.0)));
+    tree.refresh();
+    let list = tree.draw_list();
+    let image = renderer.render_to_image(&list, tree.textures.take_pending());
+    let image = image.expect("a frame");
+    assert_eq!((pixel(&image, 14, 8), pixel(&image, 17, 8)), (RED, BLUE));
+    let errors = renderer.take_errors();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("1048576x1 pixels"), "{errors:?}");
 }
