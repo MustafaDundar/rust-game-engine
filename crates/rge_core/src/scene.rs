@@ -7,6 +7,7 @@ use glam::{Affine2, Vec2};
 use crate::connections::{Connection, Connections};
 use crate::lists::{Kinds, Lists, Tag};
 use crate::names::Names;
+use crate::node::Shrinking;
 use crate::order::Order;
 use crate::pass::Pass;
 use crate::physics::WorldShape;
@@ -445,12 +446,17 @@ impl SceneTree {
     /// The last node of the subtree of `id` in tree order.
     fn last_below(&self, id: NodeId) -> NodeId {
         let mut last = id;
+        let mut looked = 0;
         while let Some(&child) = self.node(last).and_then(|n| {
             let mut children = n.children.iter().rev();
-            children.find(|&&c| self.is_alive(c))
+            children.find(|&&c| {
+                looked += 1;
+                self.is_alive(c)
+            })
         }) {
             last = child;
         }
+        self.totals.add_nodes(looked);
         last
     }
 
@@ -463,9 +469,10 @@ impl SceneTree {
         self.lists.get_mut().touch(id.index);
     }
 
-    fn make_room(&mut self) {
+    pub(crate) fn make_room(&mut self) {
         self.pass.keep_order(&self.order);
         self.order.make_room();
+        self.totals.add_nodes(self.slots.len());
         self.names.get_mut().clear();
     }
 
@@ -481,7 +488,7 @@ impl SceneTree {
         if let Some(p) = self.untouched_mut(parent) {
             p.children.push(id);
             if let Some(freed) = &mut p.freed_children {
-                freed.changed();
+                freed.added(id);
             }
         }
         let name = self.slots[id.index as usize].node.as_ref();
@@ -566,10 +573,13 @@ impl SceneTree {
         self.forget_name(id);
         let old_parent = self.node(id).and_then(|n| n.parent);
         if let Some(p) = old_parent.and_then(|p| self.untouched_mut(p)) {
-            p.children.retain(|&c| c != id);
+            let mut children = Shrinking::from(std::mem::take(&mut p.children));
+            let looked = children.remove(id);
+            p.children = children.into_vec();
             if let Some(freed) = &mut p.freed_children {
-                freed.changed();
+                freed.moved_away(id);
             }
+            self.totals.add_nodes(looked);
         }
         let subtree = self.subtree(id);
         for &n in &subtree {
@@ -677,6 +687,8 @@ impl SceneTree {
     /// `Kinds::SCRIPTED`), in tree order. Looks only at those.
     ///
     /// Like `tree_order`, it is not affected by what happens to the nodes later.
+    /// Callers check the kind again: it may have changed, and a test hands them
+    /// all nodes to see whether they forgot to ask for a kind.
     pub(crate) fn nodes_of(&self, kinds: impl Into<Kinds>) -> Rc<Vec<NodeId>> {
         let ids = self.lists.borrow_mut().of(self, kinds.into());
         self.totals.add_nodes(ids.len());
@@ -691,6 +703,9 @@ impl SceneTree {
     /// The nodes from `first` to `last`, or to the end of the tree.
     fn nodes_from(&self, first: NodeId, last: Option<NodeId>) -> Vec<NodeId> {
         let mut out = Vec::new();
+        if last.is_none() {
+            out.reserve_exact(self.node_count());
+        }
         let mut at = Some(first.index);
         while let Some((id, _)) = at.and_then(|i| self.node_at(i)) {
             out.push(id);
@@ -1118,9 +1133,7 @@ impl SceneTree {
         };
         if let Some(p) = self.untouched_mut(parent) {
             let is_first = p.freed_children.is_none();
-            let freed = p.freed_children.get_or_insert_default();
-            freed.ids.push(id);
-            freed.changed();
+            p.freed_children.get_or_insert_default().freed(id);
             if is_first {
                 self.bereft.push(parent);
             }
@@ -1129,12 +1142,9 @@ impl SceneTree {
 
     /// `id` is about to leave its parent: its name is free again.
     fn forget_name(&mut self, id: NodeId) {
-        let Some(n) = self.slot(id).and_then(|s| s.node.as_ref()) else {
-            return;
-        };
-        if let Some(p) = n.parent.filter(|&p| self.is_alive(p)) {
-            let mut names = self.names.borrow_mut();
-            names.removed(&self.order, p, id, &n.name);
+        let parent = self.node(id).and_then(|n| n.parent);
+        if let Some(p) = parent.filter(|&p| self.is_alive(p)) {
+            self.names.get_mut().removed(&self.order, p, id);
         }
     }
 
@@ -1148,19 +1158,10 @@ impl SceneTree {
             let Some(p) = self.untouched_mut(parent) else {
                 continue;
             };
-            let freed = p.freed_children.take().map_or(Vec::new(), |f| f.ids);
-            let mut children = std::mem::take(&mut p.children);
-            if freed.len() <= 4 {
-                for id in freed {
-                    if let Some(i) = children.iter().position(|&c| c == id) {
-                        children.remove(i);
-                    }
-                }
-            } else {
-                children.retain(|&c| self.is_alive(c));
-            }
-            if let Some(p) = self.untouched_mut(parent) {
+            if let Some(freed) = p.freed_children.take() {
+                let (children, looked) = freed.finish(std::mem::take(&mut p.children));
                 p.children = children;
+                self.totals.add_nodes(looked);
             }
         }
         self.connections.finish();
@@ -1562,9 +1563,9 @@ impl SceneTree {
                 _ => {}
             }
         }
-        // Line edits need the font to find their visible text and caret.
+        // Line edits (also those in trees) need the font to find their visible text and caret.
         let line_views: std::collections::HashMap<NodeId, crate::ui::LineView> = self
-            .nodes_of(Tag::LineEdit)
+            .nodes_of([Tag::LineEdit, Tag::Tree])
             .iter()
             .filter_map(|&id| Some((id, self.line_edit_view(id)?)))
             .collect();

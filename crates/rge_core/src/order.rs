@@ -29,6 +29,8 @@ const UNUSED: Link = Link {
 pub(crate) struct Order {
     /// A ring: the root, the tree, `END`, nodes outside the tree, the root.
     links: Vec<Link>,
+    /// The link that was inserted last.
+    newest: u32,
 }
 
 impl Order {
@@ -44,6 +46,7 @@ impl Order {
         };
         Self {
             links: vec![link(Self::END_OF_TREE, ROOT), link(0, END)],
+            newest: ROOT,
         }
     }
 
@@ -108,10 +111,16 @@ impl Order {
         }
         let gap = self.gap(after);
         debug_assert!(gap > 1, "no room after {after}");
-        // Nodes are mostly added one after another, so little of a gap is
-        // used at a time.
-        let key = self.links[after as usize].key + (gap / 256).clamp(1, STEP);
-        let next = self.links[after as usize].next;
+        // The next node will likely go after this one, or else before it, as
+        // the last one did. So it goes near one end of the gap, where its
+        // neighbors are closest already, and leaves the rest free.
+        let Link { key, prev, next } = self.links[after as usize];
+        let little = (gap / 256).clamp(1, STEP);
+        let goes_on = after == self.newest
+            || [after, next].contains(&ROOT)
+            || key - self.links[prev as usize].key <= self.gap(next);
+        let key = key + if goes_on { little } else { gap - little };
+        self.newest = link;
         self.links[link as usize] = Link {
             key,
             prev: after,
@@ -175,16 +184,20 @@ mod tests {
         order.insert(1, 0);
         order.insert(2, 1);
         order.insert_outside(3);
-        // Always right after slot 1, the worst that can happen.
-        let mut expected = vec![0, 1, 2];
+        // Always in the smaller half of the last gap, the worst that can happen.
+        let (mut expected, mut at) = (vec![0, 1, 2], 1);
         let mut made_room = 0;
         for slot in 4..5000 {
-            if !order.has_room(1) {
+            let after = expected[at];
+            if !order.has_room(after) {
                 order.make_room();
                 made_room += 1;
             }
-            order.insert(slot, 1);
-            expected.insert(2, slot);
+            order.insert(slot, after);
+            expected.insert(at + 1, slot);
+            if order.gap(slot + 1) < order.gap(after + 1) {
+                at += 1;
+            }
         }
         assert_eq!(check(&order), expected);
         assert!((1..1300).contains(&made_room), "{made_room}");
@@ -194,6 +207,34 @@ mod tests {
         expected.remove(1);
         assert_eq!(check(&order), expected);
         assert!(!order.is_in_tree(1));
+    }
+
+    #[test]
+    fn a_run_backwards_rarely_needs_room() {
+        // Three nodes at a time, always before the last ones: one after slot 1
+        // and two more after that one.
+        let mut order = Order::new();
+        order.insert(1, 0);
+        order.insert(2, 1);
+        for _ in 0..3000 {
+            let slot = order.links.len() as u32 - 1;
+            order.insert(slot, 2);
+        }
+        let mut expected = Vec::new();
+        let mut made_room = 0;
+        for _ in 0..3000 {
+            let slot = order.links.len() as u32 - 1;
+            for (slot, after) in [(slot, 1), (slot + 1, slot), (slot + 2, slot + 1)] {
+                if !order.has_room(after) {
+                    order.make_room();
+                    made_room += 1;
+                }
+                order.insert(slot, after);
+            }
+            expected.splice(0..0, [slot, slot + 1, slot + 2]);
+        }
+        assert_eq!(check(&order)[2..9002], expected);
+        assert!(made_room < 10, "{made_room}");
     }
 
     #[test]

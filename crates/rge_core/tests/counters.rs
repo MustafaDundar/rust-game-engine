@@ -97,13 +97,13 @@ fn adding_and_removing_count_siblings() {
     let add = count(&mut tree, |t| {
         t.add_child(group, Node::node2d("New"));
     });
-    // Ten names compared, then the new node's transform.
-    assert_eq!(add.nodes_visited, 11);
+    // Ten names compared, the last child found, then the new node's transform.
+    assert_eq!(add.nodes_visited, 12);
     let taken = count(&mut tree, |t| {
         t.add_child(group, Node::node2d("N0"));
     });
     // "N0" is taken by the first child, "N02" by none of the eleven.
-    assert_eq!(taken.nodes_visited, 1 + 11 + 1);
+    assert_eq!(taken.nodes_visited, 1 + 11 + 1 + 1);
 }
 
 #[test]
@@ -123,6 +123,15 @@ fn many_siblings_cost_no_more_than_a_few() {
         assert!(t.get_node("Group/Coin3000").is_some());
     });
     assert!(find.nodes_visited < 10, "{find:?}");
+    // A sibling that gets another name does not make the numbers uncertain.
+    let first = tree.get_node("Group/N0").unwrap();
+    let rename = count(&mut tree, |t| {
+        for i in 0..100 {
+            t.node_mut(first).unwrap().name = format!("First{i}");
+            t.add_child(group, Node::node2d("Coin"));
+        }
+    });
+    assert!(rename.nodes_visited < 100 * 10, "{rename:?}");
     let free = count(&mut tree, |t| {
         for id in t.node(group).unwrap().children().to_vec() {
             t.queue_free(id);
@@ -132,6 +141,37 @@ fn many_siblings_cost_no_more_than_a_few() {
     assert_eq!(tree.node_count(), 2);
     // Queueing, freeing, and the walks of the step before that.
     assert!(free.nodes_visited < 6000 * 8, "{free:?}");
+}
+
+#[test]
+fn asking_for_siblings_while_they_are_freed_is_cheap() {
+    /// Asks whether it was the last one.
+    struct Asks;
+    impl Script for Asks {
+        fn exit_tree(&mut self, ctx: &mut Ctx) {
+            let parent = ctx.tree.node(ctx.id).unwrap().parent().unwrap();
+            assert!(!ctx.tree.node(parent).unwrap().children().is_empty());
+        }
+    }
+    for backwards in [false, true] {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let group = tree.add_child(root, Node::node2d("Group"));
+        let nodes = (0..2000).map(|_| Node::node2d("Enemy").with_script(Asks));
+        let mut ids: Vec<NodeId> = nodes.map(|n| tree.add_child(group, n)).collect();
+        frame(&mut tree);
+        if backwards {
+            ids.reverse();
+        }
+        let free = count(&mut tree, |t| {
+            for id in ids {
+                t.queue_free(id);
+            }
+            t.physics_step(DT);
+        });
+        assert_eq!(tree.node_count(), 2);
+        assert!(free.nodes_visited < 2000 * 12, "{free:?}");
+    }
 }
 
 #[test]
