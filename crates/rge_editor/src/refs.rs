@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use rge::PackedScene;
 use rge::rge_core::scene_file::NodeDesc;
@@ -274,10 +275,13 @@ pub(crate) fn own_name(node: &NodeText) -> Option<&str> {
 
 /// Whether some type has a node path in this field.
 fn is_path_field(name: &str) -> bool {
-    node_types().iter().any(|t| {
-        t.property(name)
-            .is_some_and(|p| p.kind == PropertyKind::NodePath)
-    })
+    static FIELDS: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+        let sections = node_types().iter().flat_map(|t| t.sections);
+        let properties = sections.flat_map(|s| s.properties);
+        let paths = properties.filter(|p| p.kind == PropertyKind::NodePath);
+        paths.map(|p| p.name).collect()
+    });
+    FIELDS.contains(name)
 }
 
 /// All paths a node has.
@@ -336,6 +340,12 @@ fn references(node: &NodeText) -> Vec<Reference> {
     out
 }
 
+/// The nodes of a scene that have paths.
+fn with_paths(scene: &SceneText) -> Vec<(&NodeText, Vec<Reference>)> {
+    let nodes = scene.nodes().map(|n| (&**n, references(n)));
+    nodes.filter(|(_, r)| !r.is_empty()).collect()
+}
+
 fn default_root(node: &NodeText) -> String {
     let info = node_type(type_name(node)).and_then(|t| t.property("root_node"));
     let default = info.and_then(|p| p.default).and_then(unquote);
@@ -369,17 +379,21 @@ pub(crate) fn follow(
     new: &mut SceneText,
     instances: &Instances,
 ) -> Result<Vec<(NodeUid, String)>, String> {
-    let before = Names::new(old, instances);
     let now = new.clone();
-    let after = Names::new(&now, instances);
     let mut warnings = Vec::new();
-    for node in now.nodes() {
+    let with_paths = with_paths(&now);
+    if with_paths.is_empty() {
+        return Ok(warnings);
+    }
+    let before = Names::new(old, instances);
+    let after = Names::new(&now, instances);
+    for (node, references) in with_paths {
         let uid = node.uid();
         let Some(old_node) = before.nodes.get(&uid) else {
             continue;
         };
         let mut changes: HashMap<String, Vec<(Range<usize>, String)>> = HashMap::new();
-        for r in references(node) {
+        for r in references {
             // Where it starts does not change either: `root_node` is itself a
             // path that is kept right.
             let Some(start) = r.start(old_node, &before) else {
@@ -433,10 +447,14 @@ pub fn dangling(scene: &SceneText, base: &Path) -> Vec<(NodeUid, String)> {
 }
 
 pub(crate) fn dangling_with(scene: &SceneText, instances: &Instances) -> Vec<(NodeUid, String)> {
-    let names = Names::new(scene, instances);
     let mut out = Vec::new();
-    for node in scene.nodes() {
-        for r in references(node) {
+    let with_paths = with_paths(scene);
+    if with_paths.is_empty() {
+        return out;
+    }
+    let names = Names::new(scene, instances);
+    for (node, references) in with_paths {
+        for r in references {
             let Some(start) = r.start(node, &names) else {
                 continue;
             };
