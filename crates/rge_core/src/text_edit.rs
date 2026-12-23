@@ -2023,7 +2023,7 @@ impl SceneTree {
     /// Starts editing a `TextEdit` and focuses it. A read-only one can be
     /// scrolled and copied from with the keyboard then.
     pub fn edit_text(&mut self, id: NodeId) {
-        if self.text_edit(id).is_none_or(|e| e.editing) {
+        if self.text_edit(id).is_none_or(|e| e.editing) || self.is_behind_modal(id) {
             return;
         }
         self.focus_text_edit(id);

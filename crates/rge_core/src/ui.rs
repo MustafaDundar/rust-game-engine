@@ -1507,12 +1507,15 @@ impl SceneTree {
 
     /// Starts editing a `LineEdit` (and focuses it), like Godot's `edit()`.
     pub fn edit_line(&mut self, id: NodeId) {
+        let Some(e) = self.line_edit(id) else {
+            return;
+        };
+        if !e.editable || e.editing || self.is_behind_modal(id) {
+            return;
+        }
         let Some(e) = self.line_edit_mut(id) else {
             return;
         };
-        if !e.editable || e.editing {
-            return;
-        }
         e.editing = true;
         self.focused = Some(id);
         self.input.keyboard_captured = true;

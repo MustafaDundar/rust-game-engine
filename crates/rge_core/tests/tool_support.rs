@@ -28,6 +28,7 @@ fn a_modal_branch_keeps_mouse_and_focus() {
             (name: "Box", type: "CheckBox", size: (100, 30), position: (0, 40)),
             (name: "Options", type: "OptionButton", size: (100, 30), position: (0, 80), items: ["a", "b"]),
             (name: "List", type: "ItemList", size: (100, 60), position: (0, 200), items: ["a", "b"]),
+            (name: "Text", type: "TextEdit", size: (100, 60), position: (0, 300)),
             (name: "Dialog", type: "PanelContainer", position: (300, 0), children: [
                 (name: "Yes", type: "CheckBox", size: (100, 30)),
             ]),
@@ -41,6 +42,15 @@ fn a_modal_branch_keeps_mouse_and_focus() {
     let on = |tree: &SceneTree, name: &str| matches!(&tree.node(get(tree, name)).unwrap().kind, NodeKind::Button(b) if b.button_pressed());
     let (field, dialog) = (get(&tree, "Field"), get(&tree, "Dialog"));
     let yes = tree.global_transform(get(&tree, "Dialog/Yes")).translation + vec2(8.0, 8.0);
+
+    // A list that is open closes.
+    click(&mut tree, vec2(10.0, 90.0));
+    let options = get(&tree, "Options");
+    let is_open = |tree: &SceneTree| tree.option_button(options).unwrap().is_open();
+    assert!(is_open(&tree));
+    tree.set_modal(Some(dialog));
+    assert!(!is_open(&tree));
+    tree.set_modal(None);
 
     click(&mut tree, vec2(10.0, 10.0));
     assert!(tree.is_editing_text());
@@ -57,6 +67,11 @@ fn a_modal_branch_keeps_mouse_and_focus() {
     assert!(!on(&tree, "Box"));
     tree.grab_focus(field);
     assert_eq!(tree.focused(), None);
+    // Scripts cannot start typing there either.
+    tree.edit_line(field);
+    tree.edit_text(get(&tree, "Text"));
+    assert_eq!(tree.focused(), None);
+    assert!(!tree.is_editing_text());
     click(&mut tree, yes);
     assert!(on(&tree, "Dialog/Yes"));
 
