@@ -198,8 +198,11 @@ pub enum AutoplayDesc {
 }
 
 /// A keyframe value: `0.5`, `(x, y)`, or a color (`"#ff0000"`, `(r, g, b)`, `(r, g, b, a)`).
+///
+/// More will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum KeyValueDesc {
     Float(f32),
     Vec2(f32, f32),
@@ -717,8 +720,11 @@ impl ThemeDesc {
 }
 
 /// A metadata value: `true`, `3`, `2.5`, `"text"` or `(x, y)`.
+///
+/// More will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum MetaValue {
     Bool(bool),
     Int(i64),
