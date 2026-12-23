@@ -3,6 +3,7 @@
 
 use glam::Vec2;
 
+use crate::lists::{Kinds, Tag};
 use crate::physics::{RayTest, WorldShape};
 use crate::{NodeId, NodeKind, SceneTree};
 
@@ -163,7 +164,19 @@ impl SceneTree {
     /// Every shape a query can see, with its node.
     fn query_shapes(&self, mask: u32, bodies: bool, areas: bool) -> Vec<(NodeId, WorldShape)> {
         let mut out = Vec::new();
-        for id in self.tree_order() {
+        let mut kinds = Kinds::default();
+        if bodies {
+            kinds = kinds.with([
+                Tag::StaticBody2D,
+                Tag::CharacterBody2D,
+                Tag::RigidBody2D,
+                Tag::TileMapLayer,
+            ]);
+        }
+        if areas {
+            kinds = kinds.with(Tag::Area2D);
+        }
+        for &id in self.nodes_of(kinds).iter() {
             let Some(n) = self.node(id) else { continue };
             if !n.is_ready || n.queued_for_free {
                 continue;
@@ -298,12 +311,7 @@ impl SceneTree {
     }
 
     pub(crate) fn update_raycasts(&mut self) {
-        let ids: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
-            .filter(|&id| matches!(self.node(id).map(|n| &n.kind), Some(NodeKind::RayCast2D(_))))
-            .collect();
-        for id in ids {
+        for &id in self.nodes_of(Tag::RayCast2D).iter() {
             self.update_raycast(id);
         }
     }

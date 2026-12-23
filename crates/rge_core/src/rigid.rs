@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{Affine2, Mat2, Vec2};
 
+use crate::lists::Tag;
 use crate::{NodeId, NodeKind, SceneTree, Shape2D, Variant};
 
 /// Physics world settings (Godot's `physics/2d/*` project settings).
@@ -679,8 +680,8 @@ impl SceneTree {
     /// Simulates every `RigidBody2D` for one physics step.
     pub(crate) fn step_rigid_bodies(&mut self, dt: f32) {
         let settings = self.physics;
-        let order = self.tree_order();
-        let rigid_ids: Vec<NodeId> = order
+        let rigid_ids: Vec<NodeId> = self
+            .nodes_of(Tag::RigidBody2D)
             .iter()
             .copied()
             .filter(|&id| {
@@ -741,7 +742,8 @@ impl SceneTree {
         }
         let rigid_count = bodies.len();
         // Static, tilemap and character colliders.
-        for &id in &order {
+        let solids = [Tag::StaticBody2D, Tag::TileMapLayer, Tag::CharacterBody2D];
+        for &id in self.nodes_of(solids).iter() {
             let Some(n) = self.node(id) else { continue };
             if !n.is_ready || n.queued_for_free {
                 continue;
@@ -1346,8 +1348,9 @@ impl SceneTree {
     /// Finds every joint and fixes its anchors the first time it can.
     fn configure_joints(&mut self) -> Vec<NodeId> {
         let ids: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
+            .nodes_of(Tag::Joint2D)
+            .iter()
+            .copied()
             .filter(|&id| {
                 self.node(id).is_some_and(|n| {
                     n.is_ready && !n.queued_for_free && matches!(n.kind, NodeKind::Joint2D(_))

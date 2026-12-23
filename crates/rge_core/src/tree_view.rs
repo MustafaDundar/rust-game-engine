@@ -40,6 +40,7 @@ use std::rc::Rc;
 
 use glam::Vec2;
 
+use crate::lists::Tag;
 use crate::ui::{LINE_EDIT_PAD, LineChange, LineView};
 use crate::{
     Color, FontId, HAlign, Key, LineEdit, MouseButton, NodeId, NodeKind, Rect2, SceneTree,
@@ -2447,11 +2448,7 @@ impl SceneTree {
     /// Mouse wheel, clicks, scroll bars and hovering of trees (once per frame,
     /// after item lists: whichever is under the mouse takes the wheel).
     pub(crate) fn update_trees(&mut self) {
-        let ids: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
-            .filter(|&id| self.tree_view(id).is_some())
-            .collect();
+        let ids = self.nodes_of(Tag::Tree);
         if ids.is_empty() {
             return;
         }
@@ -2464,7 +2461,7 @@ impl SceneTree {
         let held = self.input.is_mouse_button_pressed(MouseButton::Left);
         let shift =
             self.input.is_key_pressed(Key::LeftShift) || self.input.is_key_pressed(Key::RightShift);
-        for id in ids.into_iter().rev() {
+        for &id in ids.iter().rev() {
             let visible = self.is_visible_in_tree(id);
             // Losing focus or being hidden (the tree, or only the row) ends an
             // edit, keeping its text.

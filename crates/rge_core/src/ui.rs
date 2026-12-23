@@ -16,6 +16,7 @@
 
 use glam::Vec2;
 
+use crate::lists::Tag;
 use crate::{Color, Key, NodeId, NodeKind, SceneTree, Variant};
 
 /// What a [`Container`] does with its children.
@@ -425,14 +426,22 @@ fn fills(kind: &NodeKind) -> bool {
     )
 }
 
+/// The kinds that `is_focusable` accepts.
+pub(crate) const FOCUSABLE: [Tag; 8] = [
+    Tag::Button,
+    Tag::Slider,
+    Tag::LineEdit,
+    Tag::TextEdit,
+    Tag::OptionButton,
+    Tag::ItemList,
+    Tag::Tree,
+    Tag::Container,
+];
+
 impl SceneTree {
     /// Lays out every container (called once per frame before transforms).
     pub(crate) fn update_layout(&mut self) {
-        let containers: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
-            .filter(|&id| matches!(self.node(id).map(|n| &n.kind), Some(NodeKind::Container(_))))
-            .collect();
+        let containers: Vec<NodeId> = self.nodes_of(Tag::Container).to_vec();
         for &id in &containers {
             if self.tab_container(id).is_some() {
                 self.sync_tab_pages(id);
@@ -456,7 +465,7 @@ impl SceneTree {
     fn measure_container(&mut self, id: NodeId) -> Vec2 {
         let children: Vec<NodeId> = self
             .node(id)
-            .map(|n| n.children.clone())
+            .map(|n| n.children().to_vec())
             .unwrap_or_default();
         let mut sizes = Vec::new();
         for c in children {
@@ -538,7 +547,7 @@ impl SceneTree {
         let inner = (size - extra).max(Vec2::ZERO);
         let children: Vec<NodeId> = self
             .node(id)
-            .map(|n| n.children.clone())
+            .map(|n| n.children().to_vec())
             .unwrap_or_default();
         let mut items = Vec::new();
         for ch in children {
@@ -715,7 +724,7 @@ impl SceneTree {
         let center = (fa + fb) * 0.5;
         let screen = self.is_in_canvas_layer(from);
         let mut best: Option<(f32, NodeId)> = None;
-        for id in self.tree_order() {
+        for &id in self.nodes_of(FOCUSABLE).iter() {
             if id == from || !self.is_focusable(id) || self.is_in_canvas_layer(id) != screen {
                 continue;
             }
@@ -841,7 +850,7 @@ impl SceneTree {
         let down =
             self.input.is_mouse_button_just_pressed(MouseButton::Left) && !self.press_consumed;
         let held = self.input.is_mouse_button_pressed(MouseButton::Left);
-        for id in self.tree_order() {
+        for &id in self.nodes_of(Tag::Slider).iter() {
             let Some(NodeKind::Slider(s)) = self.node(id).map(|n| &n.kind) else {
                 continue;
             };
@@ -1396,7 +1405,7 @@ impl SceneTree {
     /// Releases the other pressed buttons of `group`.
     fn unpress_group(&mut self, except: NodeId, group: Option<&str>) {
         let Some(group) = group else { return };
-        for other in self.tree_order() {
+        for &other in self.nodes_of(Tag::Button).iter() {
             if other == except {
                 continue;
             }
@@ -1576,7 +1585,7 @@ impl SceneTree {
         let world = self.screen_to_world(screen);
         if down {
             let mut clicked = None;
-            for id in self.tree_order() {
+            for &id in self.nodes_of(Tag::LineEdit).iter() {
                 let Some(e) = self.line_edit(id) else {
                     continue;
                 };
@@ -1773,12 +1782,11 @@ impl SceneTree {
         };
         let own = layer(id);
         let mut found: Option<(i32, NodeId)> = None;
-        let mut after = false;
-        for n in self.tree_order() {
+        for &n in self.nodes_of(FOCUSABLE).iter() {
             if n == id {
-                after = true;
                 continue;
             }
+            let after = self.order.key(n.index) > self.order.key(id.index);
             let (at, size) = match self.node(n).map(|x| &x.kind) {
                 Some(NodeKind::Button(b)) => (Vec2::ZERO, b.size),
                 Some(NodeKind::Slider(s)) => (Vec2::ZERO, s.size),
@@ -1818,8 +1826,9 @@ impl SceneTree {
     pub(crate) fn update_scroll_containers(&mut self, delta: f32) {
         use crate::MouseButton;
         let ids: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
+            .nodes_of(Tag::Container)
+            .iter()
+            .copied()
             .filter(|&id| self.scroll_container(id).is_some() && self.is_visible_in_tree(id))
             .collect();
         let screen = self.input.mouse_position();
@@ -2022,7 +2031,8 @@ impl SceneTree {
 
     /// Whether a slider or text field inside container `id` is under `mouse`.
     fn drag_control_under(&self, id: NodeId, mouse: Vec2) -> bool {
-        self.tree_order().into_iter().any(|n| {
+        let kinds = [Tag::Slider, Tag::LineEdit, Tag::TextEdit];
+        self.nodes_of(kinds).iter().any(|&n| {
             if !self.is_ancestor(id, n) {
                 return false;
             }
@@ -2179,8 +2189,9 @@ impl SceneTree {
 
     /// The option button whose popup is open, if any.
     pub(crate) fn open_popup(&self) -> Option<NodeId> {
-        self.tree_order()
-            .into_iter()
+        self.nodes_of(Tag::OptionButton)
+            .iter()
+            .copied()
             .find(|&id| self.option_button(id).is_some_and(|o| o.open))
     }
 
@@ -2223,7 +2234,7 @@ impl SceneTree {
             return;
         }
 
-        for id in self.tree_order() {
+        for &id in self.nodes_of(Tag::OptionButton).iter() {
             let Some(o) = self.option_button(id) else {
                 continue;
             };
@@ -2334,7 +2345,7 @@ impl SceneTree {
         let Some(n) = self.node(id) else {
             return Vec::new();
         };
-        n.children
+        n.children()
             .iter()
             .copied()
             .filter(|&c| self.node(c).is_some_and(|n| is_control(&n.kind)))
@@ -2424,8 +2435,9 @@ impl SceneTree {
         let world = self.screen_to_world(screen);
         let down = self.input.is_mouse_button_just_pressed(MouseButton::Left);
         let ids: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
+            .nodes_of(Tag::Container)
+            .iter()
+            .copied()
             .filter(|&id| self.tab_container(id).is_some() && self.is_visible_in_tree(id))
             .collect();
         for id in ids {

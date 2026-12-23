@@ -2,6 +2,7 @@
 
 use glam::{Affine2, Vec2};
 
+use crate::lists::Tag;
 use crate::physics::{WorldShape, penetration, sweep};
 use crate::{NodeId, NodeKind, SceneTree, Shape2D};
 
@@ -172,8 +173,15 @@ enum Surface {
 impl SceneTree {
     /// Solid shapes a body with `mask` can hit, excluding `except`, with their one-way flag.
     fn solids(&self, mask: u32, except: NodeId) -> Vec<(NodeId, WorldShape, bool)> {
-        self.tree_order()
-            .into_iter()
+        let kinds = [
+            Tag::TileMapLayer,
+            Tag::StaticBody2D,
+            Tag::CharacterBody2D,
+            Tag::RigidBody2D,
+        ];
+        self.nodes_of(kinds)
+            .iter()
+            .copied()
             .filter(|&id| id != except)
             .filter_map(|id| {
                 let n = self.node(id)?;
@@ -471,24 +479,20 @@ impl SceneTree {
     /// Measures how far static bodies and tile maps moved since the last
     /// physics step (start of every physics step).
     pub(crate) fn measure_body_motion(&mut self, delta: f32) {
-        let mut seen = Vec::new();
-        for id in self.tree_order() {
+        let bodies = self.nodes_of([Tag::StaticBody2D, Tag::TileMapLayer]);
+        for &id in bodies.iter() {
             let Some(n) = self.node(id) else { continue };
-            if !matches!(
-                n.kind,
-                NodeKind::StaticBody2D { .. } | NodeKind::TileMapLayer(_)
-            ) {
-                continue;
-            }
             let pos = n.global.translation;
             let v = match self.body_motion.get(&id) {
                 Some(&(last, _)) if delta > 0.0 => (pos - last) / delta,
                 _ => Vec2::ZERO,
             };
             self.body_motion.insert(id, (pos, v));
-            seen.push(id);
         }
-        self.body_motion.retain(|id, _| seen.contains(id));
+        if self.body_motion.len() > bodies.len() {
+            let seen: std::collections::HashSet<_> = bodies.iter().collect();
+            self.body_motion.retain(|id, _| seen.contains(id));
+        }
     }
 
     /// Borrows a `CharacterBody2D`'s state.

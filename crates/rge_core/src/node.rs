@@ -512,10 +512,28 @@ pub struct NodeData {
     /// Free-form key/value data, e.g. settings from a scene file (Godot's metadata).
     pub meta: std::collections::BTreeMap<String, crate::Variant>,
     pub(crate) parent: Option<NodeId>,
+    /// While nodes are being freed, this still holds the ones that are gone.
     pub(crate) children: Vec<NodeId>,
+    pub(crate) freed_children: Option<Box<FreedChildren>>,
     pub(crate) global: glam::Affine2,
     pub(crate) is_ready: bool,
     pub(crate) queued_for_free: bool,
+}
+
+/// Children that were freed but are still in `NodeData::children`, because
+/// taking them out one by one would be slow.
+#[derive(Debug, Default)]
+pub(crate) struct FreedChildren {
+    pub ids: Vec<NodeId>,
+    /// The children without them, once someone asks.
+    others: std::cell::OnceCell<Vec<NodeId>>,
+}
+
+impl FreedChildren {
+    /// The node got or lost a child.
+    pub fn changed(&mut self) {
+        self.others.take();
+    }
 }
 
 impl NodeData {
@@ -524,7 +542,14 @@ impl NodeData {
     }
 
     pub fn children(&self) -> &[NodeId] {
-        &self.children
+        let Some(freed) = &self.freed_children else {
+            return &self.children;
+        };
+        freed.others.get_or_init(|| {
+            let gone: std::collections::HashSet<_> = freed.ids.iter().collect();
+            let children = self.children.iter().copied();
+            children.filter(|c| !gone.contains(c)).collect()
+        })
     }
 
     /// Local transform including the anchor offset within `area` (the viewport,

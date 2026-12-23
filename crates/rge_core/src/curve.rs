@@ -4,6 +4,7 @@
 
 use glam::Vec2;
 
+use crate::lists::Tag;
 use crate::{NodeId, NodeKind, SceneTree};
 
 /// A point of a [`Curve2D`] with its Bézier handles (relative to `position`).
@@ -429,17 +430,7 @@ impl SceneTree {
     /// Places every `PathFollow2D` on its parent path (after tweens or
     /// animations changed `progress`).
     pub(crate) fn update_path_follows(&mut self) {
-        let ids: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
-            .filter(|&id| {
-                matches!(
-                    self.node(id).map(|n| &n.kind),
-                    Some(NodeKind::PathFollow2D(_))
-                )
-            })
-            .collect();
-        for id in ids {
+        for &id in self.nodes_of(Tag::PathFollow2D).iter() {
             self.update_path_follow(id);
         }
     }
