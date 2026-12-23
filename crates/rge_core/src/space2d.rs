@@ -63,6 +63,10 @@ pub(crate) struct Space2D {
     /// Finds every shape, to see that the boxes left out none.
     #[cfg(test)]
     pub everything: bool,
+    /// Compares the boxes with the tree after each change, and each answer with
+    /// what a search through everything finds. That takes long.
+    #[cfg(test)]
+    pub is_checked: bool,
 }
 
 /// A shape that may be near.
@@ -287,7 +291,9 @@ impl Space2D {
         tree.totals.add_nodes(looked);
         self.tidy();
         #[cfg(test)]
-        self.check(tree);
+        if self.is_checked {
+            self.check(tree);
+        }
     }
 
     fn look_at(&mut self, tree: &SceneTree, id: NodeId, node: &NodeData) {
@@ -309,14 +315,10 @@ impl Space2D {
         looked + self.loose.len() + self.everywhere.len()
     }
 
-    /// Looks at the whole tree and compares. Only in unit tests: it takes much
-    /// longer than what it checks.
+    /// Looks at the whole tree and compares.
     #[cfg(test)]
     fn check(&self, tree: &SceneTree) {
         let live = self.proxies.len() - self.free.len();
-        if live > 256 {
-            return;
-        }
         let before = tree.counters();
         let mut seen = 0;
         for id in tree.tree_order() {
@@ -427,7 +429,6 @@ impl WorldShape {
 impl WorldShape {
     /// The box around all that `sweep` and `penetration` may find when this
     /// shape moves along `motion`.
-    #[cfg_attr(not(test), expect(dead_code))] // soon
     pub(crate) fn reach_along(&self, motion: Vec2) -> Bounds {
         let here = self.reach();
         let there = Bounds::new(here.min + motion, here.max + motion);
@@ -524,16 +525,12 @@ impl SceneTree {
         )
     }
 
-    /// Checks an answer against that of a search through everything.
+    /// Runs a check, if this tree wants them, without counting its work.
     #[cfg(test)]
-    pub(crate) fn compare_unless_everything<T: std::fmt::Debug>(
-        &self,
-        answer: &T,
-        search: impl Fn() -> T,
-    ) {
-        if !self.space.borrow().everything {
+    pub(crate) fn check_answer(&self, check: impl FnOnce()) {
+        if self.space.borrow().is_checked {
             let before = self.counters();
-            assert_eq!(format!("{answer:?}"), format!("{:?}", search()));
+            check();
             self.totals.set(before);
         }
     }
@@ -564,6 +561,8 @@ mod tests {
             let [with_boxes, with_everything] = [false, true].map(|everything| {
                 let tree = SceneTree::new();
                 tree.space.borrow_mut().everything = everything;
+                let is_checked = !everything && (is_by_hand || seed.is_multiple_of(8));
+                tree.space.borrow_mut().is_checked = is_checked;
                 let purpose = Purpose {
                     every_kind: true,
                     all_details: is_by_hand,
@@ -695,6 +694,12 @@ mod tests {
         }
     }
 
+    fn checked_tree() -> SceneTree {
+        let tree = SceneTree::new();
+        tree.space.borrow_mut().is_checked = true;
+        tree
+    }
+
     /// What `intersect_ray` hits on the way down from 100 px above `at`.
     fn below(tree: &SceneTree, at: Vec2) -> Option<NodeId> {
         let ray = RayQuery::new(at - vec2(0.0, 100.0), at).with_areas(true);
@@ -721,7 +726,7 @@ mod tests {
 
     #[test]
     fn what_is_below_a_node_that_moves_moves() {
-        let mut tree = SceneTree::new();
+        let mut tree = checked_tree();
         let root = tree.root();
         let top = add(&mut tree, root, Node::node2d("Top"));
         let middle = add(&mut tree, top, Node::node2d("Middle"));
@@ -765,7 +770,7 @@ mod tests {
     #[test]
     fn a_node_that_moved_before_it_got_a_child() {
         for is_added in [true, false] {
-            let mut tree = SceneTree::new();
+            let mut tree = checked_tree();
             let root = tree.root();
             let parent = add(&mut tree, root, Node::node2d("Parent"));
             let mut body = add(&mut tree, root, small("Body"));
@@ -802,7 +807,7 @@ mod tests {
 
     #[test]
     fn nodes_that_are_gone_leave_nothing_behind() {
-        let mut tree = SceneTree::new();
+        let mut tree = checked_tree();
         let root = tree.root();
         let node = Node::node2d("Dying").with_position(HERE);
         let dying = add(&mut tree, root, node.with_script(LeavesOne));
@@ -838,7 +843,7 @@ mod tests {
 
     #[test]
     fn a_change_of_the_window_moves_what_is_anchored() {
-        let mut tree = SceneTree::new();
+        let mut tree = checked_tree();
         tree.set_window_size(vec2(400.0, 400.0), 1.0);
         let root = tree.root();
         let layer = Node::canvas_layer("Layer", 1).with_follow_safe_area(true);
@@ -899,7 +904,7 @@ mod tests {
 
     #[test]
     fn the_first_of_equal_hits_is_the_first_in_the_tree() {
-        let mut tree = SceneTree::new();
+        let mut tree = checked_tree();
         let root = tree.root();
         let size = vec2(100.0, 10.0);
         let floor = |name| Node::static_body(name, Shape2D::Rect { size }).with_position(HERE);
