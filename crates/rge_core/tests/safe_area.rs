@@ -137,3 +137,37 @@ fn follow_safe_area_round_trips_through_scene_files() {
         }
     ));
 }
+
+/// Layers in the safe area: `global_transform` has them moved with it, but an
+/// update stores what is in them as if they were not, and areas look there. Only
+/// for `CollisionPolygon2D`s they look where `global_transform` says.
+#[test]
+fn areas_and_bodies_in_nested_layers_meet_as_before() {
+    let mut tree = SceneTree::new();
+    tree.set_window_size(vec2(800.0, 400.0), 1.0);
+    tree.set_window_safe_area(Some(Rect2::new(vec2(100.0, 0.0), vec2(700.0, 400.0))));
+    let root = tree.root();
+    let outer = Node::canvas_layer("Outer", 1).with_follow_safe_area(true);
+    let outer = tree.add_child(root, outer);
+    let inner = tree.add_child(outer, Node::canvas_layer("Inner", 2));
+    let circle = Shape2D::Circle { radius: 5.0 };
+    let square = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)].map(Vec2::from);
+    let area = |tree: &mut SceneTree, parent, y: f32| {
+        let area = Node::area("Area", circle).with_position(vec2(50.0, y));
+        tree.add_child(parent, area)
+    };
+    let body = |tree: &mut SceneTree, parent, at: Vec2| {
+        tree.add_child(parent, Node::static_body("Body", circle).with_position(at))
+    };
+    let a = area(&mut tree, root, 100.0);
+    let in_a = body(&mut tree, inner, vec2(50.0, 100.0));
+    let b = area(&mut tree, inner, 200.0);
+    let in_b = body(&mut tree, root, vec2(50.0, 200.0));
+    let polygon = Node::collision_polygon("Polygon", square.to_vec());
+    tree.add_child(b, polygon);
+    let at_polygon = body(&mut tree, root, vec2(150.0, 200.0));
+    tree.physics_step(1.0 / 60.0);
+    assert_eq!(pos(&tree, in_a), vec2(150.0, 100.0));
+    assert_eq!(tree.get_overlapping_bodies(a), [in_a]);
+    assert_eq!(tree.get_overlapping_bodies(b), [in_b, at_polygon]);
+}

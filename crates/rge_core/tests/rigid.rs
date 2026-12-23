@@ -222,6 +222,28 @@ fn a_falling_box_wakes_a_sleeping_one() {
 }
 
 #[test]
+fn a_platform_that_hits_a_sleeping_pile_wakes_it() {
+    let mut tree = SceneTree::new();
+    ground(&mut tree);
+    let root = tree.root();
+    let boxes =
+        [480.0, 440.0, 400.0].map(|y| crate_at(&mut tree, &format!("Box{y}"), vec2(0.0, y)));
+    let rail = tree.add_child(root, Node::node2d("Rail"));
+    let size = vec2(100.0, 20.0);
+    let platform = Node::static_body("Platform", Shape2D::Rect { size });
+    tree.add_child(rail, platform.with_position(vec2(-100.0, 480.0)));
+    run(&mut tree, 3.0);
+    assert!(boxes.iter().all(|&b| body(&tree, b).sleeping));
+    for _ in 0..60 {
+        tree.node_mut(rail).unwrap().transform.position.x += 1.0;
+        run(&mut tree, DT);
+    }
+    let bottom = pos(&tree, boxes[0]);
+    assert!(bottom.x > 25.0 && bottom.y < 481.0, "{bottom}");
+    assert!(pos(&tree, boxes[2]).y < 481.0);
+}
+
+#[test]
 fn contact_monitor_reports_bodies() {
     let log: Rc<RefCell<Vec<String>>> = Default::default();
     struct Rec(Rc<RefCell<Vec<String>>>);

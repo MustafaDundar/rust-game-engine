@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use glam::{Affine2, Vec2};
 
+use crate::boxes::Bounds;
 use crate::connections::{Connection, Connections};
 use crate::lists::{Kinds, Lists, Tag};
 use crate::names::Names;
@@ -12,7 +13,7 @@ use crate::order::Order;
 use crate::pass::Pass;
 use crate::physics::WorldShape;
 use crate::script::downcast_mut;
-use crate::space2d::Space2D;
+use crate::space2d::{Found, Space2D};
 use crate::touched::{LISTS, MOVED, NAMES, SPACE, TRANSFORMS, Touched};
 use crate::transforms::{Area, Areas, Role, Transforms};
 use crate::{
@@ -1579,136 +1580,142 @@ impl SceneTree {
     // Areas
     // ------------------------------------------------------------------
 
-    fn detect_overlaps(&mut self) {
-        #[derive(Clone, Copy)]
-        enum Kind {
-            Area { layer: u32, mask: u32 },
-            Body { layer: u32 },
-        }
-        let mut shapes: Vec<(NodeId, WorldShape, Kind)> = Vec::new();
-        for &id in self.nodes_of(Tag::TileMapLayer).iter() {
-            if let Some(NodeKind::TileMapLayer(t)) = self.node(id).map(|n| &n.kind)
-                && t.collision_enabled
-            {
-                let g = self.node(id).expect("checked").global;
-                for c in t.colliders() {
-                    let (a, b) = (g.transform_point2(c.min), g.transform_point2(c.max));
-                    shapes.push((
-                        id,
-                        WorldShape::Rect {
-                            min: a.min(b),
-                            max: a.max(b),
-                        },
-                        Kind::Body {
-                            layer: t.collision_layer,
-                        },
-                    ));
-                }
-            }
-        }
-        let other: Vec<(NodeId, WorldShape, Kind)> = self
-            .nodes_of([
-                Tag::Area2D,
-                Tag::StaticBody2D,
-                Tag::CharacterBody2D,
-                Tag::RigidBody2D,
-            ])
+    /// The pairs of areas that overlap, and of areas with the bodies in them.
+    /// Only for right after an update: own shapes and tiles are taken from where
+    /// that has stored their nodes.
+    fn find_overlaps(&self) -> (Pairs, Pairs) {
+        let (mut areas_now, mut bodies_now) = (HashSet::new(), HashSet::new());
+        let tile_maps = self.nodes_of(Tag::TileMapLayer);
+        let maps: Vec<_> = tile_maps
             .iter()
-            .filter_map(|&id| {
-                let n = self.node(id)?;
-                if !n.is_ready || n.queued_for_free {
-                    return None;
-                }
-                let (shape, kind) = match &n.kind {
-                    NodeKind::Area2D {
-                        shape,
-                        monitoring: true,
-                        collision_layer,
-                        collision_mask,
-                    } => (
-                        *shape,
-                        Kind::Area {
-                            layer: *collision_layer,
-                            mask: *collision_mask,
-                        },
-                    ),
-                    NodeKind::StaticBody2D {
-                        shape,
-                        collision_layer,
-                        ..
-                    } => (
-                        *shape,
-                        Kind::Body {
-                            layer: *collision_layer,
-                        },
-                    ),
-                    NodeKind::CharacterBody2D(b) => (
-                        b.shape,
-                        Kind::Body {
-                            layer: b.collision_layer,
-                        },
-                    ),
-                    NodeKind::RigidBody2D(b) => {
-                        let shape = WorldShape::new(b.shape, &n.global);
-                        return Some((
-                            id,
-                            shape,
-                            Kind::Body {
-                                layer: b.collision_layer,
-                            },
-                        ));
-                    }
-                    _ => return None,
-                };
-                Some((id, WorldShape::new(shape, &n.global), kind))
+            .filter_map(|&id| self.node(id).map(|n| (id, n)))
+            .filter_map(|(id, n)| match &n.kind {
+                NodeKind::TileMapLayer(t) if t.collision_enabled => Some((id, t, n.global)),
+                _ => None,
             })
             .collect();
-        // CollisionPolygon2D children add pieces to static bodies and areas.
-        let pieces: Vec<(NodeId, WorldShape, Kind)> = other
-            .iter()
-            .filter(|(id, ..)| {
-                matches!(
-                    self.node(*id).map(|n| &n.kind),
-                    Some(NodeKind::StaticBody2D { .. } | NodeKind::Area2D { .. })
-                )
-            })
-            .flat_map(|(id, _, kind)| {
-                self.polygon_pieces(*id)
-                    .into_iter()
-                    .map(move |s| (*id, s, *kind))
-            })
-            .collect();
-        shapes.extend(other.into_iter().filter(|(_, s, _)| !s.is_empty()));
-        shapes.extend(pieces);
+        // What is below a layer in the safe area is stored elsewhere than
+        // `global_transform` and the boxes have it.
+        let is_elsewhere = self.areas().has_insets()
+            && self.nodes_of(Tag::CanvasLayer).iter().any(|&id| {
+                let parent = self.node(id).and_then(|n| n.parent);
+                self.area_below(parent) != Area::Whole
+            });
 
-        // Every pair with an area in it, tested from the area; of two areas
-        // the first one does it. The first of the two shapes asks the other.
-        let mut areas_now = HashSet::new();
-        let mut bodies_now = HashSet::new();
-        for (i, (a, sa, ka)) in shapes.iter().enumerate() {
-            let Kind::Area { layer, mask } = *ka else {
+        let shape_of = |found: &Found| -> Option<WorldShape> {
+            if let Some(polygon) = found.polygon {
+                return self.polygon_piece(polygon, found.piece);
+            }
+            let n = self.node(found.collider)?;
+            let shape = match &n.kind {
+                NodeKind::Area2D { shape, .. } | NodeKind::StaticBody2D { shape, .. } => *shape,
+                NodeKind::CharacterBody2D(b) => b.shape,
+                NodeKind::RigidBody2D(b) => b.shape,
+                _ => return None,
+            };
+            Some(WorldShape::new(shape, &n.global)).filter(|s| !s.is_empty())
+        };
+        // Of two shapes, the first one asks the other: tiles come first, then the
+        // own shapes of all nodes, then the pieces of polygons.
+        let place = |found: &Found| (found.polygon.is_some(), self.rank_of(found));
+
+        let mut tested = 0;
+        for &a in self.nodes_of(Tag::Area2D).iter() {
+            let Some(&NodeKind::Area2D {
+                monitoring: true,
+                collision_layer,
+                collision_mask,
+                ..
+            }) = self.active(a)
+            else {
                 continue;
             };
-            self.totals.add_pairs(shapes.len() - 1);
-            for (j, (b, sb, kb)) in shapes.iter().enumerate() {
-                let (is_area, wanted) = match *kb {
-                    Kind::Area {
-                        layer: lb,
-                        mask: mb,
-                    } => (true, i < j && (mask & lb != 0 || mb & layer != 0)),
-                    Kind::Body { layer } => (false, mask & layer != 0),
-                };
-                let (first, second) = if i < j { (sa, sb) } else { (sb, sa) };
-                if a == b || !wanted || !first.overlaps(second) {
+            let own = Found {
+                collider: a,
+                polygon: None,
+                piece: 0,
+            };
+            let mut parts = vec![own];
+            for &c in self.node(a).map_or(&[][..], |n| n.children()) {
+                let count = self.enabled_polygon(c).map_or(0, |p| p.pieces().len());
+                parts.extend((0..count as u32).map(|piece| Found {
+                    polygon: Some(c),
+                    piece,
+                    ..own
+                }));
+            }
+            for part in &parts {
+                let Some(shape) = shape_of(part) else {
                     continue;
+                };
+                let reach = shape.reach();
+                let misses = |b: &Bounds| !is_elsewhere && reach.is_apart(b);
+                for (id, map, g) in &maps {
+                    if collision_mask & map.collision_layer != 0 {
+                        self.tiles_near((*id, map, g), misses, |_, _, tile| {
+                            tested += 1;
+                            if tile.overlaps(&shape) {
+                                bodies_now.insert((a, *id));
+                            }
+                        });
+                    }
                 }
-                if is_area {
-                    areas_now.insert(ordered(*a, *b));
-                } else {
-                    bodies_now.insert((*a, *b));
-                }
+                self.near(misses, |found| {
+                    let b = found.collider;
+                    if a == b {
+                        return;
+                    }
+                    let is_first = place(part) < place(&found);
+                    // Layer and mask; bodies look for nothing.
+                    let (is_area, layer, mask) = match self.active(b) {
+                        Some(&NodeKind::Area2D {
+                            monitoring: true,
+                            collision_layer,
+                            collision_mask,
+                            ..
+                        }) => (true, collision_layer, collision_mask),
+                        Some(NodeKind::StaticBody2D {
+                            collision_layer, ..
+                        }) => (false, *collision_layer, 0),
+                        Some(NodeKind::CharacterBody2D(b)) => (false, b.collision_layer, 0),
+                        Some(NodeKind::RigidBody2D(b)) => (false, b.collision_layer, 0),
+                        _ => return,
+                    };
+                    // The other area finds this one, too; once is enough.
+                    let fits = collision_mask & layer != 0 || mask & collision_layer != 0;
+                    if !fits || is_area && !is_first {
+                        return;
+                    }
+                    let Some(other) = shape_of(&found) else {
+                        return;
+                    };
+                    tested += 1;
+                    let (first, second) = match is_first {
+                        true => (&shape, &other),
+                        false => (&other, &shape),
+                    };
+                    if !first.overlaps(second) {
+                        return;
+                    }
+                    if is_area {
+                        areas_now.insert(ordered(a, b));
+                    } else {
+                        bodies_now.insert((a, b));
+                    }
+                });
             }
         }
+        self.totals.add_pairs(tested);
+        (areas_now, bodies_now)
+    }
+
+    fn detect_overlaps(&mut self) {
+        let (areas_now, bodies_now) = self.find_overlaps();
+        #[cfg(test)]
+        self.check_answer(|| {
+            let (areas, bodies) = self.find_overlaps();
+            assert!(areas == areas_now && bodies == bodies_now);
+        });
 
         let sorted = |set: Vec<(NodeId, NodeId)>| {
             let mut v = set;
@@ -3875,6 +3882,8 @@ impl SceneTree {
         out
     }
 }
+
+type Pairs = HashSet<(NodeId, NodeId)>;
 
 fn ordered(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
     if a <= b { (a, b) } else { (b, a) }

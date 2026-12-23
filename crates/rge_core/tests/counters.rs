@@ -193,19 +193,20 @@ fn collision_pairs_are_counted() {
         t.intersect_ray(&RayQuery::new(vec2(0.0, -50.0), vec2(0.0, 50.0)))
             .expect("hits the first circle");
     });
-    // A ray can not look at more shapes than there are.
-    assert!((1..=5).contains(&ray.pairs_tested), "{ray:?}");
+    // The other circles are not near.
+    assert_eq!(ray.pairs_tested, 1, "{ray:?}");
+    assert_eq!(ray.boxes_tested, 5, "{ray:?}");
 
-    // Two falling bodies meet each other and the static ones.
+    // Two falling bodies meet each other and the first static one.
     for i in 0..2 {
         tree.add_child(
             root,
-            Node::rigid_body(format!("R{i}"), circle).with_position(vec2(i as f32 * 100.0, -200.0)),
+            Node::rigid_body(format!("R{i}"), circle).with_position(vec2(i as f32 * 7.0, -7.0)),
         );
     }
     tree.physics_step(DT);
     let step = count(&mut tree, |t| t.physics_step(DT));
-    assert!(step.pairs_tested > 0, "{step:?}");
+    assert_eq!(step.pairs_tested, 3, "{step:?}");
 }
 
 #[test]
