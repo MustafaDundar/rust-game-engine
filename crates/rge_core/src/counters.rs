@@ -31,8 +31,9 @@ pub struct Counters {
     /// stored one. The others look at each node up to the root too, to see that
     /// nothing changed; no counter tells how many those are.
     pub transforms_walked: u64,
-    /// Pairs of shapes looked at to find collisions, whether or not they touch:
-    /// bodies, areas, ray casts and `move_and_slide`.
+    /// Pairs of shapes compared to find collisions, whether or not they touch:
+    /// bodies, areas, ray casts and `move_and_slide`. Only shapes that may be
+    /// near each other, on layers that fit, are compared.
     pub pairs_tested: u64,
     /// Boxes looked at to find what is near enough to be compared.
     pub boxes_tested: u64,

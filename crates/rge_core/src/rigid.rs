@@ -14,7 +14,10 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{Affine2, Mat2, Vec2};
 
+use crate::boxes::Bounds;
 use crate::lists::Tag;
+use crate::physics::WorldShape;
+use crate::space2d::{Found, Rank};
 use crate::{NodeId, NodeKind, SceneTree, Shape2D, Variant};
 
 /// Physics world settings (Godot's `physics/2d/*` project settings).
@@ -749,90 +752,22 @@ impl SceneTree {
             });
         }
         let rigid_count = bodies.len();
-        // Static, tilemap and character colliders.
-        let solids = [Tag::StaticBody2D, Tag::TileMapLayer, Tag::CharacterBody2D];
-        for &id in self.nodes_of(solids).iter() {
-            let Some(n) = self.node(id) else { continue };
-            if !n.is_ready || n.queued_for_free {
-                continue;
-            }
-            let g = self.global_transform(id);
-            // A moving static body (a platform on a path) carries what lies on it.
-            let pv = self.body_velocity(id);
-            let mut push = |key: ColliderKey, placed: Placed, v: Vec2, layer: u32| {
-                bodies.push(SimBody {
-                    key,
-                    rigid: None,
-                    placed,
-                    angle: 0.0,
-                    v,
-                    w: 0.0,
-                    speed: v.length(),
-                    inv_m: 0.0,
-                    inv_i: 0.0,
-                    friction: 1.0,
-                    bounce: 0.0,
-                    layer,
-                    mask: 0,
-                    // Moving colliders wake the sleeping bodies they touch.
-                    awake: v != Vec2::ZERO,
-                    bias_v: Vec2::ZERO,
-                });
+        // The joints add bodies that need not be near.
+        let joint_ids = self.configure_joints();
+        let (solids, mut pairs) = self.find_pairs(&bodies, &joint_ids);
+        #[cfg(test)]
+        self.check_answer(|| {
+            let keys = |solids: &[SimBody], pairs: &[(usize, usize)]| -> Vec<_> {
+                let key = |i: usize| match i.checked_sub(bodies.len()) {
+                    None => bodies[i].key,
+                    Some(j) => solids[j].key,
+                };
+                pairs.iter().map(|&(i, j)| (key(i), key(j))).collect()
             };
-            match &n.kind {
-                NodeKind::StaticBody2D {
-                    shape,
-                    collision_layer,
-                    one_way: false,
-                } => {
-                    if !shape.is_empty() {
-                        push((id, 0), placed(*shape, &g, false), pv, *collision_layer);
-                    }
-                    // CollisionPolygon2D children, already in world space.
-                    for (k, piece) in self.polygon_pieces(id).into_iter().enumerate() {
-                        let crate::physics::WorldShape::Poly { pts, n } = piece else {
-                            continue;
-                        };
-                        push(
-                            (id, 1 + k as u32),
-                            Placed {
-                                geom: Geom::Poly(pts, n),
-                                pos: Vec2::ZERO,
-                                rot: Mat2::IDENTITY,
-                            },
-                            pv,
-                            *collision_layer,
-                        );
-                    }
-                }
-                NodeKind::CharacterBody2D(c) => push(
-                    (id, 0),
-                    placed(c.shape, &g, true),
-                    c.velocity,
-                    c.collision_layer,
-                ),
-                NodeKind::TileMapLayer(t) if t.collision_enabled => {
-                    for (k, c) in t.colliders().iter().enumerate() {
-                        if c.one_way {
-                            continue;
-                        }
-                        let (p0, p1) = (g.transform_point2(c.min), g.transform_point2(c.max));
-                        let (min, max) = (p0.min(p1), p0.max(p1));
-                        push(
-                            (id, k as u32),
-                            Placed {
-                                geom: Geom::Box((max - min) * 0.5),
-                                pos: (min + max) * 0.5,
-                                rot: Mat2::IDENTITY,
-                            },
-                            pv,
-                            t.collision_layer,
-                        );
-                    }
-                }
-                _ => {}
-            }
-        }
+            let (all_solids, all_pairs) = self.find_pairs(&bodies, &joint_ids);
+            assert_eq!(keys(&solids, &pairs), keys(&all_solids, &all_pairs));
+        });
+        bodies.extend(solids);
 
         // ---- integrate forces ----
         for b in bodies.iter_mut().take(rigid_count) {
@@ -851,13 +786,11 @@ impl SceneTree {
         }
 
         // ---- joints: set up anchors, wake jointed bodies ----
-        let index: HashMap<NodeId, usize> = bodies
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.key.1 == 0)
-            .map(|(i, b)| (b.key.0, i))
-            .collect();
-        let joint_ids = self.configure_joints();
+        let mut index: HashMap<NodeId, usize> = HashMap::new();
+        if !joint_ids.is_empty() {
+            let own = bodies.iter().enumerate().filter(|(_, b)| b.key.1 == 0);
+            index.extend(own.map(|(i, b)| (b.key.0, i)));
+        }
         let mut no_collide: HashSet<(usize, usize)> = HashSet::new();
         for &jid in &joint_ids {
             let Some((joint, s)) = self.joint_with_setup(jid) else {
@@ -888,29 +821,8 @@ impl SceneTree {
         }
 
         // ---- find contacts ----
-        // Pairs whose layers fit and whose boxes touch, in order.
-        let aabbs: Vec<(Vec2, Vec2)> = bodies.iter().map(|b| b.placed.aabb()).collect();
-        let mut pairs: Vec<(usize, usize)> = Vec::new();
-        for i in 0..rigid_count {
-            self.totals.add_pairs(bodies.len() - i - 1);
-            let (a, (amin, amax)) = (&bodies[i], aabbs[i]);
-            for (j, b) in bodies.iter().enumerate().skip(i + 1) {
-                let wants = if j < rigid_count {
-                    a.mask & b.layer != 0 || b.mask & a.layer != 0
-                } else {
-                    a.mask & b.layer != 0
-                };
-                if !wants {
-                    continue;
-                }
-                let (bmin, bmax) = aabbs[j];
-                if amin.x > bmax.x || bmin.x > amax.x || amin.y > bmax.y || bmin.y > amax.y {
-                    continue;
-                }
-                if !no_collide.contains(&(i, j)) {
-                    pairs.push((i, j));
-                }
-            }
+        if !no_collide.is_empty() {
+            pairs.retain(|pair| !no_collide.contains(pair));
         }
         let mut contacts: Vec<Contact> = Vec::new();
         let mut touching: Vec<(usize, usize)> = Vec::new();
@@ -1195,6 +1107,207 @@ impl SceneTree {
                 self.set_global_pose(id, pos, angle);
             }
         }
+    }
+
+    /// The static, tile map and character colliders that `rigid` may touch or
+    /// that joints hold, in tree order, and the pairs whose layers fit and whose
+    /// boxes touch, in order. These count the rigid bodies first.
+    fn find_pairs(
+        &self,
+        rigid: &[SimBody],
+        joint_ids: &[NodeId],
+    ) -> (Vec<SimBody>, Vec<(usize, usize)>) {
+        let key = |id: NodeId| self.order.key(id.index);
+        let tile_maps = self.nodes_of(Tag::TileMapLayer);
+        let maps: Vec<_> = tile_maps
+            .iter()
+            .filter_map(|&id| match self.active(id)? {
+                NodeKind::TileMapLayer(t) if t.collision_enabled => {
+                    Some((id, t, self.global_transform(id)))
+                }
+                _ => None,
+            })
+            .collect();
+        // As they are, with every NaN, so that the pairs are the exact ones.
+        let bounds = |b: &SimBody| {
+            let (min, max) = b.placed.aabb();
+            Bounds { min, max }
+        };
+        let aabbs: Vec<Bounds> = rigid.iter().map(bounds).collect();
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        let mut near: Vec<(Rank, Found, usize)> = Vec::new();
+        let mut tested = 0;
+        for (i, a) in rigid.iter().enumerate() {
+            let misses = |b: &Bounds| aabbs[i].is_apart(b);
+            for (id, map, g) in &maps {
+                if a.mask & map.collision_layer != 0 {
+                    self.tiles_near((*id, map, g), misses, |found, tile, _| {
+                        if !tile.one_way {
+                            near.push((self.rank_of(&found), found, i));
+                        }
+                    });
+                }
+            }
+            self.near(misses, |found| {
+                let layer = match self.active(found.collider) {
+                    Some(NodeKind::RigidBody2D(_)) => {
+                        let order = key(found.collider);
+                        let j = rigid.binary_search_by_key(&order, |b| key(b.key.0));
+                        let Some(j) = j.ok().filter(|&j| j > i) else {
+                            return;
+                        };
+                        let b = &rigid[j];
+                        if a.mask & b.layer != 0 || b.mask & a.layer != 0 {
+                            tested += 1;
+                            if !aabbs[i].is_apart(&aabbs[j]) {
+                                pairs.push((i, j));
+                            }
+                        }
+                        return;
+                    }
+                    Some(NodeKind::StaticBody2D {
+                        collision_layer,
+                        one_way: false,
+                        ..
+                    }) => *collision_layer,
+                    Some(NodeKind::CharacterBody2D(c)) => c.collision_layer,
+                    _ => return,
+                };
+                if a.mask & layer != 0 {
+                    near.push((self.rank_of(&found), found, i));
+                }
+            });
+        }
+
+        let mut wanted: Vec<(Rank, Found)> = near.iter().map(|n| (n.0, n.1)).collect();
+        for &jid in joint_ids {
+            let ends = self.joint_with_setup(jid).map(|(_, s)| [Some(s.a), s.b]);
+            for collider in ends.into_iter().flatten().flatten() {
+                // It may be gone since the joint found it, and its slot used by
+                // another node, whose rank it would have.
+                if self.node(collider).is_none() || !self.order.is_in_tree(collider.index) {
+                    continue;
+                }
+                let found = Found {
+                    collider,
+                    polygon: None,
+                    piece: 0,
+                };
+                wanted.push((self.rank_of(&found), found));
+            }
+        }
+        wanted.sort_unstable_by_key(|w| w.0);
+        wanted.dedup_by_key(|w| w.0);
+        let mut first_pieces = HashMap::new();
+        let mut ranks = Vec::with_capacity(wanted.len());
+        let mut solids = Vec::with_capacity(wanted.len());
+        for (rank, found) in &wanted {
+            if let Some(solid) = self.solid(found, &mut first_pieces) {
+                ranks.push(*rank);
+                solids.push(solid);
+            }
+        }
+        for (rank, _, i) in &near {
+            if let Ok(j) = ranks.binary_search(rank) {
+                tested += 1;
+                if !aabbs[*i].is_apart(&bounds(&solids[j])) {
+                    pairs.push((*i, rigid.len() + j));
+                }
+            }
+        }
+        self.totals.add_pairs(tested);
+        pairs.sort_unstable();
+        (solids, pairs)
+    }
+
+    /// What a node is, if it takes part in the physics.
+    pub(crate) fn active(&self, id: NodeId) -> Option<&NodeKind> {
+        let n = self.node(id)?;
+        (n.is_ready && !n.queued_for_free).then_some(&n.kind)
+    }
+
+    /// A collider that no rigid body can move, if there is one at `found`.
+    /// `first_pieces` tells the number of each polygon's first piece among all
+    /// pieces of its body; this fills it in.
+    fn solid(&self, found: &Found, first_pieces: &mut HashMap<NodeId, u32>) -> Option<SimBody> {
+        let id = found.collider;
+        // A moving static body (a platform on a path) carries what lies on it.
+        let mut v = self.body_velocity(id);
+        let mut number = found.piece;
+        let (placed, layer) = match self.active(id)? {
+            NodeKind::StaticBody2D {
+                shape,
+                collision_layer,
+                one_way: false,
+            } => {
+                let placed = if let Some(polygon) = found.polygon {
+                    // CollisionPolygon2D children, already in world space.
+                    let WorldShape::Poly { pts, n } = self.polygon_piece(polygon, found.piece)?
+                    else {
+                        return None;
+                    };
+                    if !first_pieces.contains_key(&polygon) {
+                        let mut first = 1;
+                        for &c in self.node(id)?.children() {
+                            if let Some(p) = self.enabled_polygon(c) {
+                                first_pieces.insert(c, first);
+                                first += p.pieces().len() as u32;
+                            }
+                        }
+                    }
+                    number += first_pieces[&polygon];
+                    Placed {
+                        geom: Geom::Poly(pts, n),
+                        pos: Vec2::ZERO,
+                        rot: Mat2::IDENTITY,
+                    }
+                } else if shape.is_empty() {
+                    return None;
+                } else {
+                    placed(*shape, &self.global_transform(id), false)
+                };
+                (placed, *collision_layer)
+            }
+            NodeKind::CharacterBody2D(c) => {
+                v = c.velocity;
+                let placed = placed(c.shape, &self.global_transform(id), true);
+                (placed, c.collision_layer)
+            }
+            NodeKind::TileMapLayer(t) if t.collision_enabled => {
+                let c = t.colliders().get(found.piece as usize)?;
+                if c.one_way {
+                    return None;
+                }
+                let g = self.global_transform(id);
+                let (p0, p1) = (g.transform_point2(c.min), g.transform_point2(c.max));
+                let (min, max) = (p0.min(p1), p0.max(p1));
+                let placed = Placed {
+                    geom: Geom::Box((max - min) * 0.5),
+                    pos: (min + max) * 0.5,
+                    rot: Mat2::IDENTITY,
+                };
+                (placed, t.collision_layer)
+            }
+            _ => return None,
+        };
+        Some(SimBody {
+            key: (id, number),
+            rigid: None,
+            placed,
+            angle: 0.0,
+            v,
+            w: 0.0,
+            speed: v.length(),
+            inv_m: 0.0,
+            inv_i: 0.0,
+            friction: 1.0,
+            bounce: 0.0,
+            layer,
+            mask: 0,
+            // Moving colliders wake the sleeping bodies they touch.
+            awake: v != Vec2::ZERO,
+            bias_v: Vec2::ZERO,
+        })
     }
 
     /// Moves a node so that its global position and rotation become the given ones.

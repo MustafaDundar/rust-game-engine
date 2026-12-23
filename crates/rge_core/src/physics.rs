@@ -342,21 +342,6 @@ impl CollisionPolygon {
 }
 
 impl crate::SceneTree {
-    /// World-space pieces of the enabled `CollisionPolygon2D` children of `id`.
-    pub(crate) fn polygon_pieces(&self, id: crate::NodeId) -> Vec<WorldShape> {
-        let Some(n) = self.node(id) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for &c in n.children() {
-            if let Some(cp) = self.enabled_polygon(c) {
-                let g = self.global_transform(c);
-                out.extend(cp.pieces().iter().map(|piece| world_piece(piece, &g)));
-            }
-        }
-        out
-    }
-
     /// One of the pieces of the `CollisionPolygon2D` `id`, if it is enabled.
     pub(crate) fn polygon_piece(&self, id: crate::NodeId, piece: u32) -> Option<WorldShape> {
         let piece = self.enabled_polygon(id)?.pieces().get(piece as usize)?;

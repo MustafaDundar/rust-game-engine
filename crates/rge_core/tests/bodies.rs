@@ -300,6 +300,25 @@ fn areas_report_bodies_entering_and_leaving() {
 }
 
 #[test]
+fn areas_without_a_size_meet_as_before() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let body = Shape2D::Circle { radius: 20.0 };
+    let body = tree.add_child(root, Node::static_body("Body", body));
+    let mut met = Vec::new();
+    for size in [Vec2::ZERO, vec2(-10.0, -10.0), vec2(10.0, 0.0)] {
+        for angle in [0.0, 0.5] {
+            let area = Node::area("Area", Shape2D::Rect { size }).with_rotation(angle);
+            let area = tree.add_child(root, area);
+            tree.physics_step(DT);
+            met.push(tree.get_overlapping_bodies(area) == [body]);
+        }
+    }
+    // A turned one becomes a polygon, which is never empty.
+    assert_eq!(met, [false, false, false, true, false, false]);
+}
+
+#[test]
 fn one_way_platforms_can_be_jumped_through_and_stood_on() {
     let mut tree = SceneTree::new();
     tree.add_child(

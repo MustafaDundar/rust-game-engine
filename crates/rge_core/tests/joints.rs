@@ -378,3 +378,60 @@ fn joints_load_and_save_in_scene_files() {
     }
     run(&mut tree, 0.5, |_| {});
 }
+
+#[test]
+fn a_moving_body_far_away_wakes_what_is_joined_to_it() {
+    for one_way in [false, true] {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let shape = Shape2D::Rect {
+            size: vec2(20.0, 20.0),
+        };
+        let far = match one_way {
+            false => Node::static_body("Far", shape),
+            true => Node::one_way_platform("Far", shape),
+        };
+        let far = tree.add_child(root, far.with_position(vec2(5000.0, 0.0)));
+        let b = tree.add_child(root, ball("Ball", Vec2::ZERO));
+        tree.add_child(root, Node::pin_joint("Pin", "../Ball", "../Far"));
+        run(&mut tree, 0.1, |_| ());
+        tree.rigid_body_mut(b).unwrap().sleeping = true;
+        run(&mut tree, 0.1, |_| ());
+        assert!(tree.rigid_body(b).unwrap().sleeping);
+        tree.node_mut(far).unwrap().transform.position.x += 1.0;
+        tree.physics_step(DT);
+        // One-way platforms do not exist for rigid bodies.
+        assert_eq!(tree.rigid_body(b).unwrap().sleeping, one_way);
+    }
+}
+
+/// A joint whose bodies are gone still knows them, though their slots may have
+/// new nodes.
+#[test]
+fn an_old_joint_does_not_hide_new_bodies() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let ends = ["A", "B"].map(|name| tree.add_child(root, ball(name, Vec2::ZERO)));
+    tree.add_child(root, Node::pin_joint("Pin", "../A", "../B"));
+    tree.physics_step(DT);
+    for id in ends {
+        tree.queue_free(id);
+    }
+    tree.process_step(DT);
+    let floor = Shape2D::Rect {
+        size: vec2(200.0, 20.0),
+    };
+    let floors = [0.0, 100.0].map(|x| {
+        let floor = Node::static_body("Floor", floor).with_position(vec2(x, 100.0));
+        tree.add_child(root, floor)
+    });
+    let slot = |id: NodeId| format!("{id:?}").split(',').next().map(String::from);
+    let mut slots = floors.map(slot);
+    slots.sort();
+    assert_eq!(slots, ends.map(slot));
+    let b = tree.add_child(root, ball("Ball", vec2(50.0, 0.0)));
+    run(&mut tree, 2.0, |_| ());
+    assert!((pos(&tree, b).y - 82.0).abs() < 1.0, "{}", pos(&tree, b));
+    let touching = tree.rigid_body(b).unwrap().colliding_bodies();
+    assert!(floors.iter().all(|f| touching.contains(f)), "{touching:?}");
+}
