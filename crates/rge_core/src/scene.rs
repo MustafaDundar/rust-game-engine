@@ -946,13 +946,14 @@ impl SceneTree {
     /// changed since the last update, neither its own nor further up.
     fn is_settled(&self, id: NodeId) -> bool {
         let areas = self.areas();
-        if areas != self.transforms.areas || !self.order.is_in_tree(id.index) {
+        if areas != self.transforms.areas {
             return false;
         }
         let has_insets = areas.has_insets();
         let mut at = Some(id);
         let mut from_layer = false;
         while let Some(id) = at {
+            // Outside the tree, one further up is gone.
             let Some(n) = self.node(id) else { return false };
             let role = n.inputs.role;
             if role == Role::Unknown || self.touched.has(id.index, TRANSFORMS) && n.is_pending() {
@@ -966,6 +967,7 @@ impl SceneTree {
             from_layer = role.is_layer();
             at = n.parent;
         }
+        debug_assert!(self.order.is_in_tree(id.index), "{}", self.path_of(id));
         true
     }
 
