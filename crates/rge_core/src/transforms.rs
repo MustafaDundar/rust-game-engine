@@ -4,9 +4,9 @@
 //! Every node in the tree is *pending* or placed. Placed means that
 //! `NodeData::global` and `below` follow from those stored in its parent, from
 //! its own `inputs` and from `Transforms::areas`. Pending nodes are in
-//! `Transforms::touched`; the next update places them.
+//! `Transforms::branches` or `leaves`; the next update places them.
 
-use crate::{NodeData, NodeId, NodeKind, Rect2, Vec2};
+use crate::{Affine2, NodeData, NodeId, NodeKind, Rect2, Transform2D, Vec2};
 
 /// What a node's kind means for its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,36 +59,45 @@ pub(crate) enum Area {
     InSafe,
 }
 
-/// All of a node's own that its global transform depends on. Numbers are kept
-/// as bits: 0 and -0 differ, and NaN is itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// All of a node's own that its global transform depends on. Equal means the
+/// same bits: 0 and -0 differ, and NaN is itself.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Inputs {
-    numbers: [u32; 7],
+    transform: Transform2D,
+    anchor: Vec2,
     pub role: Role,
 }
 
 impl Inputs {
     pub const UNKNOWN: Self = Self {
-        numbers: [0; 7],
+        transform: Transform2D::IDENTITY,
+        anchor: Vec2::ZERO,
         role: Role::Unknown,
     };
 
     pub fn of(node: &NodeData) -> Self {
-        let t = &node.transform;
-        let anchor = node.anchor.unwrap_or(Vec2::ZERO);
-        let numbers = [
-            t.position.x,
-            t.position.y,
-            t.rotation,
-            t.scale.x,
-            t.scale.y,
-            anchor.x,
-            anchor.y,
-        ];
         Self {
-            numbers: numbers.map(f32::to_bits),
+            transform: node.transform,
+            anchor: node.anchor.unwrap_or(Vec2::ZERO),
             role: Role::of(&node.kind),
         }
+    }
+}
+
+impl PartialEq for Inputs {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (&self.transform, &other.transform);
+        let pairs = [
+            (a.position.x, b.position.x),
+            (a.position.y, b.position.y),
+            (a.rotation, b.rotation),
+            (a.scale.x, b.scale.x),
+            (a.scale.y, b.scale.y),
+            (self.anchor.x, other.anchor.x),
+            (self.anchor.y, other.anchor.y),
+        ];
+        let is_same = pairs.iter().all(|(a, b)| a.to_bits() == b.to_bits());
+        self.role == other.role && is_same
     }
 }
 
@@ -96,6 +105,19 @@ impl NodeData {
     /// Whether the stored global transform is not the one for its inputs.
     pub(crate) fn is_pending(&self) -> bool {
         self.inputs != Inputs::of(self)
+    }
+
+    /// Computes and stores the global transform, from the parent's (`above`)
+    /// and the area that the parent has for its children. `inputs` are those of
+    /// this moment.
+    pub(crate) fn place(&mut self, inputs: Inputs, above: Affine2, area: Area, areas: &Areas) {
+        self.inputs = inputs;
+        self.below = inputs.role.below(area);
+        self.global = match inputs.role {
+            Role::Layer | Role::SafeLayer => self.local_affine(areas.whole),
+            Role::Spatial => above * self.local_affine(areas.rect(area)),
+            Role::Plain | Role::Unknown => Affine2::IDENTITY,
+        };
     }
 }
 
@@ -132,7 +154,7 @@ fn bits(r: Rect2) -> [u32; 4] {
 }
 
 /// Whether two transforms have the same bits; NaN is NaN.
-pub(crate) fn is_same(a: crate::Affine2, b: crate::Affine2) -> bool {
+pub(crate) fn is_same(a: Affine2, b: Affine2) -> bool {
     let numbers = a.to_cols_array().into_iter().zip(b.to_cols_array());
     let mut numbers = numbers.into_iter();
     numbers.all(|(a, b)| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan())
@@ -140,38 +162,34 @@ pub(crate) fn is_same(a: crate::Affine2, b: crate::Affine2) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Transforms {
-    /// The slots of nodes that may have changed since the last update.
-    pub touched: Vec<u32>,
-    /// By slot: whether it is in `touched`.
-    pub is_touched: Vec<bool>,
+    /// The slots of nodes that may have changed since the last update: those
+    /// that had children when they were noted, and the others. An update that is
+    /// done with one takes it out of `SceneTree::touched` first.
+    pub branches: Vec<u32>,
+    pub leaves: Vec<u32>,
     /// As they were at the last update.
     pub areas: Areas,
-    /// Empty between uses, like `branches`; kept for their memory.
+    /// Empty between uses, like `sorted`; kept for their memory.
     pub stack: Vec<NodeId>,
-    /// Touched nodes with children: their places in the tree order and slots.
-    pub branches: Vec<(u64, u32)>,
+    /// Keys of the tree order, with the slots.
+    pub sorted: Vec<(u64, u32)>,
 }
 
 impl Transforms {
-    /// The node in this slot may change in a way that matters here.
-    pub fn touch(&mut self, slot: u32) {
-        let i = slot as usize;
-        if self.is_touched.len() <= i {
-            self.is_touched.resize(i + 1, false);
+    /// The node in this slot may change in a way that matters here. It is in
+    /// neither list yet.
+    pub fn touch(&mut self, slot: u32, has_children: bool) {
+        match has_children {
+            true => self.branches.push(slot),
+            false => self.leaves.push(slot),
         }
-        if !std::mem::replace(&mut self.is_touched[i], true) {
-            self.touched.push(slot);
-        }
-    }
-
-    pub fn is_touched(&self, slot: u32) -> bool {
-        self.is_touched.get(slot as usize) == Some(&true)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::touched::TRANSFORMS;
     use crate::{Node, SceneTree};
 
     #[test]
@@ -218,17 +236,19 @@ mod tests {
                 tree.flush_free();
             }
         }
-        assert_eq!(tree.transforms.touched.len(), 11);
+        let touched = |t: &SceneTree| t.transforms.branches.len() + t.transforms.leaves.len();
+        assert_eq!(touched(&tree), 11);
         tree.update_transforms();
-        assert!(tree.transforms.touched.is_empty());
-        assert!(!tree.transforms.is_touched.contains(&true));
+        assert_eq!(touched(&tree), 0);
+        let is_noted = |id: &NodeId| tree.touched.has(id.index, TRANSFORMS);
+        assert!(!ids.iter().any(is_noted));
         // Handles to nodes that are gone, and of another tree.
         for &id in &ids {
             SceneTree::new().node_mut(id);
             tree.node_mut(id);
         }
         tree.update_transforms();
-        assert!(tree.transforms.touched.is_empty());
+        assert_eq!(touched(&tree), 0);
     }
 
     /// A parent that was moved without `node_mut` knowing, and its child.

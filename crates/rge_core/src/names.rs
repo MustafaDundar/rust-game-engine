@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher};
 
 use crate::order::Order;
+use crate::touched::NAMES;
 use crate::{NodeId, SceneTree};
 
 /// With up to this many children, comparing with each is as fast.
@@ -20,7 +21,6 @@ pub(crate) struct Names {
     listed: Vec<Key>,
     /// Slots whose name may have changed since.
     touched: Vec<u32>,
-    is_touched: Vec<bool>,
 }
 
 #[derive(Default)]
@@ -190,18 +190,14 @@ impl Siblings {
 }
 
 impl Names {
-    /// The name of the node in this slot may change.
+    /// Whether there are names to keep up to date.
+    pub fn is_used(&self) -> bool {
+        !self.parents.is_empty()
+    }
+
+    /// The name of the node in this slot may change. It is not in `touched` yet.
     pub fn touch(&mut self, slot: u32) {
-        if self.parents.is_empty() {
-            return;
-        }
-        let i = slot as usize;
-        if self.is_touched.len() <= i {
-            self.is_touched.resize(i + 1, false);
-        }
-        if !std::mem::replace(&mut self.is_touched[i], true) {
-            self.touched.push(slot);
-        }
+        self.touched.push(slot);
     }
 
     /// Lists touched nodes under their new names.
@@ -211,7 +207,7 @@ impl Names {
         }
         tree.totals.add_nodes(self.touched.len());
         for slot in std::mem::take(&mut self.touched) {
-            self.is_touched[slot as usize] = false;
+            tree.touched.remove(slot, NAMES);
             let Some((_, node)) = tree.node_at(slot) else {
                 continue;
             };

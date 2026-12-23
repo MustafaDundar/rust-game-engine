@@ -1,0 +1,41 @@
+//! Which nodes were noted because they may have changed, and by whom.
+
+use std::cell::Cell;
+
+/// Who follows changes: each keeps its own list of the nodes to look at again.
+pub(crate) const LISTS: u8 = 1;
+pub(crate) const NAMES: u8 = 2;
+pub(crate) const TRANSFORMS: u8 = 4;
+
+/// By slot: those that have the node on their list. All in one place, since
+/// `SceneTree::node_mut` asks each time.
+#[derive(Default)]
+pub(crate) struct Touched(Vec<Cell<u8>>);
+
+impl Touched {
+    /// Returns those of `who` that must put the node on their list now.
+    pub fn add(&mut self, slot: u32, who: u8) -> u8 {
+        let i = slot as usize;
+        if self.0.len() <= i {
+            self.0.resize(i + 1, Cell::new(0));
+        }
+        let by = self.0[i].get_mut();
+        let new = who & !*by;
+        *by |= who;
+        new
+    }
+
+    /// The node is off that list. Returns whether it was on it.
+    pub fn remove(&self, slot: u32, who: u8) -> bool {
+        let Some(by) = self.0.get(slot as usize) else {
+            return false;
+        };
+        by.replace(by.get() & !who) & who != 0
+    }
+
+    pub fn has(&self, slot: u32, who: u8) -> bool {
+        self.0
+            .get(slot as usize)
+            .is_some_and(|by| by.get() & who != 0)
+    }
+}
