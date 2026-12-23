@@ -213,6 +213,12 @@ pub struct Input {
     /// The left mouse button also acts as a finger, for testing touch controls
     /// on a desktop. Off by default (Godot's `emulate_touch_from_mouse`).
     pub emulate_touch_from_mouse: bool,
+    /// Whether a frame gets all input since the last one at once. Tools can turn
+    /// it off: the mouse is then where it was when a button went down or up, and
+    /// what came later waits for the next frame, so that a press followed by a
+    /// quick move does not land elsewhere. Desktops and browsers. (Named after
+    /// Godot's `use_accumulated_input`.)
+    pub use_accumulated_input: bool,
     /// Whether this device has a touch screen. Set by the platform layer and
     /// whenever a real touch arrives; touch controls set to
     /// `TouchVisibility::TouchscreenOnly` only show when it is true.
@@ -247,6 +253,7 @@ impl Default for Input {
             action_strengths: HashMap::new(),
             emulate_mouse_from_touch: true,
             emulate_touch_from_mouse: false,
+            use_accumulated_input: true,
             touchscreen_available: false,
             text_events: Vec::new(),
             wheel: Vec2::ZERO,

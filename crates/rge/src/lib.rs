@@ -38,6 +38,7 @@ pub mod android;
 mod audio;
 mod base64;
 mod gamepad;
+mod input_queue;
 mod keymap;
 #[cfg(target_arch = "wasm32")]
 mod web_storage;
@@ -201,6 +202,8 @@ struct App {
     soft_keyboard: bool,
     /// Shift, Ctrl, Alt and Super, for text editing keys.
     modifiers: winit::keyboard::ModifiersState,
+    /// Input that waits for its frame (see `Input::use_accumulated_input`).
+    queue: input_queue::InputQueue,
     /// The system clipboard (created on first use).
     #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     clipboard: Option<arboard::Clipboard>,
@@ -257,6 +260,7 @@ pub fn run(
         #[cfg(any(target_os = "android", target_os = "ios"))]
         soft_keyboard: false,
         modifiers: Default::default(),
+        queue: Default::default(),
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         clipboard: None,
         error: None,
@@ -528,6 +532,26 @@ impl App {
         self.gfx = Some(Gfx { window, renderer });
     }
 
+    /// Passes input on, or keeps it for its frame.
+    fn input_event(&mut self, event: input_queue::Event) {
+        if self.tree.input.use_accumulated_input {
+            for waiting in self.queue.take_all() {
+                waiting.apply(&mut self.tree);
+            }
+            event.apply(&mut self.tree);
+        } else {
+            self.queue.push(event);
+        }
+    }
+
+    /// The window's close button.
+    fn close(&mut self, event_loop: &ActiveEventLoop) {
+        self.tree.request_close();
+        if self.tree.is_quit_requested() {
+            event_loop.exit();
+        }
+    }
+
     /// Called on user input; in the browser this unlocks audio.
     fn on_user_gesture(&mut self) {
         #[cfg(target_arch = "wasm32")]
@@ -549,6 +573,9 @@ impl App {
             .min(0.25);
         self.last_frame = Some(now);
 
+        for event in self.queue.take_frame() {
+            event.apply(&mut self.tree);
+        }
         if let Some(pads) = &mut self.gamepads {
             pads.poll(&mut self.tree.input);
         }
@@ -679,20 +706,17 @@ impl ApplicationHandler for App {
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.suspend();
         }
+        self.queue.clear();
         self.tree.input.release_all();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         #[cfg(target_arch = "wasm32")]
         self.poll_pending(event_loop);
+        use input_queue::Event;
         let Some(gfx) = &mut self.gfx else { return };
         match event {
-            WindowEvent::CloseRequested => {
-                self.tree.request_close();
-                if self.tree.is_quit_requested() {
-                    event_loop.exit();
-                }
-            }
+            WindowEvent::CloseRequested => self.close(event_loop),
             WindowEvent::Resized(size) => {
                 gfx.renderer.resize(size.width, size.height);
                 self.tree.set_window_size(
@@ -702,9 +726,10 @@ impl ApplicationHandler for App {
                 self.tree
                     .set_window_safe_area(window_safe_area(&gfx.window));
             }
-            WindowEvent::Focused(false) => self.tree.input.release_all(),
+            WindowEvent::Focused(false) => self.input_event(Event::ReleaseAll),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } => {
+                let mut text = None;
                 if event.state == ElementState::Pressed {
                     let (mods, tree) = (self.modifiers, &self.tree);
                     #[cfg(not(any(
@@ -727,46 +752,41 @@ impl ApplicationHandler for App {
                         }
                         tree.clipboard_get().to_owned()
                     };
-                    if let Some(text) = keymap::text_event(&event, mods, paste) {
-                        self.tree.input.push_text_event(text);
-                    }
+                    text = keymap::text_event(&event, mods, paste);
                 }
                 if event.repeat {
+                    if text.is_some() {
+                        self.input_event(Event::Key(text, None));
+                    }
                     return;
                 }
                 // Android's back button arrives as a logical key only.
                 let back = event.logical_key
                     == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack);
                 let key = keymap::map_key(event.physical_key).or(back.then_some(Key::Escape));
-                if let Some(key) = key {
-                    match event.state {
-                        ElementState::Pressed => self.tree.input.press(key),
-                        ElementState::Released => self.tree.input.release(key),
-                    }
-                }
+                let key = key.map(|k| (k, event.state == ElementState::Pressed));
+                self.input_event(Event::Key(text, key));
                 if event.state == ElementState::Pressed {
                     self.on_user_gesture();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => match delta {
                 winit::event::MouseScrollDelta::LineDelta(x, y) => {
-                    self.tree.input.scroll_wheel(vec2(x, y));
+                    self.input_event(Event::Wheel(vec2(x, y)));
                 }
                 winit::event::MouseScrollDelta::PixelDelta(p) => {
                     let scale = gfx.window.scale_factor() as f32;
-                    self.tree
-                        .input
-                        .scroll_pixels(vec2(p.x as f32, p.y as f32) / scale);
+                    let pixels = vec2(p.x as f32, p.y as f32) / scale;
+                    self.input_event(Event::WheelPixels(pixels));
                 }
             },
             WindowEvent::CursorMoved { position, .. } => {
-                self.tree
-                    .set_mouse_window_position(vec2(position.x as f32, position.y as f32));
+                self.input_event(Event::Moved(vec2(position.x as f32, position.y as f32)));
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if let Some(button) = keymap::map_mouse(button) {
-                    self.tree
-                        .mouse_button_event(button, state == ElementState::Pressed);
+                    let pressed = state == ElementState::Pressed;
+                    self.input_event(Event::Button(button, pressed));
                 }
                 if state == ElementState::Pressed {
                     self.on_user_gesture();
