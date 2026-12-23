@@ -3139,7 +3139,8 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
     let col = |c: Color| Some(ColorValue::from_color(c));
     // As the node was before themes: they are applied again after loading.
     match &*crate::theme::unthemed(n) {
-        NodeKind::Node | NodeKind::Node2D => {}
+        // The 3D transform is not saved yet.
+        NodeKind::Node | NodeKind::Node2D | NodeKind::Node3D => {}
         NodeKind::Sprite2D {
             texture,
             size,

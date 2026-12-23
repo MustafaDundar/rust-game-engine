@@ -80,12 +80,24 @@ impl Transform3D {
             scale: Vec3::new(length(m.x_axis), length(m.y_axis), length(m.z_axis)),
         }
     }
+
+    /// Whether both have the same bits: 0 and -0 differ, and NaN is itself.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+        bits(self.position) == bits(other.position)
+            && is_same_rotation(self.rotation, other.rotation)
+            && bits(self.scale) == bits(other.scale)
+    }
 }
 
 impl Default for Transform3D {
     fn default() -> Self {
         Self::IDENTITY
     }
+}
+
+pub(crate) fn is_same_rotation(a: Quat, b: Quat) -> bool {
+    a.to_array().map(f32::to_bits) == b.to_array().map(f32::to_bits)
 }
 
 /// `q` with length 1, or no rotation if it is too short or not finite. One that
@@ -214,7 +226,7 @@ mod tests {
     #[test]
     fn odd_rotations_are_corrected_where_they_are_used() {
         let nearly = Quat::from_xyzw(0.0, 0.0, 0.0, 1.000001);
-        assert_eq!(unit(nearly).to_array(), nearly.to_array());
+        assert!(is_same_rotation(unit(nearly), nearly));
         let q = Quat::from_rotation_x(0.4);
         assert!(unit(q * 3.0).abs_diff_eq(q, 1e-6));
         let none = [
@@ -231,6 +243,7 @@ mod tests {
             assert_eq!(t.to_affine(), Affine3::IDENTITY);
             assert_eq!(t.forward(), Vec3::NEG_Z);
             assert_eq!(t.euler(), Vec3::ZERO);
+            assert!(t.is_same(&t) && !t.is_same(&Transform3D::IDENTITY));
         }
         let t = Transform3D::from_affine(&Affine3::NAN);
         assert!(t.rotation.is_normalized() && t.scale.is_nan());

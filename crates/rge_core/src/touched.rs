@@ -10,6 +10,8 @@ pub(crate) const SPACE: u8 = 8;
 /// Not a list: what `Space2D` knows below this node may come from another place
 /// of it than the stored one, or than the one before.
 pub(crate) const MOVED: u8 = 16;
+/// Nodes whose global transform in 3D is out of date, and that of all below.
+pub(crate) const PLACE_3D: u8 = 32;
 
 /// By slot: those that have the node on their list. All in one place, since
 /// `SceneTree::node_mut` asks each time.

@@ -16,6 +16,7 @@ use crate::script::downcast_mut;
 use crate::space2d::{Found, Space2D};
 use crate::touched::{LISTS, MOVED, NAMES, SPACE, TRANSFORMS, Touched};
 use crate::transforms::{Area, Areas, Role, Transforms};
+use crate::transforms_3d::Transforms3D;
 use crate::{
     Audio, Color, Ctx, DrawItem, DrawList, DrawShape, Fonts, Input, Node, NodeData, NodeKind,
     Script, Textures, Transform2D, Variant,
@@ -93,6 +94,7 @@ pub struct SceneTree {
     names: RefCell<Names>,
     pub(crate) pass: Pass,
     pub(crate) transforms: Transforms,
+    pub(crate) transforms_3d: Transforms3D,
     pub(crate) space: RefCell<Space2D>,
     connections: Connections,
     signal_queue: VecDeque<PendingCall>,
@@ -239,6 +241,7 @@ impl SceneTree {
             names: RefCell::default(),
             pass: Pass::default(),
             transforms: Transforms::default(),
+            transforms_3d: Transforms3D::default(),
             space: RefCell::default(),
             connections: Connections::default(),
             signal_queue: VecDeque::new(),
@@ -453,6 +456,7 @@ impl SceneTree {
             name,
             kind,
             transform,
+            transform_3d,
             visible,
             z_index,
             groups,
@@ -467,6 +471,7 @@ impl SceneTree {
             self.theme_dirty = true;
         }
         let name = self.unique_child_name(parent, name);
+        let is_3d = kind.is_3d();
         let data = NodeData {
             name,
             kind,
@@ -495,6 +500,12 @@ impl SceneTree {
         self.pass.added(id.index);
         self.put_in_order(id, after);
         self.push_child(parent, id);
+        if let Some(local) = transform_3d {
+            self.transforms_3d.set_local(id.index, *local);
+        }
+        if is_3d {
+            self.note_3d(id);
+        }
         for child in children {
             self.instantiate(id, child);
         }
@@ -656,9 +667,14 @@ impl SceneTree {
             self.take_out(n);
         }
         let mut after = self.last_below(new_parent);
+        let may_be_3d = !self.transforms_3d.is_empty();
         for n in subtree {
             self.put_in_order(n, after);
             after = n;
+            // All of them: outside the tree, updates forget what was noted.
+            if may_be_3d && self.node(n).is_some_and(|n| n.kind.is_3d()) {
+                self.note_3d(n);
+            }
         }
         self.untouched_mut(id).unwrap().parent = Some(new_parent);
         self.push_child(new_parent, id);
@@ -928,10 +944,10 @@ impl SceneTree {
     /// at them again.
     fn place_branch(&mut self, top: NodeId, area: Area, areas: Areas, is_update: bool) {
         let place = |tree: &mut Self, id, above, area| {
-            let Some(n) = tree.store_place(id, above, area, &areas) else {
+            let Some(has_children) = tree.store_place(id, above, area, &areas) else {
                 return 0;
             };
-            if !n.children.is_empty() {
+            if has_children {
                 tree.transforms.stack.push(id);
             }
             if is_update {
@@ -961,21 +977,29 @@ impl SceneTree {
         self.totals.add_transforms(placed);
     }
 
+    /// Returns whether the node has children, `None` if it is gone.
     fn store_place(
         &mut self,
         id: NodeId,
         above: Affine2,
         area: Area,
         areas: &Areas,
-    ) -> Option<&NodeData> {
+    ) -> Option<bool> {
         let slot = self.slots.get_mut(id.index as usize);
         let slot = slot.filter(|s| s.generation == id.generation)?;
         let node = slot.node.as_mut()?;
         if self.transforms.is_pending(id.index, node) {
             self.touched.add(id.index, MOVED);
         }
+        let before = node.role;
         self.transforms.place(id.index, node, above, area, areas);
-        Some(node)
+        let (after, has_children) = (node.role, !node.children.is_empty());
+        // From `Unknown` to 2D there is nothing to say: such a node was just added
+        // or moved, and all 3D nodes below it were noted then.
+        if before != after && (before == Role::Spatial3D || after == Role::Spatial3D) {
+            self.note_new_role_3d(id);
+        }
+        Some(has_children)
     }
 
     /// Whether what is stored for `id` holds now: nothing that places it has
@@ -1117,8 +1141,11 @@ impl SceneTree {
         self.transforms.branches = branches;
         self.transforms.leaves = leaves;
         self.transforms.sorted = sorted;
+        self.update_transforms_3d();
         #[cfg(test)]
         self.check_transforms();
+        #[cfg(test)]
+        self.check_transforms_3d();
     }
 
     /// Computes all global transforms anew and compares them with the stored ones.
@@ -1439,6 +1466,7 @@ impl SceneTree {
                 continue; // `exit_tree` ran a step, which freed it.
             }
             self.take_out(n);
+            self.transforms_3d.free(n.index);
             self.connections.free(n);
             let slot = &mut self.slots[n.index as usize];
             slot.node = None;

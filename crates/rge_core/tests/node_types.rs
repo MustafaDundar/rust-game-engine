@@ -129,7 +129,7 @@ fn every_type_is_listed() {
     assert_eq!(known, listed.iter().copied().collect::<BTreeSet<_>>());
     assert_eq!(known.len(), listed.len(), "a type is listed twice");
     assert_eq!(node_type("Timer").expect("listed").name, "Timer");
-    assert!(node_type("Node3D").is_none());
+    assert!(node_type("Later3D").is_none());
 }
 
 #[test]

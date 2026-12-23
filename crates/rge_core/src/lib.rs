@@ -70,6 +70,7 @@ pub mod touch;
 mod touched;
 mod transform_3d;
 mod transforms;
+mod transforms_3d;
 mod tree_view;
 mod tween;
 pub mod ui;
@@ -80,8 +81,13 @@ mod watch;
 #[cfg(test)]
 extern crate self as rge_core;
 #[cfg(test)]
+#[path = "../tests/random_scenes/mixed_3d.rs"]
+mod mixed_3d;
+#[cfg(test)]
 #[path = "../tests/random_scenes/mod.rs"]
 mod random_scenes;
+#[cfg(test)]
+use random_scenes::reference;
 
 pub use animation::{
     Animation, AnimationPlayer, AnimationProcess, Interpolation, Keyframe, LoopMode, Track,

@@ -387,7 +387,7 @@ fn lenient_instantiation_keeps_what_it_can() {
     .unwrap();
     std::fs::write(dir.join("loop.ron"), r#"(name: "L", instance: "loop.ron")"#).unwrap();
     let text = r##"(name: "Level", children: [
-        (name: "New", type: "Node3D", position: (3, 4), children: [
+        (name: "New", type: "Later3D", position: (3, 4), children: [
             (name: "Child", type: "Label", text: "kept", script: "Missing"),
         ]),
         (name: "Tree", type: "Sprite2D", texture: "gone.png", size: (10, 20)),
