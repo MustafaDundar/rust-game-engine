@@ -674,7 +674,10 @@ impl Editor {
             }
         }
         if enter && answer.is_none() {
-            answer = Some(0);
+            // A button that was reached with the keys is the one that is meant.
+            let focused = tree.focused();
+            let button = dialog.buttons.iter().position(|&b| Some(b) == focused);
+            answer = Some(button.unwrap_or(0));
         }
         if escape {
             answer = Some(last);
@@ -696,6 +699,14 @@ impl Editor {
             if let Some(edit) = tree.line_edit_mut(next) {
                 edit.select_all();
             }
+        }
+        if tab && dialog.fields.is_empty() {
+            let focused = tree.focused();
+            let now = dialog.buttons.iter().position(|&b| Some(b) == focused);
+            let count = dialog.buttons.len();
+            let back = ui::held(&tree.input, ui::SHIFT);
+            let next = now.map_or(0, |i| (i + if back { count - 1 } else { 1 }) % count);
+            tree.grab_focus(dialog.buttons[next]);
         }
         match &dialog.kind {
             Kind::Files(_) => {

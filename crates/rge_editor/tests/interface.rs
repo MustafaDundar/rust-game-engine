@@ -73,7 +73,6 @@ impl Window {
         tree.set_viewport_size(size);
         let prefix = format!("user://test_{name}_{}/", std::process::id());
         for file in rge::rge_core::fs::list_user_files() {
-            let file = format!("user://{file}");
             if file.starts_with(&prefix) {
                 rge::rge_core::fs::remove(&file).ok();
             }
@@ -265,7 +264,6 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         for file in rge::rge_core::fs::list_user_files() {
-            let file = format!("user://{file}");
             if file.starts_with(&self.prefix) {
                 rge::rge_core::fs::remove(&file).ok();
             }
@@ -358,6 +356,13 @@ fn edits_with_the_mouse_and_undoes_all() {
     w.key(Key::Down);
     w.tree.input.release(Key::LeftAlt);
     assert_eq!(w.raw(&[1], "name").unwrap(), "\"Player\"");
+    // In a slow frame, Alt is released before the arrow key is seen.
+    w.tree.input.press(Key::LeftAlt);
+    w.frames(1);
+    w.tree.input.release(Key::LeftAlt);
+    w.key(Key::Down);
+    assert_eq!(w.raw(&[2], "name").unwrap(), "\"Player\"");
+    w.undo();
 
     // Copies, additions and removals.
     w.ctrl(Key::D, shortcut('d'));
@@ -454,6 +459,80 @@ fn nonsense_changes_nothing() {
         w.click(at);
         w.key(Key::Escape);
         assert_eq!(w.editor().inspector().field_error(field), None, "{field}");
+    }
+
+    // After Enter, typing goes on.
+    let at = w.field("position", 0);
+    w.click(at);
+    w.retype("7x");
+    w.key(Key::Enter);
+    let error = w.editor().inspector().field_error("position");
+    assert_eq!(error, Some("\"7x\" is not a number"));
+    w.key(Key::Escape);
+    assert_eq!(w.editor().inspector().field_error("position"), None);
+    assert_eq!(w.selected(), ["Box"]);
+    let at = w.field("position", 0);
+    w.click(at);
+    w.retype("7x");
+    w.key(Key::Enter);
+    w.retype("7");
+    w.key(Key::Enter);
+    assert_eq!(w.raw(&[0], "position").unwrap(), "(7, 200)");
+}
+
+#[test]
+fn escape_ends_one_thing_at_a_time() {
+    let folder = Folder::new("escape");
+    let path = folder.file("main.ron", SCENE);
+    let mut w = Window::open("escape", Some(&path));
+    // A name in the tree.
+    let at = w.row(&[0]);
+    w.click(at);
+    w.key(Key::F2);
+    w.retype("Nothing");
+    w.key(Key::Escape);
+    assert_eq!(w.text(), SCENE);
+    assert_eq!(w.selected(), ["Box"]);
+    // A drag in the view, which goes nowhere after that.
+    let (from, to) = (w.on_canvas(250.0, 250.0), w.on_canvas(400.0, 300.0));
+    w.press(from, to);
+    w.key(Key::Escape);
+    w.move_to(from);
+    w.release();
+    assert_eq!(w.text(), SCENE);
+    let uid = w.node(&[0]);
+    let place = w.editor().stage().transform(uid).translation;
+    assert_eq!(
+        (place, w.selected()),
+        (vec2(200.0, 200.0), vec!["Box".to_owned()])
+    );
+    // A dialog.
+    w.button("Add");
+    w.key(Key::Escape);
+    assert_eq!((w.dialog(), w.selected()), (None, vec!["Box".to_owned()]));
+    w.key(Key::Escape);
+    assert_eq!(w.selected(), [""; 0]);
+}
+
+#[test]
+fn enter_uses_the_button_that_tab_reached() {
+    let folder = Folder::new("tab");
+    let path = folder.file("main.ron", SCENE);
+    // Cancel, "Don't save", and Save without Tab.
+    for (tabs, stays, saves) in [(3, true, false), (2, false, false), (0, false, true)] {
+        let mut w = Window::open("tab", Some(&path));
+        let at = w.row(&[0]);
+        w.click(at);
+        w.key(Key::Delete);
+        w.ctrl(Key::N, shortcut('n'));
+        assert_eq!(w.dialog().unwrap(), "Save the changes?");
+        for _ in 0..tabs {
+            w.key(Key::Tab);
+        }
+        w.key(Key::Enter);
+        assert_eq!(w.dialog(), None);
+        let stayed = w.editor().document().unwrap().path().is_some();
+        assert_eq!((stayed, read(&path) != SCENE), (stays, saves), "{tabs}");
     }
 }
 

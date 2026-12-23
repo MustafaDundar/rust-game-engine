@@ -339,6 +339,7 @@ impl Editor {
         };
         let input = ctx.input();
         let shift = ui::held(input, ui::SHIFT);
+        let more = shift || ui::held(input, ui::CTRL);
         let down = input.is_mouse_button_pressed(MouseButton::Left);
         self.canvas.lines_changed = true;
         self.canvas.gesture = match gesture {
@@ -408,10 +409,7 @@ impl Editor {
                     None
                 }
             }
-            Gesture::Area { from, .. } if down => Some(Gesture::Area {
-                from,
-                toggle: shift,
-            }),
+            Gesture::Area { from, .. } if down => Some(Gesture::Area { from, toggle: more }),
             Gesture::Area { from, toggle } => {
                 let view = &self.canvas.view;
                 let area = between(view.to_canvas(from), view.to_canvas(at));

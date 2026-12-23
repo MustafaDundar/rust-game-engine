@@ -797,14 +797,28 @@ impl Editor {
         let input = &tree.input;
         let escape = input.is_key_just_pressed(Key::Escape)
             || input.text_events().contains(&TextEvent::Escape);
-        if let Some((row, _)) = before.filter(|_| before != now) {
-            if escape {
-                panel.escaped = true;
-                panel.rows[row].error = None;
-                panel.rows[row].restore(ctx.tree);
-                self.stale = true;
-            } else if let Err(text) = self.commit_row(ctx, row) {
-                self.fail(text);
+        let enter = input.text_events().contains(&TextEvent::Enter);
+        if escape {
+            // What cannot be used goes away, also in fields left before.
+            let left = before.filter(|_| before != now).map(|b| b.0);
+            for (i, row) in panel.rows.iter_mut().enumerate() {
+                if Some(i) == left || (now.is_none() && row.error.is_some()) {
+                    panel.escaped = true;
+                    row.error = None;
+                    row.restore(ctx.tree);
+                    self.stale = true;
+                }
+            }
+        } else if let Some((row, part)) = before.filter(|_| before != now)
+            && let Err(text) = self.commit_row(ctx, row)
+        {
+            self.fail(text);
+            if enter && now.is_none() {
+                // Typing goes on: it is not done yet.
+                let id = self.inspector.rows[row].parts[part];
+                ctx.tree.edit_line(id);
+                self.inspector.editing = self.inspector.current(ctx.tree);
+                return;
             }
         }
         let Some((row, part)) = now else {

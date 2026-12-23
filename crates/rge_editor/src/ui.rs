@@ -82,8 +82,9 @@ pub const CTRL: [Key; 2] = [Key::LeftCtrl, Key::RightCtrl];
 /// Whether one of two keys is held, or was for a part of this frame: with few
 /// frames a second a whole shortcut fits into one.
 pub fn held(input: &rge::Input, keys: [Key; 2]) -> bool {
-    keys.iter()
-        .any(|&k| input.is_key_pressed(k) || input.is_key_just_pressed(k))
+    keys.iter().any(|&k| {
+        input.is_key_pressed(k) || input.is_key_just_pressed(k) || input.is_key_just_released(k)
+    })
 }
 
 pub fn show(tree: &mut SceneTree, id: NodeId, visible: bool) {
