@@ -68,6 +68,7 @@ mod theme;
 mod tilemap;
 pub mod touch;
 mod touched;
+mod transform_3d;
 mod transforms;
 mod tree_view;
 mod tween;
@@ -106,7 +107,7 @@ pub use curve::{Curve2D, CurvePoint, PathFollow};
 pub use debug::DebugOverlay;
 pub use draw2d::{Line2D, LineCap, LineJoint, Polygon2D};
 pub use geometry::{area_centroid_inertia, convex_decompose, is_convex, signed_area2, triangulate};
-pub use glam::{Affine2, IVec2, Quat, Vec2, Vec3, ivec2, vec2, vec3};
+pub use glam::{Affine2, Affine3, EulerRot, IVec2, Mat4, Quat, Vec2, Vec3, ivec2, vec2, vec3};
 pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
 };
@@ -153,6 +154,7 @@ pub use tilemap::{
     TileCollision, TileMapLayer, TileOccluder, TileSet,
 };
 pub use touch::{TouchJoystick, TouchPhase, TouchPoint, TouchScreenButton, TouchVisibility};
+pub use transform_3d::Transform3D;
 pub use tree_view::{Tree, TreeCellMode, TreeItemId, TreeSelectMode};
 pub use tween::{Ease, Trans, TweenBuilder, TweenId, TweenProperty, TweenValue, ease};
 pub use ui::{
@@ -165,12 +167,13 @@ pub use watch::FileWatcher;
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Animation, AnimationNode, AnimationPlayer, AnimationTree, BlendSpace1D, BlendSpace2D,
-        BlendTree, Camera, Color, ConfigFile, ContentScale, Ctx, CullMode, Curve2D, Ease, FontId,
-        GamepadAxis, GamepadButton, HAlign, IVec2, Input, Key, LineCap, LineJoint, LoopMode,
-        MouseButton, Node, NodeId, NodeKind, OneShot, OneShotRequest, RayHit, RayQuery, Rect2,
-        ScaleMode, SceneTree, Script, Shape2D, SoundId, StateMachine, StateMachineTransition,
-        StretchAspect, StretchMode, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D,
-        Variant, Vec2, ivec2, synth, vec2,
+        Affine3, Animation, AnimationNode, AnimationPlayer, AnimationTree, BlendSpace1D,
+        BlendSpace2D, BlendTree, Camera, Color, ConfigFile, ContentScale, Ctx, CullMode, Curve2D,
+        Ease, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign, IVec2, Input, Key, LineCap,
+        LineJoint, LoopMode, Mat4, MouseButton, Node, NodeId, NodeKind, OneShot, OneShotRequest,
+        Quat, RayHit, RayQuery, Rect2, ScaleMode, SceneTree, Script, Shape2D, SoundId,
+        StateMachine, StateMachineTransition, StretchAspect, StretchMode, TextureId, TouchPhase,
+        TouchVisibility, Trans, Transform2D, Transform3D, Variant, Vec2, Vec3, ivec2, synth, vec2,
+        vec3,
     };
 }
