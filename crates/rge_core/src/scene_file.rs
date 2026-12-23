@@ -748,7 +748,8 @@ impl ThemeDesc {
     }
 }
 
-/// A metadata value: `true`, `3`, `2.5`, `"text"` or `(x, y)`.
+/// A metadata value: `true`, `3`, `2.5`, `"text"`, `(x, y)`, `(x, y, z)` or a
+/// quaternion `(x, y, z, w)`.
 ///
 /// More will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -760,6 +761,8 @@ pub enum MetaValue {
     Float(f64),
     Str(String),
     Vec2(f32, f32),
+    Vec3(f32, f32, f32),
+    Quat(f32, f32, f32, f32),
 }
 
 impl From<&MetaValue> for Variant {
@@ -770,6 +773,8 @@ impl From<&MetaValue> for Variant {
             MetaValue::Float(f) => Variant::Float(*f),
             MetaValue::Str(s) => Variant::Str(s.clone()),
             MetaValue::Vec2(x, y) => Variant::Vec2(Vec2::new(*x, *y)),
+            MetaValue::Vec3(x, y, z) => Variant::Vec3(Vec3::new(*x, *y, *z)),
+            MetaValue::Quat(x, y, z, w) => Variant::Quat(Quat::from_xyzw(*x, *y, *z, *w)),
         }
     }
 }
@@ -782,11 +787,9 @@ impl MetaValue {
             Variant::Float(f) => MetaValue::Float(*f),
             Variant::Str(s) => MetaValue::Str(s.clone()),
             Variant::Vec2(v) => MetaValue::Vec2(v.x, v.y),
-            Variant::Nil
-            | Variant::Vec3(_)
-            | Variant::Quat(_)
-            | Variant::Node(_)
-            | Variant::Array(_) => return None,
+            Variant::Vec3(v) => MetaValue::Vec3(v.x, v.y, v.z),
+            Variant::Quat(q) => MetaValue::Quat(q.x, q.y, q.z, q.w),
+            Variant::Nil | Variant::Node(_) | Variant::Array(_) => return None,
         })
     }
 }
