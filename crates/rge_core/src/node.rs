@@ -410,16 +410,74 @@ pub enum NodeKind {
     AudioListener2D { current: bool },
 }
 
+/// Where the transform of a node counts. Only a parent in the same space moves
+/// a node; below any other it starts at the origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Space {
+    /// It has none.
+    None,
+    /// 2D.
+    Canvas,
+}
+
 impl NodeKind {
+    /// Lists every kind, so that a new one is not 2D by mistake.
+    pub(crate) fn space(&self) -> Space {
+        match self {
+            NodeKind::Node
+            | NodeKind::Timer { .. }
+            | NodeKind::AudioStreamPlayer { spatial: None, .. } => Space::None,
+            NodeKind::Node2D
+            | NodeKind::Sprite2D { .. }
+            | NodeKind::ColorRect { .. }
+            | NodeKind::Circle2D { .. }
+            | NodeKind::Camera2D(_)
+            | NodeKind::Area2D { .. }
+            | NodeKind::StaticBody2D { .. }
+            | NodeKind::CharacterBody2D(_)
+            | NodeKind::RigidBody2D(_)
+            | NodeKind::RayCast2D(_)
+            | NodeKind::AnimationPlayer(_)
+            | NodeKind::AnimationTree(_)
+            | NodeKind::NavigationRegion2D(_)
+            | NodeKind::NavigationAgent2D(_)
+            | NodeKind::NavigationObstacle2D(_)
+            | NodeKind::Label { .. }
+            | NodeKind::CanvasLayer { .. }
+            | NodeKind::AnimatedSprite2D(_)
+            | NodeKind::Button(_)
+            | NodeKind::TileMapLayer(_)
+            | NodeKind::CpuParticles2D(_)
+            | NodeKind::TouchScreenButton(_)
+            | NodeKind::TouchJoystick(_)
+            | NodeKind::Container(_)
+            | NodeKind::Slider(_)
+            | NodeKind::LineEdit(_)
+            | NodeKind::TextEdit(_)
+            | NodeKind::OptionButton(_)
+            | NodeKind::ItemList(_)
+            | NodeKind::Tree(_)
+            | NodeKind::RichTextLabel(_)
+            | NodeKind::Polygon2D(_)
+            | NodeKind::CanvasModulate { .. }
+            | NodeKind::PointLight2D(_)
+            | NodeKind::DirectionalLight2D(_)
+            | NodeKind::LightOccluder2D(_)
+            | NodeKind::Joint2D(_)
+            | NodeKind::Path2D(_)
+            | NodeKind::PathFollow2D(_)
+            | NodeKind::Line2D(_)
+            | NodeKind::CollisionPolygon2D(_)
+            | NodeKind::ProgressBar(_)
+            | NodeKind::AudioStreamPlayer { .. }
+            | NodeKind::AudioListener2D { .. } => Space::Canvas,
+        }
+    }
+
     /// Whether the node has a 2D transform (everything except `Node`, `Timer`
     /// and `AudioStreamPlayer`).
     pub fn is_2d(&self) -> bool {
-        !matches!(
-            self,
-            NodeKind::Node
-                | NodeKind::Timer { .. }
-                | NodeKind::AudioStreamPlayer { spatial: None, .. }
-        )
+        self.space() == Space::Canvas
     }
 
     /// Human readable class name, like Godot's `get_class()`.
