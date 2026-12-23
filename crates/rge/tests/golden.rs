@@ -14,6 +14,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
 use rge::prelude::*;
 use rge::rge_core::{
@@ -385,7 +386,7 @@ fn small_changes_are_noticed() {
         }),
     ];
     for (golden, what, change) in changes {
-        let Some(mut renderer) = renderer(golden.size) else {
+        let Some((_guard, mut renderer)) = renderer(golden.size) else {
             return;
         };
         let expected = load(&golden_path(golden.name));
@@ -451,10 +452,17 @@ fn say(line: &str) {
     let _ = writeln!(std::io::stderr(), "{line}");
 }
 
+/// Tests run in parallel, but the Vulkan loader (`libvulkan`) can crash when one
+/// thread opens or closes a renderer while another one uses its own.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 /// A renderer on a software Vulkan driver, or `None` (outside CI) without one.
-fn renderer((width, height): (u32, u32)) -> Option<Renderer> {
+/// Keep the guard until the renderer is dropped: `(_guard, renderer)` does, as
+/// the last variable is dropped first.
+fn renderer((width, height): (u32, u32)) -> Option<(MutexGuard<'static, ()>, Renderer)> {
+    let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let problem = match pollster::block_on(Renderer::new_headless(width, height, true)) {
-        Ok(r) if r.adapter_name().ends_with("(Vulkan, software)") => return Some(r),
+        Ok(r) if r.adapter_name().ends_with("(Vulkan, software)") => return Some((guard, r)),
         Ok(r) => format!("{} is not a software Vulkan driver", r.adapter_name()),
         Err(e) => e.to_string(),
     };
@@ -486,10 +494,10 @@ fn play(golden: &Golden) -> (DrawList, Vec<TextureUpload>) {
 }
 
 fn check(golden: &Golden) {
-    let Some(mut renderer) = renderer(golden.size) else {
+    let (list, textures) = play(golden);
+    let Some((_guard, mut renderer)) = renderer(golden.size) else {
         return;
     };
-    let (list, textures) = play(golden);
     let actual = renderer.render_to_image(&list, textures).expect("a frame");
     let path = golden_path(golden.name);
     if updating() {
