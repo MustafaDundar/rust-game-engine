@@ -40,7 +40,7 @@ impl Local3D {
     }
 }
 
-fn turn(degrees: Vec3) -> Quat {
+pub(crate) fn turn(degrees: Vec3) -> Quat {
     Transform3D::from_euler(Vec3::ZERO, degrees.map(f32::to_radians)).rotation
 }
 

@@ -11,7 +11,14 @@ use rge_core::{
 };
 
 /// The fields of a node that are no properties: the table leaves them out.
-const NOT_PROPERTIES: &[&str] = &["name", "type", "instance", "children"];
+const NOT_PROPERTIES: &[&str] = &[
+    "format",
+    "name",
+    "type",
+    "instance",
+    "properties",
+    "children",
+];
 
 /// Loads a node with these fields and packs it again.
 fn packed(type_name: &str, fields: &str) -> Result<NodeDesc, String> {
@@ -326,6 +333,27 @@ fn instances_take_exactly_the_overrides() {
             assert_eq!(changed, INSTANCE_OVERRIDES.contains(&p.name), "{}", p.name);
         }
     }
+    done.insert("properties");
     assert!(INSTANCE_OVERRIDES.iter().all(|n| done.contains(n)));
+
+    // A 3D root takes `properties` in place of the 2D transform.
+    let sub = "(name: \"Sub\", type: \"Camera3D\", properties: {\"fov\": 50})";
+    std::fs::write(dir.join("sub.ron"), sub).expect("a file");
+    let plain = load("").expect("exists");
+    let changed = load("properties: {\"position\": (1, 2, 3)}").expect("exists");
+    assert_eq!(plain.properties.len(), 1);
+    assert_eq!(changed.properties.len(), 2);
+    for field in [
+        "position: (1, 2)",
+        "rotation_degrees: 3",
+        "scale: (1, 2)",
+        "anchor: (0, 1)",
+    ] {
+        let text = format!("(name: \"Node\", instance: \"sub.ron\", {field})");
+        let scene = PackedScene::parse(&text, &dir).expect("parses");
+        let error = scene.instantiate(&mut SceneTree::new()).err().expect(field);
+        let name = field.split(':').next().unwrap();
+        assert!(error.to_string().contains(name), "{error}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

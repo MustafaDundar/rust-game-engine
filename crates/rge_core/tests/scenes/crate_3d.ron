@@ -1,0 +1,10 @@
+// A scene whose root is a 3D node.
+(
+    format: 2,
+    name: "Crate",
+    type: "Node3D",
+    properties: {"scale": (0.5, 0.5, 0.5)},
+    children: [
+        (name: "Lid", type: "Node3D", properties: {"position": (0, 1, 0)}),
+    ],
+)
