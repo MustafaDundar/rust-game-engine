@@ -490,6 +490,9 @@ impl Renderer {
     /// Mesa's lavapipe on Linux), which draws the same picture on any machine.
     /// Fails with [`RendererError::Adapter`] when there is no fitting adapter.
     /// Not for browsers, which cannot wait for a frame to be read back.
+    ///
+    /// Do not open or drop one while another thread uses another renderer, as
+    /// tests that run in parallel do: the Vulkan loader of Linux can crash then.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn new_headless(
         width: u32,
