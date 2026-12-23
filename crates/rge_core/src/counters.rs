@@ -24,6 +24,11 @@ pub struct Counters {
     /// Also those looked at to keep such lists up to date, to find a child by
     /// its name, and to add, move or free a node.
     pub nodes_visited: u64,
+    /// Global transforms computed and stored.
+    pub transforms_updated: u64,
+    /// Calls of [`crate::SceneTree::global_transform`], also by the engine, that
+    /// walked up the tree instead of returning the stored one.
+    pub transforms_walked: u64,
     /// Pairs of shapes looked at to find collisions, whether or not they touch:
     /// bodies, areas, ray casts and `move_and_slide`.
     pub pairs_tested: u64,
@@ -36,6 +41,12 @@ impl Counters {
     pub fn since(self, earlier: Counters) -> Counters {
         Counters {
             nodes_visited: self.nodes_visited.wrapping_sub(earlier.nodes_visited),
+            transforms_updated: self
+                .transforms_updated
+                .wrapping_sub(earlier.transforms_updated),
+            transforms_walked: self
+                .transforms_walked
+                .wrapping_sub(earlier.transforms_walked),
             pairs_tested: self.pairs_tested.wrapping_sub(earlier.pairs_tested),
             draw_items: self.draw_items.wrapping_sub(earlier.draw_items),
         }
@@ -48,6 +59,8 @@ impl Counters {
 #[derive(Debug, Default)]
 pub(crate) struct Totals {
     nodes_visited: AtomicU64,
+    transforms_updated: AtomicU64,
+    transforms_walked: AtomicU64,
     pairs_tested: AtomicU64,
     draw_items: AtomicU64,
 }
@@ -55,6 +68,14 @@ pub(crate) struct Totals {
 impl Totals {
     pub(crate) fn add_nodes(&self, n: usize) {
         self.nodes_visited.fetch_add(n as u64, Relaxed);
+    }
+
+    pub(crate) fn add_transforms(&self, n: usize) {
+        self.transforms_updated.fetch_add(n as u64, Relaxed);
+    }
+
+    pub(crate) fn add_walk(&self) {
+        self.transforms_walked.fetch_add(1, Relaxed);
     }
 
     pub(crate) fn add_pairs(&self, n: usize) {
@@ -71,6 +92,8 @@ impl crate::SceneTree {
     pub fn counters(&self) -> Counters {
         Counters {
             nodes_visited: self.totals.nodes_visited.load(Relaxed),
+            transforms_updated: self.totals.transforms_updated.load(Relaxed),
+            transforms_walked: self.totals.transforms_walked.load(Relaxed),
             pairs_tested: self.totals.pairs_tested.load(Relaxed),
             draw_items: self.totals.draw_items.load(Relaxed),
         }

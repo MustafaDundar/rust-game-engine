@@ -814,6 +814,11 @@ impl SceneTree {
 
     /// Computes the up-to-date global transform by walking up the tree.
     pub fn global_transform(&self, id: NodeId) -> Affine2 {
+        self.totals.add_walk();
+        self.walk_up(id)
+    }
+
+    fn walk_up(&self, id: NodeId) -> Affine2 {
         let Some(node) = self.node(id) else {
             return Affine2::IDENTITY;
         };
@@ -826,7 +831,7 @@ impl SceneTree {
         }
         let parent = node
             .parent
-            .map(|p| self.global_transform(p))
+            .map(|p| self.walk_up(p))
             .unwrap_or(Affine2::IDENTITY);
         parent * local
     }
@@ -841,12 +846,13 @@ impl SceneTree {
             .unwrap_or(Affine2::IDENTITY);
         let (full, safe) = (self.viewport_rect(), self.viewport_safe_area());
         let mut stack = vec![(id, parent_global, self.anchor_area(id))];
-        let mut visited = 0;
+        let (mut visited, mut updated) = (0, 0);
         while let Some((n, parent_global, area)) = stack.pop() {
             visited += 1;
             let Some(d) = self.untouched_mut(n) else {
                 continue;
             };
+            updated += 1;
             d.global = match d.kind {
                 NodeKind::CanvasLayer { .. } => d.local_affine(full),
                 _ if d.kind.is_2d() => parent_global * d.local_affine(area),
@@ -866,6 +872,7 @@ impl SceneTree {
             stack.extend(d.children.iter().map(|&c| (c, g, child_area)));
         }
         self.totals.add_nodes(visited);
+        self.totals.add_transforms(updated);
     }
 
     /// The area that `id` is placed and anchored in: the safe area when its

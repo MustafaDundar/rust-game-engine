@@ -31,6 +31,7 @@ fn walks_count_every_node() {
         t.tree_order();
     });
     assert_eq!(walk.nodes_visited, 12);
+    assert_eq!((walk.transforms_updated, walk.transforms_walked), (0, 0));
     assert_eq!((walk.pairs_tested, walk.draw_items), (0, 0));
 
     // A frame walks the whole tree some number of times, whatever its size.
@@ -218,4 +219,19 @@ fn draw_items_are_counted() {
     let mut items = 0;
     let c = count(&mut tree, |t| items = t.draw_list().items.len());
     assert_eq!((c.draw_items, items), (7, 7));
+}
+
+#[test]
+fn transforms_are_counted() {
+    let mut tree = with_nodes(10);
+    let node = tree.get_node("Group/N3").unwrap();
+    let c = count(&mut tree, |t| {
+        t.node_mut(node).unwrap().transform.position.x = 5.0;
+        t.global_transform(node);
+        t.global_transform(node);
+    });
+    // One walk each, however far up.
+    assert_eq!((c.transforms_updated, c.transforms_walked), (0, 2));
+    let update = count(&mut tree, |t| t.update_transforms());
+    assert!((1..=12).contains(&update.transforms_updated), "{update:?}");
 }
