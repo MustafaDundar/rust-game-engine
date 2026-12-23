@@ -38,3 +38,7 @@ web-time.workspace = true
 web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlCanvasElement", "Navigator", "Storage", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "InputEvent", "CompositionEvent", "Event", "EventTarget", "Node", "ClipboardEvent", "DataTransfer"] }
 console_log.workspace = true
 console_error_panic_hook.workspace = true
+
+# Small PNGs for the golden images (`tests/golden.rs`).
+[dev-dependencies]
+image.workspace = true

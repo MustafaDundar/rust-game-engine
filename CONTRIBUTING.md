@@ -24,6 +24,17 @@ cargo test --workspace
   can be tested headlessly. Add a test in `crates/rge_core/tests/` for new behaviour.
 - Rendering changes go in `rge_render`. If you change `sprite.wgsl`, the `shader` test validates
   it with naga.
+- The `golden` test plays examples without a window and compares the last frame with the PNGs in
+  `crates/rge/tests/golden/`. It needs Mesa's software Vulkan driver (Debian and Ubuntu:
+  `sudo apt install mesa-vulkan-drivers`) and says that it was skipped without one. When it
+  fails, it names the actual and difference images it wrote to `target/tmp/golden/` (in CI: the
+  `golden-differences` artifact). If the change is intended, update the PNGs, look at them and
+  commit them:
+
+  ```bash
+  RGE_UPDATE_GOLDENS=1 cargo test -p rge --test golden
+  ```
+- Claims about speed need numbers: see [docs/benchmarks.md](docs/benchmarks.md).
 - Follow Godot's naming where it makes sense (`queue_free`, `get_node`, `area_entered`). That
   helps Godot users feel at home.
 - Keep dependencies on their latest stable versions.

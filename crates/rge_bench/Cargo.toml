@@ -1,0 +1,15 @@
+[package]
+name = "rge_bench"
+description = "Benchmarks of the RGE game engine (see docs/benchmarks.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+rge_core.workspace = true
+rge_render.workspace = true
+pollster.workspace = true

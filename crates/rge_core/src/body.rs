@@ -292,6 +292,7 @@ impl SceneTree {
         //    deeper means we are jumping through from below.
         for _ in 0..4 {
             let mut pushed = false;
+            self.totals.add_pairs(solids.len());
             for (_, solid, one_way) in &solids {
                 if let Some((n, depth)) = penetration(&shape_at(pos), solid) {
                     if *one_way && !(one_way_ok(n) && depth <= ONE_WAY_MARGIN + body.safe_margin) {
@@ -313,6 +314,7 @@ impl SceneTree {
                 break;
             }
             let me = shape_at(pos);
+            self.totals.add_pairs(solids.len());
             let first = solids
                 .iter()
                 .filter_map(|(sid, solid, one_way)| {
@@ -393,6 +395,7 @@ impl SceneTree {
         {
             let snap = -up * (body.floor_snap_length + body.safe_margin);
             let me = shape_at(pos);
+            self.totals.add_pairs(solids.len());
             let first = solids
                 .iter()
                 .filter_map(|(sid, solid, one_way)| {

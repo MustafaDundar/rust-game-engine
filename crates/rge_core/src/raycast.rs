@@ -238,6 +238,7 @@ impl SceneTree {
             query.collide_with_bodies,
             query.collide_with_areas,
         );
+        self.totals.add_pairs(shapes.len());
         for (id, shape) in shapes {
             if query.exclude.contains(&id) {
                 continue;
@@ -265,7 +266,9 @@ impl SceneTree {
     /// Bodies whose shapes contain `point` (Godot's `intersect_point`), in tree order.
     pub fn intersect_point(&self, point: Vec2, collision_mask: u32) -> Vec<NodeId> {
         let mut out: Vec<NodeId> = Vec::new();
-        for (id, shape) in self.query_shapes(collision_mask, true, false) {
+        let shapes = self.query_shapes(collision_mask, true, false);
+        self.totals.add_pairs(shapes.len());
+        for (id, shape) in shapes {
             if shape.contains(point) && !out.contains(&id) {
                 out.push(id);
             }

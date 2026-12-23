@@ -1,0 +1,6 @@
+# Made by Godot when the project is opened or run.
+.godot/
+*.uid
+# Exported builds.
+build/
+export_presets.cfg

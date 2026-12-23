@@ -3,6 +3,9 @@
 //! A small instanced 2D renderer built on [wgpu]. It turns a
 //! [`rge_core::DrawList`] into GPU draw calls, batching consecutive quads that
 //! share a texture into a single instanced draw.
+//!
+//! [`Renderer::new`] draws to a window, [`Renderer::new_headless`] into an
+//! image without one (for tests, benchmarks and tools).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -276,6 +279,11 @@ pub struct Renderer {
     capture: bool,
     /// The last captured frame, until taken.
     captured: Option<rge_core::Image>,
+    /// Without a window: the texture frames are drawn into.
+    headless: Option<wgpu::Texture>,
+    adapter_info: wgpu::AdapterInfo,
+    /// Draw calls in the last frame.
+    draw_calls: u32,
     /// Format of the views we render into (an sRGB view of the surface if needed).
     target_format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
@@ -341,17 +349,7 @@ impl Renderer {
             })
             .await
             .map_err(RendererError::Adapter)?;
-        log::info!("GPU adapter: {:?}", adapter.get_info());
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("rge device"),
-                required_limits: wgpu::Limits::downlevel_webgl2_defaults()
-                    .using_resolution(adapter.limits()),
-                ..Default::default()
-            })
-            .await
-            .map_err(RendererError::Device)?;
+        let (device, queue) = Self::open_device(&adapter).await?;
 
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
@@ -379,7 +377,106 @@ impl Renderer {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         surface.configure(&device, &config);
+        let info = adapter.get_info();
+        Ok(Self::with_device(
+            instance,
+            Some(surface),
+            info,
+            device,
+            queue,
+            config,
+            target_format,
+        ))
+    }
 
+    /// Creates a renderer without a window. It draws `width` x `height` pixel
+    /// frames into a texture, with the same shaders and passes as on screen;
+    /// [`Renderer::render_to_image`] returns them.
+    ///
+    /// `software` asks for a CPU implementation of the graphics API (such as
+    /// Mesa's lavapipe on Linux), which draws the same picture on any machine.
+    /// Fails with [`RendererError::Adapter`] when there is no fitting adapter.
+    /// Not for browsers, which cannot wait for a frame to be read back.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn new_headless(
+        width: u32,
+        height: u32,
+        software: bool,
+    ) -> Result<Self, RendererError> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::default(),
+                force_fallback_adapter: software,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(RendererError::Adapter)?;
+        let (device, queue) = Self::open_device(&adapter).await?;
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            format,
+            color_space: Default::default(),
+            width: width.max(1),
+            height: height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: Vec::new(),
+        };
+        let info = adapter.get_info();
+        let mut renderer = Self::with_device(instance, None, info, device, queue, config, format);
+        renderer.headless = Some(renderer.create_headless_target());
+        Ok(renderer)
+    }
+
+    async fn open_device(
+        adapter: &wgpu::Adapter,
+    ) -> Result<(wgpu::Device, wgpu::Queue), RendererError> {
+        log::info!("GPU adapter: {:?}", adapter.get_info());
+        adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("rge device"),
+                required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                    .using_resolution(adapter.limits()),
+                ..Default::default()
+            })
+            .await
+            .map_err(RendererError::Device)
+    }
+
+    /// The texture a renderer without a window draws into.
+    fn create_headless_target(&self) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rge headless frame"),
+            size: wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: self.config.usage,
+            view_formats: &[],
+        })
+    }
+
+    /// Everything that does not depend on where frames end up: pipelines,
+    /// samplers and buffers.
+    fn with_device(
+        instance: wgpu::Instance,
+        surface: Option<wgpu::Surface<'static>>,
+        adapter_info: wgpu::AdapterInfo,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        config: wgpu::SurfaceConfiguration,
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rge sprite shader"),
             source: wgpu::ShaderSource::Wgsl(SPRITE_WGSL.into()),
@@ -579,12 +676,15 @@ impl Renderer {
 
         let mut renderer = Self {
             instance,
-            surface: Some(surface),
+            surface,
             device,
             queue,
             config,
             capture: false,
             captured: None,
+            headless: None,
+            adapter_info,
+            draw_calls: 0,
             target_format,
             pipeline,
             add_pipeline,
@@ -618,7 +718,30 @@ impl Renderer {
             pixelated: false,
             linear: false,
         });
-        Ok(renderer)
+        renderer
+    }
+
+    /// The graphics adapter in use, such as `llvmpipe (LLVM 20.1.2, 256 bits)
+    /// (Vulkan, software)`.
+    pub fn adapter_name(&self) -> String {
+        let info = &self.adapter_info;
+        let kind = match info.device_type {
+            wgpu::DeviceType::Cpu => ", software",
+            _ => "",
+        };
+        format!("{} ({:?}{kind})", info.name, info.backend)
+    }
+
+    /// How many draw calls the last frame took.
+    pub fn draw_calls(&self) -> u32 {
+        self.draw_calls
+    }
+
+    /// Waits until the GPU has finished everything it was given.
+    pub fn wait_for_gpu(&self) {
+        if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("waiting for the GPU failed: {e}");
+        }
     }
 
     /// Godot's blend modes (from its RenderingDevice blend attachments).
@@ -804,7 +927,8 @@ impl Renderer {
 
     /// Draws batches; scissor rectangles are in game-area pixels and are
     /// moved by `offset` (where the game area starts in the target). Lit
-    /// items read `light` (the light map, or white).
+    /// items read `light` (the light map, or white). Returns the number of
+    /// draw calls.
     fn draw_batches(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -813,9 +937,10 @@ impl Renderer {
         offset: [u32; 2],
         materials: &rge_core::RenderMaterials,
         light: &wgpu::BindGroup,
-    ) {
+    ) -> u32 {
+        let mut draw_calls = 0;
         if batches.is_empty() {
-            return;
+            return draw_calls;
         }
         pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
         pass.set_bind_group(2, light, &[]);
@@ -842,7 +967,9 @@ impl Renderer {
                 .map_or(&self.no_material, |(_, g)| g);
             pass.set_bind_group(3, group, &[]);
             pass.draw(0..6, start..end);
+            draw_calls += 1;
         }
+        draw_calls
     }
 
     /// Binds the groups the sprite shader needs but a light pass does not use.
@@ -966,6 +1093,9 @@ impl Renderer {
         if let Some(surface) = &self.surface {
             surface.configure(&self.device, &self.config);
         }
+        if self.headless.is_some() {
+            self.headless = Some(self.create_headless_target());
+        }
     }
 
     /// Drops the window surface. Call when the app is suspended: Android
@@ -984,6 +1114,9 @@ impl Renderer {
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
     {
+        if self.headless.is_some() {
+            return Err(RendererError::UnsupportedSurface);
+        }
         let surface = self
             .instance
             .create_surface(window)
@@ -993,9 +1126,9 @@ impl Renderer {
         Ok(())
     }
 
-    /// Whether there is a surface to draw into.
+    /// Whether there is no surface to draw into (never without a window).
     pub fn is_suspended(&self) -> bool {
-        self.surface.is_none()
+        self.surface.is_none() && self.headless.is_none()
     }
 
     /// Uploads RGBA pixel data for a texture handle (replacing any previous data).
@@ -1069,6 +1202,12 @@ impl Renderer {
             self.upload_texture(upload);
         }
 
+        if let Some(texture) = self.headless.clone() {
+            if let Some(readback) = self.draw_frame(list, &texture) {
+                self.captured = self.read_frame(readback);
+            }
+            return;
+        }
         let Some(surface) = &self.surface else {
             return;
         };
@@ -1088,7 +1227,32 @@ impl Renderer {
                 return;
             }
         };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+        let readback = self.draw_frame(list, &frame.texture);
+        self.queue.present(frame);
+        if let Some(readback) = readback {
+            self.captured = self.read_frame(readback);
+        }
+    }
+
+    /// Draws one frame like [`Renderer::render`] and returns it as an image.
+    /// `None` when there was nothing to draw into or the frame could not be
+    /// read back (the log says why), which should not happen without a window.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_to_image(
+        &mut self,
+        list: &DrawList,
+        textures: Vec<TextureUpload>,
+    ) -> Option<rge_core::Image> {
+        self.capture_next_frame();
+        self.render(list, textures);
+        self.take_capture()
+    }
+
+    /// Records and submits the passes that draw `list` into `target`: the
+    /// window's next frame or the headless texture.
+    fn draw_frame(&mut self, list: &DrawList, target: &wgpu::Texture) -> Option<Readback> {
+        let mut draw_calls = 0;
+        let view = target.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.target_format),
             ..Default::default()
         });
@@ -1386,6 +1550,7 @@ impl Renderer {
                     pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
                     pass.set_bind_group(2, &self.textures[&normal].bind_group, &[]);
                     pass.draw(0..6, start..end);
+                    draw_calls += 1;
                 }
             }
             drop(pass);
@@ -1401,6 +1566,7 @@ impl Renderer {
             for &((texture, _, _, _), start, end) in &light_batches {
                 pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
                 pass.draw(0..6, start..end);
+                draw_calls += 1;
             }
             drop(pass);
 
@@ -1416,10 +1582,12 @@ impl Renderer {
                 pass.set_pipeline(&self.add_pipeline);
                 pass.set_bind_group(1, &self.textures[texture].bind_group, &[]);
                 pass.draw(0..6, *light..light + 1);
+                draw_calls += 1;
                 if !triangles.is_empty() {
                     pass.set_pipeline(&self.shadow_pipeline);
                     pass.set_bind_group(1, &self.textures[&TextureId::WHITE].bind_group, &[]);
                     pass.draw(0..6, triangles.clone());
+                    draw_calls += 1;
                 }
                 drop(pass);
 
@@ -1431,6 +1599,7 @@ impl Renderer {
                 pass.set_bind_group(0, &self.screen_globals.1, &[]);
                 pass.set_bind_group(1, &targets.scratch.bind_group, &[]);
                 pass.draw(0..6, *compose..compose + 1);
+                draw_calls += 1;
             }
         }
         if let Some(size) = render_size {
@@ -1442,7 +1611,7 @@ impl Renderer {
             _ => &self.textures[&TextureId::WHITE].bind_group,
         };
         let draw_all = |pass: &mut wgpu::RenderPass<'_>, full: [u32; 4], offset: [u32; 2]| {
-            self.draw_batches(pass, &batches, full, offset, &list.materials, light_group);
+            self.draw_batches(pass, &batches, full, offset, &list.materials, light_group)
         };
 
         if render_size.is_some() {
@@ -1452,7 +1621,7 @@ impl Renderer {
                 &offscreen.view,
                 clear(list.clear_color.to_linear()),
             );
-            draw_all(&mut pass, full_game, [0, 0]);
+            draw_calls += draw_all(&mut pass, full_game, [0, 0]);
             drop(pass);
 
             let mut pass = Self::begin_pass(&mut encoder, &view, black);
@@ -1463,6 +1632,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.blit_globals.1, &[]);
             pass.set_bind_group(1, &offscreen.bind_group, &[]);
             pass.draw(0..6, extra..extra + 1);
+            draw_calls += 1;
         } else {
             let background = if bars {
                 black
@@ -1478,21 +1648,20 @@ impl Renderer {
                 pass.set_bind_group(0, &self.screen_globals.1, &[]);
                 pass.set_bind_group(1, &self.textures[&TextureId::WHITE].bind_group, &[]);
                 pass.draw(0..6, extra..extra + 1);
+                draw_calls += 1;
             }
             let origin = [rect_min.x.round() as u32, rect_min.y.round() as u32];
             let full = [origin[0], origin[1], game_size.0, game_size.1];
-            draw_all(&mut pass, full, origin);
+            draw_calls += draw_all(&mut pass, full, origin);
         }
         let readback = self
             .capture
-            .then(|| self.copy_frame(&mut encoder, &frame.texture))
+            .then(|| self.copy_frame(&mut encoder, target))
             .flatten();
         self.capture = false;
         self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
-        if let Some(readback) = readback {
-            self.captured = self.read_frame(readback);
-        }
+        self.draw_calls = draw_calls;
+        readback
     }
 
     /// Captures the next rendered frame; get it with [`Renderer::take_capture`].

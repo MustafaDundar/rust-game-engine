@@ -1,0 +1,303 @@
+//! The benchmark scenes. Sizes are parameters, so that tests can use small
+//! ones. `tools/godot_bench/scenes.gd` mirrors every number in here.
+
+use rge_core::prelude::*;
+use rge_core::{RayQuery, TileCollision, TileMapLayer, TileSet};
+
+/// The window all scenes are drawn in.
+pub const WINDOW: Vec2 = vec2(1280.0, 720.0);
+
+const GRAVITY: f32 = 980.0;
+
+fn empty() -> SceneTree {
+    let mut tree = SceneTree::new();
+    tree.set_window_size(WINDOW, 1.0);
+    tree
+}
+
+/// Adds `count` nodes in groups of 100, because adding many children to one
+/// parent is a benchmark of its own ([`crowd`]).
+fn add_grouped(tree: &mut SceneTree, count: usize, node: impl Fn(usize) -> Node) {
+    let root = tree.root();
+    for (g, first) in (0..count).step_by(100).enumerate() {
+        let children = (first..count.min(first + 100)).map(&node);
+        tree.add_child(
+            root,
+            Node::node2d(format!("Group{g}")).with_children(children),
+        );
+    }
+}
+
+/// `count` nodes that do nothing.
+pub fn idle_nodes(count: usize) -> SceneTree {
+    let mut tree = empty();
+    add_grouped(&mut tree, count, |i| {
+        Node::node2d(format!("N{i}")).with_position(vec2((i % 100) as f32, (i / 100) as f32))
+    });
+    tree
+}
+
+/// Turns around its starting point.
+struct Orbit {
+    center: Vec2,
+    angle: f32,
+}
+
+impl Script for Orbit {
+    fn process(&mut self, ctx: &mut Ctx, delta: f32) {
+        self.angle += delta;
+        ctx.set_position(self.center + Vec2::from_angle(self.angle) * 10.0);
+    }
+}
+
+/// `count` nodes, each moved by a script of its own every frame.
+pub fn moving_nodes(count: usize) -> SceneTree {
+    let mut tree = empty();
+    add_grouped(&mut tree, count, |i| {
+        let center = vec2((i % 100) as f32 * 12.0, (i / 100) as f32 * 7.0);
+        Node::node2d(format!("N{i}"))
+            .with_position(center)
+            .with_script(Orbit {
+                center,
+                angle: i as f32,
+            })
+    });
+    tree
+}
+
+/// An empty node that takes a crowd of children.
+pub fn crowd() -> (SceneTree, NodeId) {
+    let mut tree = empty();
+    let root = tree.root();
+    let parent = tree.add_child(root, Node::node2d("Crowd"));
+    (tree, parent)
+}
+
+/// A child for [`crowd`]: with a name of its own, or named like all the others
+/// (so that the engine has to find a free name).
+pub fn crowd_member(i: usize, own_name: bool) -> Node {
+    if own_name {
+        Node::node2d(format!("N{i}"))
+    } else {
+        Node::node2d("Enemy")
+    }
+}
+
+/// `count` circles and boxes that fall into a pit and pile up.
+pub fn rigid_bodies(count: usize) -> SceneTree {
+    let mut tree = empty();
+    let root = tree.root();
+    let wall =
+        |name: &str, size, at| Node::static_body(name, Shape2D::Rect { size }).with_position(at);
+    tree.add_child(root, wall("Floor", vec2(1280.0, 40.0), vec2(640.0, 700.0)));
+    tree.add_child(root, wall("Left", vec2(40.0, 4000.0), vec2(20.0, -1300.0)));
+    tree.add_child(
+        root,
+        wall("Right", vec2(40.0, 4000.0), vec2(1260.0, -1300.0)),
+    );
+    add_grouped(&mut tree, count, |i| {
+        let shape = if i.is_multiple_of(2) {
+            Shape2D::Circle { radius: 8.0 }
+        } else {
+            Shape2D::Rect {
+                size: vec2(14.0, 14.0),
+            }
+        };
+        // Rows of 50, every other one shifted so that they do not stack neatly.
+        let (column, row) = ((i % 50) as f32, i / 50);
+        let shift = if row.is_multiple_of(2) { 0.0 } else { 7.0 };
+        let at = vec2(100.0 + column * 22.0 + shift, 660.0 - row as f32 * 22.0);
+        Node::rigid_body(format!("B{i}"), shape).with_position(at)
+    });
+    tree
+}
+
+/// Walks, falls, and turns around at walls.
+struct Walker {
+    speed: f32,
+}
+
+impl Script for Walker {
+    fn physics_process(&mut self, ctx: &mut Ctx, delta: f32) {
+        let body = ctx.body();
+        body.velocity.x = self.speed;
+        body.velocity.y += GRAVITY * delta;
+        ctx.move_and_slide(delta);
+        if ctx.body().is_on_wall() {
+            self.speed = -self.speed;
+        }
+    }
+}
+
+fn walker(i: usize, at: Vec2) -> Node {
+    let size = vec2(10.0, 16.0);
+    // On layer 2, looking at layer 1: characters pass through each other.
+    Node::character_body(format!("C{i}"), Shape2D::Rect { size })
+        .with_position(at)
+        .with_collision_layer(2)
+        .with_collision_mask(1)
+        .with_script(Walker {
+            speed: if i.is_multiple_of(2) { 60.0 } else { -60.0 },
+        })
+}
+
+/// `count` characters that walk on 100 platforms between walls.
+pub fn characters(count: usize) -> SceneTree {
+    let mut tree = empty();
+    // Ten columns of ten floors, each with a wall at its end.
+    add_grouped(&mut tree, 200, |i| {
+        let (column, row) = ((i / 2 % 10) as f32, (i / 20) as f32);
+        let corner = vec2(column * 200.0, row * 70.0 + 60.0);
+        let (size, at) = if i.is_multiple_of(2) {
+            (vec2(200.0, 10.0), corner + vec2(100.0, 5.0))
+        } else {
+            (vec2(10.0, 60.0), corner + vec2(5.0, -30.0))
+        };
+        Node::static_body(format!("S{i}"), Shape2D::Rect { size }).with_position(at)
+    });
+    let root = tree.root();
+    let size = vec2(10.0, 700.0);
+    let end = Node::static_body("End", Shape2D::Rect { size }).with_position(vec2(2005.0, 350.0));
+    tree.add_child(root, end);
+    add_grouped(&mut tree, count, |i| {
+        let platform = i % 100;
+        let (column, row) = ((platform % 10) as f32, (platform / 10) as f32);
+        let along = 20.0 + (i / 100 % 10) as f32 * 17.0;
+        walker(i, vec2(column * 200.0 + along, row * 70.0 + 50.0))
+    });
+    tree
+}
+
+/// Casts rays in all directions every physics step.
+struct RayCaster {
+    rays: usize,
+    hits: usize,
+    turn: f32,
+}
+
+impl Script for RayCaster {
+    fn physics_process(&mut self, ctx: &mut Ctx, delta: f32) {
+        self.turn += delta;
+        self.hits = 0;
+        for i in 0..self.rays {
+            let from = vec2((i % 100) as f32 * 12.8, (i / 100 % 100) as f32 * 7.2);
+            let to = from + Vec2::from_angle(i as f32 + self.turn) * 200.0;
+            if ctx.tree.intersect_ray(&RayQuery::new(from, to)).is_some() {
+                self.hits += 1;
+            }
+        }
+    }
+}
+
+/// `rays` rays of 200 pixels per physics step among `bodies` static circles.
+pub fn ray_casts(rays: usize, bodies: usize) -> SceneTree {
+    let mut tree = empty();
+    add_grouped(&mut tree, bodies, |i| {
+        let at = vec2((i % 40) as f32 * 32.0 + 16.0, (i / 40) as f32 * 28.0 + 14.0);
+        Node::static_body(format!("S{i}"), Shape2D::Circle { radius: 6.0 }).with_position(at)
+    });
+    let caster = RayCaster {
+        rays,
+        hits: 0,
+        turn: 0.0,
+    };
+    let root = tree.root();
+    tree.add_child(root, Node::node2d("RayCaster").with_script(caster));
+    tree
+}
+
+/// `count` sprites in moving groups of 100. Each group uses one of 4 textures.
+pub fn sprites(count: usize) -> SceneTree {
+    let mut tree = empty();
+    let textures =
+        [[255, 90, 90], [90, 255, 90], [90, 90, 255], [255, 255, 90]].map(|[r, g, b]| {
+            tree.textures
+                .checkerboard(16, 4, [r, g, b, 255], [40, 40, 40, 255])
+        });
+    let root = tree.root();
+    for (g, first) in (0..count).step_by(100).enumerate() {
+        let center = vec2((g % 20) as f32 * 60.0 + 20.0, (g / 20) as f32 * 70.0 + 20.0);
+        let children = (first..count.min(first + 100)).map(|i| {
+            let at = vec2((i % 10) as f32 * 6.0, (i / 10 % 10) as f32 * 7.0);
+            Node::sprite(format!("S{i}"), textures[g % 4], vec2(16.0, 16.0)).with_position(at)
+        });
+        let group = Node::node2d(format!("Group{g}"))
+            .with_position(center)
+            .with_script(Orbit {
+                center,
+                angle: g as f32,
+            })
+            .with_children(children);
+        tree.add_child(root, group);
+    }
+    tree
+}
+
+/// Moves the camera over the map.
+struct Scroll;
+
+impl Script for Scroll {
+    fn process(&mut self, ctx: &mut Ctx, delta: f32) {
+        ctx.translate(vec2(300.0, 200.0) * delta);
+    }
+}
+
+/// A map of `side` x `side` filled cells of 16 pixels and a camera that scrolls
+/// over it.
+pub fn tile_map(side: i32) -> SceneTree {
+    let mut tree = empty();
+    let mut layer = new_layer(&mut tree, false);
+    for y in 0..side {
+        for x in 0..side {
+            layer.set_cell((x, y), (((x * 7 + y * 3) % 4) as u32, 0));
+        }
+    }
+    let root = tree.root();
+    tree.add_child(root, Node::tilemap("Map", layer));
+    let camera = Node::camera("Camera")
+        .with_position(WINDOW)
+        .with_script(Scroll);
+    tree.add_child(root, camera);
+    tree
+}
+
+/// A map with floors that have gaps, `side` x `side` cells, and `count`
+/// characters that walk on them.
+pub fn tile_map_characters(side: i32, count: usize) -> SceneTree {
+    let mut tree = empty();
+    let mut layer = new_layer(&mut tree, true);
+    for y in (9..side).step_by(10) {
+        for x in 0..side {
+            // Floors of 18 cells, a step at each end, then a gap of 2.
+            if x % 20 < 18 {
+                layer.set_cell((x, y), (0, 0));
+            }
+            if x % 20 == 0 || x % 20 == 17 {
+                layer.set_cell((x, y - 1), (0, 0));
+            }
+        }
+    }
+    let root = tree.root();
+    tree.add_child(root, Node::tilemap("Map", layer));
+    let columns = (side / 20).max(1) as usize;
+    let rows = (side / 10).max(1) as usize;
+    add_grouped(&mut tree, count, |i| {
+        let (column, row) = (i % columns, i / columns % rows);
+        let floor = vec2(column as f32 * 320.0, row as f32 * 160.0 + 144.0);
+        walker(i, floor + vec2(144.0, -8.0))
+    });
+    tree
+}
+
+/// An empty layer with four tiles of 16 pixels.
+fn new_layer(tree: &mut SceneTree, solid: bool) -> TileMapLayer {
+    let (a, b) = ([90, 160, 90, 255], [70, 130, 70, 255]);
+    let texture = tree.textures.checkerboard(64, 16, a, b);
+    let mut tiles = TileSet::new(texture, (16, 16), (64, 64));
+    if solid {
+        for x in 0..4 {
+            tiles = tiles.with_collision((x, 0), TileCollision::Solid);
+        }
+    }
+    TileMapLayer::new(tiles)
+}

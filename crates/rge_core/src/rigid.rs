@@ -902,6 +902,7 @@ impl SceneTree {
         loop {
             let first_new = touching.len();
             for i in 0..rigid_count {
+                self.totals.add_pairs(bodies.len() - i - 1);
                 for j in (i + 1)..bodies.len() {
                     let (a, b) = (&bodies[i], &bodies[j]);
                     if (!a.awake && !b.awake) || checked.contains(&(i, j)) {

@@ -150,6 +150,8 @@ pub struct SceneTree {
     quit_requested: bool,
     window_title: Option<String>,
     screenshot_requests: Vec<std::path::PathBuf>,
+    /// Work done so far (see [`crate::Counters`]).
+    pub(crate) totals: crate::counters::Totals,
 }
 
 impl Default for SceneTree {
@@ -239,6 +241,7 @@ impl SceneTree {
             quit_requested: false,
             window_title: None,
             screenshot_requests: Vec::new(),
+            totals: Default::default(),
         }
     }
 
@@ -422,13 +425,16 @@ impl SceneTree {
     /// Godot-style unique names: a second "Coin" becomes "Coin2".
     fn unique_child_name(&self, parent: NodeId, name: String) -> String {
         let taken = |n: &str| {
-            self.node(parent)
-                .map(|p| {
-                    p.children
-                        .iter()
-                        .any(|&c| self.node(c).is_some_and(|d| d.name == n))
-                })
-                .unwrap_or(false)
+            let Some(p) = self.node(parent) else {
+                return false;
+            };
+            let found = p
+                .children
+                .iter()
+                .position(|&c| self.node(c).is_some_and(|d| d.name == n));
+            self.totals
+                .add_nodes(found.map_or(p.children.len(), |i| i + 1));
+            found.is_some()
         };
         if !taken(&name) {
             return name;
@@ -557,6 +563,7 @@ impl SceneTree {
     }
 
     fn collect_subtree(&self, id: NodeId, out: &mut Vec<NodeId>) {
+        let before = out.len();
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
             if let Some(d) = self.node(n) {
@@ -564,6 +571,7 @@ impl SceneTree {
                 stack.extend(d.children.iter().rev().copied());
             }
         }
+        self.totals.add_nodes(out.len() - before);
     }
 
     // ------------------------------------------------------------------
@@ -599,7 +607,9 @@ impl SceneTree {
             .unwrap_or(Affine2::IDENTITY);
         let (full, safe) = (self.viewport_rect(), self.viewport_safe_area());
         let mut stack = vec![(id, parent_global, self.anchor_area(id))];
+        let mut visited = 0;
         while let Some((n, parent_global, area)) = stack.pop() {
+            visited += 1;
             let Some(d) = self.node_mut(n) else { continue };
             d.global = match d.kind {
                 NodeKind::CanvasLayer { .. } => d.local_affine(full),
@@ -620,6 +630,7 @@ impl SceneTree {
             let children = d.children.clone();
             stack.extend(children.into_iter().map(|c| (c, g, child_area)));
         }
+        self.totals.add_nodes(visited);
     }
 
     /// The area that `id` is placed and anchored in: the safe area when its
@@ -936,7 +947,9 @@ impl SceneTree {
         if let Some(parent) = self.node(id).and_then(|n| n.parent)
             && let Some(p) = self.node_mut(parent)
         {
+            let siblings = p.children.len();
             p.children.retain(|&c| c != id);
+            self.totals.add_nodes(siblings);
         }
         let dead: HashSet<NodeId> = subtree.iter().copied().collect();
         for n in subtree {
@@ -1115,6 +1128,7 @@ impl SceneTree {
         let mut areas_now = HashSet::new();
         let mut bodies_now = HashSet::new();
         for (i, (a, sa, ka)) in shapes.iter().enumerate() {
+            self.totals.add_pairs(shapes.len() - i - 1);
             for (b, sb, kb) in &shapes[i + 1..] {
                 if a == b {
                     continue;
@@ -1369,7 +1383,9 @@ impl SceneTree {
                 (p - camera_center) * camera_zoom + viewport * 0.5
             }
         };
+        let mut visited = 0;
         while let Some((id, parent, after_children)) = stack.pop() {
+            visited += 1;
             let Some(n) = self.node(id) else { continue };
             if !n.visible || n.queued_for_free {
                 continue;
@@ -2510,6 +2526,7 @@ impl SceneTree {
                 stack.push((c, child_ctx, false));
             }
         }
+        self.totals.add_nodes(visited);
 
         if !rich_jobs.is_empty() {
             let oversample = self.text_oversampling();
@@ -2623,6 +2640,7 @@ impl SceneTree {
         let mut items: Vec<DrawItem> = items.into_iter().map(|(_, i)| i).collect();
         self.debug.last_draw_count = items.len();
         items.extend(self.debug_items(camera_zoom));
+        self.totals.add_draw_items(items.len());
         DrawList {
             clear_color: self.clear_color,
             camera_center,

@@ -219,100 +219,104 @@ impl Script for Scene {
     }
 }
 
-fn main() {
-    let config = AppConfig::new("RGE Lights")
+// `tests/golden.rs` draws this example too, without a window.
+pub fn config() -> AppConfig {
+    AppConfig::new("RGE Lights")
         .with_size(W as u32, H as u32)
-        .with_stretch(ContentScale::canvas_items(W, H));
-    let result = rge::run(config, |tree| {
-        tree.clear_color = Color::hex(0x101018);
-        let bricks = make(tree, 128, brick_color, brick_height, 6.0);
-        let shield = make(tree, 128, shield_color, shield_height, 10.0);
-        let crate_tex = make(tree, 64, crate_color, crate_height, 6.0);
+        .with_stretch(ContentScale::canvas_items(W, H))
+}
 
-        let crate_node = |name: &str, x: f32, s: f32| {
-            let half = 32.0 * s;
-            Node::sprite(name, crate_tex.0, Vec2::splat(64.0 * s))
-                .with_position(vec2(x, FLOOR_Y - half))
-                .with_child(
-                    Node::light_occluder(
-                        "Occluder",
-                        vec![
-                            vec2(-half, -half),
-                            vec2(half, -half),
-                            vec2(half, half),
-                            vec2(-half, half),
-                        ],
-                    )
-                    // Listed clockwise: the crate itself stays lit, its
-                    // shadow starts behind it.
-                    .with_occluder(|o| o.cull_mode = CullMode::CounterClockwise),
+pub fn setup(tree: &mut SceneTree) {
+    tree.clear_color = Color::hex(0x101018);
+    let bricks = make(tree, 128, brick_color, brick_height, 6.0);
+    let shield = make(tree, 128, shield_color, shield_height, 10.0);
+    let crate_tex = make(tree, 64, crate_color, crate_height, 6.0);
+
+    let crate_node = |name: &str, x: f32, s: f32| {
+        let half = 32.0 * s;
+        Node::sprite(name, crate_tex.0, Vec2::splat(64.0 * s))
+            .with_position(vec2(x, FLOOR_Y - half))
+            .with_child(
+                Node::light_occluder(
+                    "Occluder",
+                    vec![
+                        vec2(-half, -half),
+                        vec2(half, -half),
+                        vec2(half, half),
+                        vec2(-half, half),
+                    ],
                 )
-        };
-        let shields = Node::node2d("Shields").with_children([
-            Node::sprite("Left", shield.0, Vec2::splat(128.0)).with_position(vec2(330.0, 250.0)),
-            Node::sprite("Spinning", shield.0, Vec2::splat(160.0))
-                .with_position(vec2(640.0, 230.0)),
-            // Mirrored: its normals mirror too.
-            Node::sprite("Right", shield.0, Vec2::splat(128.0))
-                .with_position(vec2(950.0, 250.0))
-                .with_scale(vec2(-1.0, 1.0)),
-        ]);
+                // Listed clockwise: the crate itself stays lit, its
+                // shadow starts behind it.
+                .with_occluder(|o| o.cull_mode = CullMode::CounterClockwise),
+            )
+    };
+    let shields = Node::node2d("Shields").with_children([
+        Node::sprite("Left", shield.0, Vec2::splat(128.0)).with_position(vec2(330.0, 250.0)),
+        Node::sprite("Spinning", shield.0, Vec2::splat(160.0)).with_position(vec2(640.0, 230.0)),
+        // Mirrored: its normals mirror too.
+        Node::sprite("Right", shield.0, Vec2::splat(128.0))
+            .with_position(vec2(950.0, 250.0))
+            .with_scale(vec2(-1.0, 1.0)),
+    ]);
 
-        let root = tree.root();
-        tree.add_child(
-            root,
-            Node::node2d("World")
-                .with_script(Scene {
-                    maps: vec![bricks, shield, crate_tex],
-                    normals: true,
-                    height: 90.0,
-                })
-                .with_children([
-                    Node::canvas_modulate("Night", Color::rgb(0.16, 0.17, 0.24)),
-                    // A wall of bricks: one sprite, its texture repeated.
-                    Node::sprite("Wall", bricks.0, vec2(W, FLOOR_Y))
-                        .with_uv_rect([0.0, 0.0, W / 128.0, FLOOR_Y / 128.0])
-                        .with_position(vec2(W * 0.5, FLOOR_Y * 0.5)),
-                    Node::rect("Floor", vec2(W, H - FLOOR_Y), Color::hex(0x3a3530))
-                        .with_position(vec2(0.0, FLOOR_Y)),
-                    shields,
-                    crate_node("Crate1", 260.0, 1.0),
-                    crate_node("Crate2", 520.0, 1.5),
-                    crate_node("Crate3", 900.0, 1.2),
-                    crate_node("Crate4", 980.0, 0.8),
-                    // A low winter sun from the upper left, casting long shadows.
-                    Node::directional_light("Sun", Color::hex(0xbcd4ff), 0.55)
-                        .with_rotation(-0.55)
-                        .with_directional_light(|l| {
-                            l.height = 0.35;
-                            l.shadow_enabled = true;
-                            l.shadow_color = Color::rgba(0.0, 0.0, 0.0, 0.85);
-                            l.shadow_filter = ShadowFilter::Pcf5;
-                            l.max_distance = 900.0;
-                        }),
-                    Node::point_light("Torch", 420.0, Color::hex(0xffb36b)).with_light(|l| {
-                        l.height = 90.0;
+    let root = tree.root();
+    tree.add_child(
+        root,
+        Node::node2d("World")
+            .with_script(Scene {
+                maps: vec![bricks, shield, crate_tex],
+                normals: true,
+                height: 90.0,
+            })
+            .with_children([
+                Node::canvas_modulate("Night", Color::rgb(0.16, 0.17, 0.24)),
+                // A wall of bricks: one sprite, its texture repeated.
+                Node::sprite("Wall", bricks.0, vec2(W, FLOOR_Y))
+                    .with_uv_rect([0.0, 0.0, W / 128.0, FLOOR_Y / 128.0])
+                    .with_position(vec2(W * 0.5, FLOOR_Y * 0.5)),
+                Node::rect("Floor", vec2(W, H - FLOOR_Y), Color::hex(0x3a3530))
+                    .with_position(vec2(0.0, FLOOR_Y)),
+                shields,
+                crate_node("Crate1", 260.0, 1.0),
+                crate_node("Crate2", 520.0, 1.5),
+                crate_node("Crate3", 900.0, 1.2),
+                crate_node("Crate4", 980.0, 0.8),
+                // A low winter sun from the upper left, casting long shadows.
+                Node::directional_light("Sun", Color::hex(0xbcd4ff), 0.55)
+                    .with_rotation(-0.55)
+                    .with_directional_light(|l| {
+                        l.height = 0.35;
                         l.shadow_enabled = true;
-                        l.shadow_filter = ShadowFilter::Pcf13;
-                        l.shadow_color = Color::rgba(0.0, 0.0, 0.0, 0.9);
+                        l.shadow_color = Color::rgba(0.0, 0.0, 0.0, 0.85);
+                        l.shadow_filter = ShadowFilter::Pcf5;
+                        l.max_distance = 900.0;
                     }),
-                ]),
-        );
-        tree.add_child(
-            root,
-            Node::canvas_layer("Hud", 1).with_children([
-                Node::label(
-                    "Help",
-                    "mouse: torch · wheel / W S: torch height · Q E: turn the sun · 1: sun · 2: torch · N: normal maps",
-                    16.0,
-                    Color::hex(0xe0e1dd),
-                )
-                .with_position(vec2(16.0, 12.0)),
-                Node::label("Info", "", 16.0, Color::hex(0xf4a261)).with_position(vec2(16.0, 36.0)),
+                Node::point_light("Torch", 420.0, Color::hex(0xffb36b)).with_light(|l| {
+                    l.height = 90.0;
+                    l.shadow_enabled = true;
+                    l.shadow_filter = ShadowFilter::Pcf13;
+                    l.shadow_color = Color::rgba(0.0, 0.0, 0.0, 0.9);
+                }),
             ]),
-        );
-    });
-    if let Err(e) = result {
+    );
+    tree.add_child(
+        root,
+        Node::canvas_layer("Hud", 1).with_children([
+            Node::label(
+                "Help",
+                "mouse: torch · wheel / W S: torch height · Q E: turn the sun · 1: sun · 2: torch · N: normal maps",
+                16.0,
+                Color::hex(0xe0e1dd),
+            )
+            .with_position(vec2(16.0, 12.0)),
+            Node::label("Info", "", 16.0, Color::hex(0xf4a261)).with_position(vec2(16.0, 36.0)),
+        ]),
+    );
+}
+
+fn main() {
+    if let Err(e) = rge::run(config(), setup) {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
