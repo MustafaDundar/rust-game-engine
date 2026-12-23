@@ -825,8 +825,22 @@ impl SceneTree {
     // Transforms
     // ------------------------------------------------------------------
 
-    /// Computes the up-to-date global transform by walking up the tree.
+    /// The up-to-date global transform, with all changes so far: the stored one
+    /// if nothing changed on the way up to the root, else computed on that way.
     pub fn global_transform(&self, id: NodeId) -> Affine2 {
+        let Some(node) = self.node(id).filter(|n| n.kind.is_2d()) else {
+            return Affine2::IDENTITY;
+        };
+        if self.is_settled(id) {
+            debug_assert!(
+                crate::transforms::is_same(node.global, self.walk_up(id)),
+                "{}: {} is stored, not {}",
+                self.path_of(id),
+                node.global,
+                self.walk_up(id)
+            );
+            return node.global;
+        }
         self.totals.add_walk();
         self.walk_up(id)
     }
