@@ -65,6 +65,7 @@ mod texture;
 mod theme;
 mod tilemap;
 pub mod touch;
+mod transforms;
 mod tree_view;
 mod tween;
 pub mod ui;

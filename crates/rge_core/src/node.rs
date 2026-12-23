@@ -516,7 +516,12 @@ pub struct NodeData {
     /// While nodes are being freed, this still holds the ones that are gone.
     pub(crate) children: Vec<NodeId>,
     pub(crate) freed_children: Option<Box<FreedChildren>>,
+    /// As of the last update, like the two below (see `transforms.rs`).
     pub(crate) global: glam::Affine2,
+    /// What `global` was computed from.
+    pub(crate) inputs: crate::transforms::Inputs,
+    /// Where this node's children are placed.
+    pub(crate) below: crate::transforms::Area,
     pub(crate) is_ready: bool,
     pub(crate) queued_for_free: bool,
 }
