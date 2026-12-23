@@ -67,6 +67,9 @@ fn main() -> std::process::ExitCode {
                 title: "RGE Editor".to_owned(),
                 width: 1440,
                 height: 900,
+                min_size: Some((640, 480)),
+                // Its Quit would not ask about unsaved changes.
+                macos_menu: false,
                 ..Default::default()
             };
             let options = Options {

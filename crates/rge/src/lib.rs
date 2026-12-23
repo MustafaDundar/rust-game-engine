@@ -78,6 +78,12 @@ pub struct AppConfig {
     pub width: u32,
     pub height: u32,
     pub resizable: bool,
+    /// The smallest window size in logical pixels (Godot's `Window.min_size`).
+    pub min_size: Option<(u32, u32)>,
+    /// macOS: whether the app gets a small menu of its own. Its Quit (Cmd+Q)
+    /// ends the app at once, even where [`SceneTree::set_auto_accept_quit`] is
+    /// off. Without the menu Cmd+Q does the same as the window's close button.
+    pub macos_menu: bool,
     /// Rate of `physics_process` calls per second.
     pub physics_fps: u32,
     /// How the game fills the window (Godot's stretch settings). Disabled by default.
@@ -139,6 +145,8 @@ impl Default for AppConfig {
             width: 1280,
             height: 720,
             resizable: true,
+            min_size: None,
+            macos_menu: true,
             physics_fps: 60,
             content_scale: ContentScale::default(),
             app_name: None,
@@ -239,7 +247,15 @@ pub fn run(
     #[cfg(target_os = "android")]
     let event_loop = android::event_loop()?;
     #[cfg(not(target_os = "android"))]
-    let event_loop = EventLoop::new().map_err(RunError::EventLoop)?;
+    let event_loop = {
+        let mut builder = EventLoop::builder();
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_default_menu(config.macos_menu);
+        }
+        builder.build().map_err(RunError::EventLoop)?
+    };
     event_loop.set_control_flow(ControlFlow::Poll);
     let app = App {
         config,
@@ -442,6 +458,9 @@ impl App {
         if fixed_size {
             attributes =
                 attributes.with_inner_size(LogicalSize::new(self.config.width, self.config.height));
+        }
+        if let Some((width, height)) = self.config.min_size.filter(|_| !mobile) {
+            attributes = attributes.with_min_inner_size(LogicalSize::new(width, height));
         }
         #[cfg(target_arch = "wasm32")]
         let attributes = web_attributes(attributes);
@@ -759,6 +778,14 @@ impl ApplicationHandler for App {
                         self.input_event(Event::Key(text, None));
                     }
                     return;
+                }
+                #[cfg(target_os = "macos")]
+                if !self.config.macos_menu
+                    && self.modifiers.super_key()
+                    && event.state == ElementState::Pressed
+                    && matches!(&event.logical_key, winit::keyboard::Key::Character(c) if c == "q")
+                {
+                    return self.close(event_loop);
                 }
                 // Android's back button arrives as a logical key only.
                 let back = event.logical_key
