@@ -150,6 +150,21 @@ fn templates_make_nodes() {
     }
 }
 
+/// The answers that `is_2d` gave before there was anything else.
+#[test]
+fn all_but_three_types_are_2d() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    for t in node_types().iter().filter(|t| t.group != "3D") {
+        let text = format!("(type: \"{}\", {})", t.name, t.template);
+        let scene = PackedScene::parse(&text, "").expect("parses");
+        let id = tree.instantiate_scene(root, &scene).expect("builds");
+        let has_no_place = matches!(t.name, "Node" | "Timer" | "AudioStreamPlayer");
+        let kind = &tree.node(id).unwrap().kind;
+        assert_eq!(kind.is_2d(), !has_no_place, "{}", t.name);
+    }
+}
+
 #[test]
 fn controls_are_pages_of_a_tab_container() {
     for t in node_types() {
