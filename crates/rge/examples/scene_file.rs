@@ -6,6 +6,8 @@
 //! PointLight2D torches, moon and lantern), and saving the live tree back to RON.
 //!
 //! Run with: `cargo run --example scene_file`
+//! The scene editor runs the scene that is open in it with the command
+//! `cargo run -p rge --example scene_file`: it is in the variable `RGE_SCENE`.
 //! Controls: A/D move, Space jump, Down+Space drop through a ledge,
 //! L lights on/off, R reload the level from disk (it also reloads by itself when a .ron file is saved), Esc quit. "Save scene" writes the live tree.
 
@@ -16,6 +18,14 @@ use rge::rge_core::{FileWatcher, PackedScene};
 
 fn scenes_dir() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/scenes"))
+}
+
+/// The scene to play: the one the editor runs, or the level.
+fn level_path() -> PathBuf {
+    match std::env::var_os("RGE_SCENE") {
+        Some(path) => PathBuf::from(path),
+        None => scenes_dir().join("level.ron"),
+    }
 }
 
 const SOLID: u32 = 0b01;
@@ -153,7 +163,7 @@ impl Game {
             ctx.tree.queue_free(old);
         }
         let me = ctx.id;
-        let path = scenes_dir().join("level.ron");
+        let path = level_path();
         // Watch the level and every file it uses, to reload when one is saved.
         let mut files = PackedScene::load(&path)
             .map(|s| s.dependencies())
@@ -172,7 +182,8 @@ impl Game {
                 if let Some(save) = ctx.tree.get_node_from(level, "Hud/Save") {
                     ctx.connect(save, "pressed", "on_save");
                 }
-                self.hud(ctx, "Message", "Loaded level.ron");
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.hud(ctx, "Message", format!("Loaded {name}"));
             }
             // A typo in the file shows up in the log instead of crashing the game.
             Err(e) => log::error!("could not load level: {e}"),
@@ -215,7 +226,8 @@ impl Script for Game {
             "on_save" => {
                 let Some(level) = self.level else { return };
                 let out = std::env::temp_dir().join("rge_saved_level.ron");
-                let result = PackedScene::pack(ctx.tree, level, scenes_dir())
+                let folder = level_path().parent().map(PathBuf::from);
+                let result = PackedScene::pack(ctx.tree, level, folder.unwrap_or_default())
                     .ok_or_else(|| "level is gone".to_string())
                     .and_then(|scene| scene.save(&out).map_err(|e| e.to_string()));
                 let msg = match result {
