@@ -47,6 +47,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --all-targets
+      # Files, paths and processes are not the same on every system.
+      - name: Test the scene editor
+        run: cargo test -p rge_editor
 
   web:
     name: web (wasm32)
