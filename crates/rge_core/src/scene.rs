@@ -12,6 +12,7 @@ use crate::order::Order;
 use crate::pass::Pass;
 use crate::physics::WorldShape;
 use crate::script::downcast_mut;
+use crate::touched::{LISTS, NAMES, TRANSFORMS, Touched};
 use crate::transforms::{Area, Areas, Inputs, Role, Transforms};
 use crate::{
     Audio, Color, Ctx, DrawItem, DrawList, DrawShape, Fonts, Input, Node, NodeData, NodeKind,
@@ -85,6 +86,7 @@ pub struct SceneTree {
     free_slots: Vec<u32>,
     root: NodeId,
     pub(crate) order: Order,
+    pub(crate) touched: Touched,
     pub(crate) lists: RefCell<Lists>,
     names: RefCell<Names>,
     pub(crate) pass: Pass,
@@ -229,7 +231,8 @@ impl SceneTree {
                 generation: 0,
             },
             order: Order::new(),
-            lists: RefCell::new(Lists::new()),
+            touched: Touched::default(),
+            lists: RefCell::default(),
             names: RefCell::default(),
             pass: Pass::default(),
             transforms: Transforms::default(),
@@ -290,6 +293,7 @@ impl SceneTree {
             screenshot_requests: Vec::new(),
             totals: Default::default(),
         };
+        tree.touch(tree.root, LISTS);
         tree.update_transforms();
         tree
     }
@@ -324,12 +328,27 @@ impl SceneTree {
 
     pub fn node_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
         self.remember_active(id);
-        // The caller may change the kind, the groups or the name.
-        self.lists.get_mut().touch(id.index);
-        self.names.get_mut().touch(id.index);
-        // Or its place.
-        self.transforms.touch(id.index);
+        // The caller may change the kind, the groups, the name or the place.
+        self.touch(id, LISTS | NAMES | TRANSFORMS);
         self.untouched_mut(id)
+    }
+
+    /// The node may change in a way that matters to `who`.
+    fn touch(&mut self, id: NodeId, mut who: u8) {
+        if !self.names.get_mut().is_used() {
+            who &= !NAMES;
+        }
+        let new = self.touched.add(id.index, who);
+        if new & LISTS != 0 {
+            self.lists.get_mut().touch(id.index);
+        }
+        if new & NAMES != 0 {
+            self.names.get_mut().touch(id.index);
+        }
+        if new & TRANSFORMS != 0 {
+            let has_children = self.node(id).is_some_and(|n| !n.children.is_empty());
+            self.transforms.touch(id.index, has_children);
+        }
     }
 
     /// `node_mut` for changes that nothing kept depends on: anything but the
@@ -384,7 +403,7 @@ impl SceneTree {
         if let Some(slot) = self.slot_mut(id) {
             slot.script = Some(Box::new(script));
             if !std::mem::replace(&mut slot.had_script, true) {
-                self.lists.get_mut().touch(id.index);
+                self.touch(id, LISTS);
                 self.join_pass(id);
             }
         }
@@ -501,7 +520,7 @@ impl SceneTree {
             self.make_room();
         }
         self.order.insert(id.index, after.index);
-        self.lists.get_mut().touch(id.index);
+        self.touch(id, LISTS);
     }
 
     pub(crate) fn make_room(&mut self) {
@@ -875,43 +894,50 @@ impl SceneTree {
         } else {
             self.area_of(id)
         };
-        self.place_branch(id, area, self.areas());
+        self.place_branch(id, area, self.areas(), false);
         if !is_settled && let Some(n) = self.untouched_mut(id) {
             // The area is the one of this moment. If it changes back until the
             // next update, nothing else would tell.
             n.inputs.role = Role::Unknown;
-            self.transforms.touch(id.index);
+            self.touch(id, TRANSFORMS);
         }
     }
 
     /// Computes and stores the global transforms of `top`, which is placed in
-    /// `area`, and of all nodes below it. Nothing else stores them.
-    fn place_branch(&mut self, top: NodeId, area: Area, areas: Areas) {
-        let mut stack = std::mem::take(&mut self.transforms.stack);
-        let mut placed = 0;
-        stack.push(top);
-        while let Some(id) = stack.pop() {
-            let Some(n) = self.node(id) else { continue };
-            let parent = n.parent.and_then(|p| self.node(p));
-            let above = parent.map_or(Affine2::IDENTITY, |p| p.global);
-            let area = match parent {
-                Some(p) if id != top => p.below,
-                _ => area,
+    /// `area`, and of all nodes below it. An update tells so, and need not look
+    /// at them again.
+    fn place_branch(&mut self, top: NodeId, area: Area, areas: Areas, is_update: bool) {
+        let place = |tree: &mut Self, id, above, area| {
+            let Some(n) = tree.untouched_mut(id) else {
+                return 0;
             };
+            n.place(Inputs::of(n), above, area, &areas);
+            if !n.children.is_empty() {
+                tree.transforms.stack.push(id);
+            }
+            if is_update {
+                tree.touched.remove(id.index, TRANSFORMS);
+            }
+            1
+        };
+        let parent = self.node(top).and_then(|n| n.parent);
+        let parent = parent.and_then(|p| self.node(p));
+        let above = parent.map_or(Affine2::IDENTITY, |p| p.global);
+        let mut placed = place(self, top, above, area);
+        while let Some(id) = self.transforms.stack.pop() {
             let Some(n) = self.untouched_mut(id) else {
                 continue;
             };
-            n.inputs = Inputs::of(n);
-            n.below = n.inputs.role.below(area);
-            n.global = match n.inputs.role {
-                Role::Layer | Role::SafeLayer => n.local_affine(areas.whole),
-                Role::Spatial => above * n.local_affine(areas.rect(area)),
-                Role::Plain | Role::Unknown => Affine2::IDENTITY,
-            };
-            stack.extend(&n.children);
-            placed += 1;
+            let (above, area) = (n.global, n.below);
+            // They are put back right away.
+            let children = std::mem::take(&mut n.children);
+            for &child in &children {
+                placed += place(self, child, above, area);
+            }
+            if let Some(n) = self.untouched_mut(id) {
+                n.children = children;
+            }
         }
-        self.transforms.stack = stack;
         self.totals.add_nodes(placed);
         self.totals.add_transforms(placed);
     }
@@ -929,7 +955,7 @@ impl SceneTree {
         while let Some(id) = at {
             let Some(n) = self.node(id) else { return false };
             let role = n.inputs.role;
-            if role == Role::Unknown || self.transforms.is_touched(id.index) && n.is_pending() {
+            if role == Role::Unknown || self.touched.has(id.index, TRANSFORMS) && n.is_pending() {
                 return false;
             }
             // A layer is stored where it is in the whole viewport, but
@@ -984,44 +1010,66 @@ impl SceneTree {
         self.areas().rect(self.area_of(id))
     }
 
+    /// The node in a slot, if it is in the tree and what is stored for it is out
+    /// of date, with its present inputs.
+    fn pending_at(&self, slot: u32) -> Option<(NodeId, &NodeData, Inputs)> {
+        let (id, n) = self.node_at(slot)?;
+        let inputs = Inputs::of(n);
+        (n.inputs != inputs && self.order.is_in_tree(slot)).then_some((id, n, inputs))
+    }
+
     /// Updates every cached global transform. Called automatically each step.
     pub fn update_transforms(&mut self) {
         let areas = self.areas();
         if areas != self.transforms.areas {
             self.transforms.areas = areas;
-            self.place_branch(self.root, Area::Whole, areas);
+            self.place_branch(self.root, Area::Whole, areas, true);
         }
-        let mut touched = std::mem::take(&mut self.transforms.touched);
-        let mut branches = std::mem::take(&mut self.transforms.branches);
-        let looked = touched.len();
-        touched.retain(|&slot| {
-            self.transforms.is_touched[slot as usize] = false;
-            let Some((_, n)) = self.node_at(slot) else {
-                return false;
-            };
-            if !n.is_pending() || !self.order.is_in_tree(slot) {
-                return false;
-            }
-            if !n.children.is_empty() {
-                branches.push((self.order.key(slot), slot));
-            }
-            n.children.is_empty()
-        });
         // Parents first, so that no node is placed twice.
-        branches.sort_unstable();
-        let slots = branches.iter().map(|&(_, slot)| slot);
-        for slot in slots.chain(touched.iter().copied()) {
-            // One further up may have placed it.
-            if let Some((id, n)) = self.node_at(slot)
-                && n.is_pending()
-            {
-                self.place_branch(id, self.area_below(n.parent), areas);
+        let mut branches = std::mem::take(&mut self.transforms.branches);
+        let mut leaves = std::mem::take(&mut self.transforms.leaves);
+        let mut sorted = std::mem::take(&mut self.transforms.sorted);
+        self.totals.add_nodes(branches.len() + leaves.len());
+        for slot in branches.drain(..) {
+            if self.pending_at(slot).is_some() {
+                sorted.push((self.order.key(slot), slot));
+            } else {
+                self.touched.remove(slot, TRANSFORMS);
             }
         }
-        self.totals.add_nodes(looked);
-        touched.clear();
-        branches.clear();
-        (self.transforms.touched, self.transforms.branches) = (touched, branches);
+        sorted.sort_unstable();
+        for (_, slot) in sorted.drain(..) {
+            // Unless it was below one of the others.
+            if let Some((id, n)) = self.node_at(slot)
+                && self.touched.has(slot, TRANSFORMS)
+            {
+                self.place_branch(id, self.area_below(n.parent), areas, true);
+            }
+        }
+        let mut placed = 0;
+        for slot in leaves.drain(..) {
+            if !self.touched.remove(slot, TRANSFORMS) {
+                continue;
+            }
+            let Some((id, n, inputs)) = self.pending_at(slot) else {
+                continue;
+            };
+            let parent = n.parent.and_then(|p| self.node(p));
+            let (above, area) =
+                parent.map_or((Affine2::IDENTITY, Area::Whole), |p| (p.global, p.below));
+            if !n.children.is_empty() {
+                // Added since it was noted.
+                self.place_branch(id, area, areas, true);
+            } else if let Some(n) = self.untouched_mut(id) {
+                n.place(inputs, above, area, &areas);
+                placed += 1;
+            }
+        }
+        self.totals.add_nodes(placed);
+        self.totals.add_transforms(placed);
+        self.transforms.branches = branches;
+        self.transforms.leaves = leaves;
+        self.transforms.sorted = sorted;
         #[cfg(debug_assertions)]
         self.check_transforms();
     }
@@ -1045,7 +1093,7 @@ impl SceneTree {
                 path(),
                 d.global
             );
-            let is_pending = d.is_pending() || self.transforms.is_touched(id.index);
+            let is_pending = d.is_pending() || self.touched.has(id.index, TRANSFORMS);
             assert!(!is_pending, "{} is pending after an update", path());
             assert!(self.order.is_in_tree(id.index), "{} has no place", path());
             let child_area = match d.kind {

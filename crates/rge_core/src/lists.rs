@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::order::Order;
+use crate::touched::LISTS;
 use crate::{NodeId, NodeKind, SceneTree};
 
 /// Makes `Tag`, a `NodeKind` without its data. It does not compile when a kind
@@ -81,7 +82,6 @@ pub(crate) struct Lists {
 struct Listed {
     tag: Option<Tag>,
     scripted: bool,
-    touched: bool,
     groups: Box<[Rc<str>]>,
 }
 
@@ -153,22 +153,14 @@ impl List {
 }
 
 impl Lists {
-    /// For a tree of only the root, in slot 0.
-    pub fn new() -> Self {
-        let mut lists = Self::default();
-        lists.touch(0);
-        lists
-    }
-
     /// The node in this slot is new, or may change in a way that matters here.
+    /// It is not in `touched` yet.
     pub fn touch(&mut self, slot: u32) {
         let i = slot as usize;
         if self.listed.len() <= i {
             self.listed.resize_with(i + 1, Listed::default);
         }
-        if !std::mem::replace(&mut self.listed[i].touched, true) {
-            self.touched.push(slot);
-        }
+        self.touched.push(slot);
     }
 
     /// Takes a node out: it is about to be freed, or to move, after which it
@@ -204,8 +196,8 @@ impl Lists {
         }
         tree.totals.add_nodes(self.touched.len());
         for slot in std::mem::take(&mut self.touched) {
+            tree.touched.remove(slot, LISTS);
             let node = &mut self.listed[slot as usize];
-            node.touched = false;
             let Some((id, data)) = tree.node_at(slot) else {
                 continue;
             };
