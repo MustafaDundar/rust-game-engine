@@ -12,6 +12,7 @@
 use glam::Vec2;
 
 pub use crate::input::{TouchPhase, TouchPoint};
+use crate::lists::Tag;
 use crate::{Color, FontId, MouseButton, NodeId, NodeKind, SceneTree, Shape2D, TextureId};
 
 /// Finger id used when the mouse emulates a touch.
@@ -255,7 +256,8 @@ impl SceneTree {
         let current: Vec<TouchPoint> = self.input.touches().to_vec();
         let ended: Vec<TouchPoint> = self.input.just_ended_touches().to_vec();
 
-        for id in self.tree_order() {
+        let kinds = [Tag::TouchScreenButton, Tag::TouchJoystick];
+        for &id in self.nodes_of(kinds).iter() {
             match self.node(id).map(|n| &n.kind) {
                 Some(NodeKind::TouchScreenButton(b)) => {
                     let active = self.touch_control_active(id, b.visibility);

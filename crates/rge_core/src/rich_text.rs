@@ -15,6 +15,7 @@
 
 use glam::Vec2;
 
+use crate::lists::Tag;
 use crate::{Color, HAlign};
 
 /// A text effect from a BBCode tag.
@@ -837,8 +838,9 @@ impl crate::SceneTree {
     /// Effects time, and hovering and clicking `[url]` links.
     pub(crate) fn update_rich_texts(&mut self, delta: f32) {
         let ids: Vec<crate::NodeId> = self
-            .tree_order()
-            .into_iter()
+            .nodes_of(Tag::RichTextLabel)
+            .iter()
+            .copied()
             .filter(|&id| self.rich_text(id).is_some())
             .collect();
         let screen = self.input.mouse_position();

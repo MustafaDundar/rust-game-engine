@@ -6,6 +6,7 @@
 
 use glam::{Affine2, Vec2};
 
+use crate::lists::Tag;
 use crate::render_list::{DrawItem, DrawShape, LightNormal, LightShadow, Lighting};
 use crate::{Color, NodeKind, SceneTree, TextureId};
 
@@ -205,8 +206,12 @@ impl SceneTree {
         let mut light_normals = Vec::new();
         let mut shadows = Vec::new();
         let mut shadow_casters: Vec<ShadowCaster> = Vec::new();
-        let order = self.tree_order();
-        for &id in &order {
+        let kinds = [
+            Tag::CanvasModulate,
+            Tag::PointLight2D,
+            Tag::DirectionalLight2D,
+        ];
+        for &id in self.nodes_of(kinds).iter() {
             let Some(n) = self.node(id) else { continue };
             match &n.kind {
                 NodeKind::CanvasModulate { color } => {
@@ -324,7 +329,10 @@ impl SceneTree {
         if !shadow_casters.is_empty() {
             // Every light-blocking edge in world space: (a, b, cull, light mask).
             let mut edges: Vec<(Vec2, Vec2, CullMode, u32)> = Vec::new();
-            for &id in &order {
+            for &id in self
+                .nodes_of([Tag::LightOccluder2D, Tag::TileMapLayer])
+                .iter()
+            {
                 if !self.is_visible_in_tree(id) || self.is_in_canvas_layer(id) {
                     continue;
                 }

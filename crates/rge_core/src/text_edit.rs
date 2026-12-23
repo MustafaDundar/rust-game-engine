@@ -18,6 +18,7 @@
 
 use glam::Vec2;
 
+use crate::lists::Tag;
 use crate::ui::{word_at, word_left, word_right};
 use crate::{Color, FontId, Fonts, Key, MouseButton, NodeId, NodeKind, SceneTree, TextEvent};
 use crate::{PlacedGlyph, StyleBox, Variant};
@@ -2136,8 +2137,9 @@ impl SceneTree {
     }
 
     fn text_edits(&self) -> Vec<NodeId> {
-        self.tree_order()
-            .into_iter()
+        self.nodes_of(Tag::TextEdit)
+            .iter()
+            .copied()
             .filter(|&id| self.text_edit(id).is_some())
             .collect()
     }

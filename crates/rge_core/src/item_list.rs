@@ -9,6 +9,7 @@
 
 use glam::Vec2;
 
+use crate::lists::Tag;
 use crate::{Color, Key, MouseButton, NodeId, NodeKind, SceneTree, Variant};
 
 /// How items get selected (Godot's `ItemList.SelectMode`).
@@ -296,8 +297,9 @@ impl SceneTree {
             self.input.is_key_pressed(Key::LeftShift) || self.input.is_key_pressed(Key::RightShift);
         let held = self.input.is_mouse_button_pressed(MouseButton::Left);
         let ids: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
+            .nodes_of(Tag::ItemList)
+            .iter()
+            .copied()
             .filter(|&id| self.item_list(id).is_some() && self.is_visible_in_tree(id))
             .collect();
         for id in ids.into_iter().rev() {

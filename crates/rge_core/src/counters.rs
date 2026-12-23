@@ -19,9 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
-    /// Nodes looked at while walking down the tree (each system that walks the
-    /// whole tree counts every node once), plus siblings looked at when a node
-    /// is added (for a free name) or removed.
+    /// Nodes looked at by each system: every node by the few that walk the
+    /// whole tree, else the nodes of some kinds, in a group or with a script.
+    /// Also those looked at to keep such lists up to date, to find a child by
+    /// its name, and to add, move or free a node.
     pub nodes_visited: u64,
     /// Pairs of shapes looked at to find collisions, whether or not they touch:
     /// bodies, areas, ray casts and `move_and_slide`.

@@ -25,6 +25,7 @@ mod audio;
 mod body;
 mod camera;
 mod config;
+mod connections;
 mod counters;
 mod curve;
 mod debug;
@@ -36,14 +37,18 @@ mod item_list;
 mod item_rect;
 mod joints;
 mod lights;
+mod lists;
 mod material;
 mod math;
 mod msdf;
+mod names;
 mod navigation;
 mod node;
 #[cfg(feature = "scene")]
 mod node_types;
+mod order;
 mod particles;
+mod pass;
 mod physics;
 mod raycast;
 mod render_list;
@@ -65,6 +70,13 @@ mod tween;
 pub mod ui;
 mod variant;
 mod watch;
+
+// Scenes for the tests in here and in `tests`.
+#[cfg(test)]
+extern crate self as rge_core;
+#[cfg(test)]
+#[path = "../tests/random_scenes/mod.rs"]
+mod random_scenes;
 
 pub use animation::{
     Animation, AnimationPlayer, AnimationProcess, Interpolation, Keyframe, LoopMode, Track,

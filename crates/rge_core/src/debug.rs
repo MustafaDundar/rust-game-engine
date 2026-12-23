@@ -3,6 +3,7 @@
 
 use glam::{Affine2, Vec2};
 
+use crate::lists::Tag;
 use crate::physics::WorldShape;
 use crate::{Color, DrawItem, DrawShape, HAlign, Key, NodeId, NodeKind, SceneTree, TextureId};
 
@@ -93,7 +94,14 @@ impl SceneTree {
     /// World shapes of every collider, colored by kind.
     fn debug_shapes(&self) -> Vec<(WorldShape, Color, bool)> {
         let mut out = Vec::new();
-        for id in self.tree_order() {
+        let kinds = [
+            Tag::StaticBody2D,
+            Tag::CharacterBody2D,
+            Tag::Area2D,
+            Tag::CollisionPolygon2D,
+            Tag::TileMapLayer,
+        ];
+        for &id in self.nodes_of(kinds).iter() {
             let Some(n) = self.node(id) else { continue };
             if !self.is_visible_in_tree(id) || n.queued_for_free {
                 continue;
@@ -170,7 +178,7 @@ impl SceneTree {
             // Outlines stay ~1.5 screen pixels thick at any zoom.
             let px = 1.5 / zoom.x.max(1e-4);
             // Rigid bodies turn, so they are drawn with their own transform.
-            for id in self.tree_order() {
+            for &id in self.nodes_of([Tag::RigidBody2D, Tag::StaticBody2D]).iter() {
                 let Some(n) = self.node(id) else { continue };
                 let (body_shape, color) = match &n.kind {
                     NodeKind::RigidBody2D(b) => {
@@ -223,7 +231,7 @@ impl SceneTree {
                     false,
                 ));
             }
-            for id in self.tree_order() {
+            for &id in self.nodes_of(Tag::Joint2D).iter() {
                 let Some(n) = self.node(id) else { continue };
                 let NodeKind::Joint2D(j) = &n.kind else {
                     continue;
@@ -272,7 +280,7 @@ impl SceneTree {
                     ));
                 }
             }
-            for id in self.tree_order() {
+            for &id in self.nodes_of(Tag::Path2D).iter() {
                 let Some(n) = self.node(id) else { continue };
                 let NodeKind::Path2D(c) = &n.kind else {
                     continue;
@@ -313,7 +321,7 @@ impl SceneTree {
                     ));
                 }
             }
-            for id in self.tree_order() {
+            for &id in self.nodes_of(Tag::RayCast2D).iter() {
                 let Some(n) = self.node(id) else { continue };
                 let NodeKind::RayCast2D(r) = &n.kind else {
                     continue;

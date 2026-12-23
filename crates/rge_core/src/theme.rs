@@ -43,6 +43,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec2;
 
+use crate::lists::Tag;
 use crate::render_list::DrawShape;
 use crate::{Color, FontId, NodeId, NodeKind, SceneTree};
 
@@ -529,6 +530,21 @@ fn theme_types(kind: &NodeKind) -> &'static [&'static str] {
         _ => &[],
     }
 }
+
+/// The kinds that have `theme_types`.
+const THEMED: [Tag; 11] = [
+    Tag::Label,
+    Tag::Button,
+    Tag::LineEdit,
+    Tag::TextEdit,
+    Tag::ProgressBar,
+    Tag::Slider,
+    Tag::OptionButton,
+    Tag::ItemList,
+    Tag::Tree,
+    Tag::RichTextLabel,
+    Tag::Container,
+];
 
 /// Finds theme items for one node.
 struct Lookup<'a> {
@@ -1040,9 +1056,9 @@ impl SceneTree {
         self.theme_dirty = false;
         self.theme_version = version;
         let any_theme = !self.themes.is_empty();
-        let ids = self.tree_order();
+        let ids = self.nodes_of(THEMED);
         let mut changes: Vec<(NodeId, NodeKind, bool)> = Vec::new();
-        for id in ids {
+        for &id in ids.iter() {
             let Some(n) = self.node(id) else {
                 continue;
             };
@@ -1132,6 +1148,48 @@ impl SceneTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ContainerKind, Node, Shape2D};
+
+    #[test]
+    fn lists_of_kinds_are_complete() {
+        let size = Vec2::new(20.0, 20.0);
+        let mut tree = Node::tree("Tree", size);
+        if let NodeKind::Tree(t) = &mut tree.kind {
+            t.create_item(None, None);
+        }
+        let nodes = [
+            Node::label("Label", "", 16.0, Color::WHITE),
+            Node::button("Button", "", size),
+            Node::check_box("CheckBox", "", size),
+            Node::check_button("CheckButton", "", size),
+            Node::line_edit("LineEdit", "", size),
+            Node::text_edit("TextEdit", "", size),
+            Node::progress_bar("ProgressBar", 0.0, 1.0, 0.0, size),
+            Node::hslider("HSlider", 0.0, 1.0, 0.0, 20.0),
+            Node::option_button("OptionButton", ["A"], size),
+            Node::item_list("ItemList", ["A"], size),
+            tree,
+            Node::rich_text("RichText", "", size),
+            Node::tab_container("Tabs", size),
+            Node::container("Panel", ContainerKind::Panel),
+            Node::node2d("Node2D"),
+            Node::rect("Rect", size, Color::WHITE),
+            Node::camera("Camera"),
+            Node::touch_button("Touch", size, "jump"),
+            Node::area("Area", Shape2D::Circle { radius: 1.0 }),
+        ];
+        let mut tree = crate::SceneTree::new();
+        for node in nodes {
+            let root = tree.root();
+            let id = tree.add_child(root, node);
+            let node = tree.node(id).unwrap();
+            let tag = node.kind.tag();
+            let themed = !theme_types(&node.kind).is_empty();
+            assert_eq!(THEMED.contains(&tag), themed, "{tag:?}");
+            let focusable = tree.is_focusable(id);
+            assert!(!focusable || crate::ui::FOCUSABLE.contains(&tag), "{tag:?}");
+        }
+    }
 
     #[test]
     fn stylebox_quads() {

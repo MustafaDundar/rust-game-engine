@@ -513,10 +513,115 @@ pub struct NodeData {
     /// Free-form key/value data, e.g. settings from a scene file (Godot's metadata).
     pub meta: std::collections::BTreeMap<String, crate::Variant>,
     pub(crate) parent: Option<NodeId>,
+    /// While nodes are being freed, this still holds the ones that are gone.
     pub(crate) children: Vec<NodeId>,
+    pub(crate) freed_children: Option<Box<FreedChildren>>,
     pub(crate) global: glam::Affine2,
     pub(crate) is_ready: bool,
     pub(crate) queued_for_free: bool,
+}
+
+/// Children that were freed but are still in `NodeData::children`, because
+/// taking them out one by one would be slow.
+#[derive(Debug, Default)]
+pub(crate) struct FreedChildren {
+    ids: Vec<NodeId>,
+    /// The children without them, once someone asks; kept up to date from then on.
+    others: std::cell::OnceCell<Shrinking>,
+    /// Children looked at so far, for the counters.
+    looked: usize,
+}
+
+impl FreedChildren {
+    pub fn freed(&mut self, id: NodeId) {
+        self.ids.push(id);
+        self.moved_away(id);
+    }
+
+    pub fn moved_away(&mut self, id: NodeId) {
+        if let Some(others) = self.others.get_mut() {
+            self.looked += others.remove(id);
+        }
+    }
+
+    pub fn added(&mut self, id: NodeId) {
+        if let Some(others) = self.others.get_mut() {
+            others.ids.push(id);
+        }
+    }
+
+    /// The children that are left, in a new order.
+    pub fn reordered(&mut self, left: &[NodeId]) {
+        self.others = std::cell::OnceCell::from(Shrinking::from(left.to_vec()));
+    }
+
+    /// `children` without the freed ones, and how many were looked at.
+    pub fn finish(self, children: Vec<NodeId>) -> (Vec<NodeId>, usize) {
+        let mut looked = self.looked;
+        if let Some(others) = self.others.into_inner() {
+            return (others.into_vec(), looked + children.len());
+        }
+        if self.ids.len() > 4 {
+            looked += children.len();
+            return (without(&children, &self.ids), looked);
+        }
+        let mut left = Shrinking::from(children);
+        for id in self.ids {
+            looked += left.remove(id);
+        }
+        (left.into_vec(), looked)
+    }
+}
+
+fn without(children: &[NodeId], freed: &[NodeId]) -> Vec<NodeId> {
+    let freed: std::collections::HashSet<_> = freed.iter().collect();
+    let children = children.iter().copied();
+    children.filter(|c| !freed.contains(c)).collect()
+}
+
+/// Nodes that leave, mostly the first or the last one: that takes no time,
+/// however many there are.
+#[derive(Debug)]
+pub(crate) struct Shrinking {
+    /// Those before `start` have left.
+    ids: Vec<NodeId>,
+    start: usize,
+}
+
+impl From<Vec<NodeId>> for Shrinking {
+    fn from(ids: Vec<NodeId>) -> Self {
+        Self { ids, start: 0 }
+    }
+}
+
+impl Shrinking {
+    fn left(&self) -> &[NodeId] {
+        &self.ids[self.start..]
+    }
+
+    /// Returns how many nodes it looked at.
+    pub fn remove(&mut self, id: NodeId) -> usize {
+        let left = &mut self.ids[self.start..];
+        let count = left.len();
+        for i in 0..count.div_ceil(2) {
+            if left[i] == id {
+                left.copy_within(..i, 1);
+                self.start += 1;
+                return 2 * i + 1;
+            }
+            let from_end = count - 1 - i;
+            if left[from_end] == id {
+                self.ids.remove(self.start + from_end);
+                return 2 * i + 2;
+            }
+        }
+        count
+    }
+
+    pub fn into_vec(mut self) -> Vec<NodeId> {
+        self.ids.drain(..self.start);
+        self.ids
+    }
 }
 
 impl NodeData {
@@ -525,7 +630,11 @@ impl NodeData {
     }
 
     pub fn children(&self) -> &[NodeId] {
-        &self.children
+        let Some(freed) = &self.freed_children else {
+            return &self.children;
+        };
+        let others = || without(&self.children, &freed.ids).into();
+        freed.others.get_or_init(others).left()
     }
 
     /// Local transform including the anchor offset within `area` (the viewport,

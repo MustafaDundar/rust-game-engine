@@ -348,7 +348,7 @@ impl crate::SceneTree {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for &c in &n.children {
+        for &c in n.children() {
             let Some(child) = self.node(c) else { continue };
             if let crate::NodeKind::CollisionPolygon2D(cp) = &child.kind
                 && !cp.disabled

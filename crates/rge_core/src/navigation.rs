@@ -23,6 +23,7 @@ use std::collections::{BinaryHeap, HashMap};
 
 use glam::{Affine2, Vec2};
 
+use crate::lists::Tag;
 use crate::{NodeId, NodeKind, SceneTree, Shape2D, Variant};
 
 // ---------------------------------------------------------------------------
@@ -1158,8 +1159,9 @@ impl SceneTree {
     fn sync_navigation(&mut self) {
         // Regions waiting to be baked from the scene.
         let pending: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
+            .nodes_of(Tag::NavigationRegion2D)
+            .iter()
+            .copied()
             .filter(|&id| {
                 self.node(id).is_some_and(|n| {
                     n.is_ready
@@ -1174,8 +1176,9 @@ impl SceneTree {
             }
         }
         let regions: Vec<(NodeId, Affine2)> = self
-            .tree_order()
-            .into_iter()
+            .nodes_of(Tag::NavigationRegion2D)
+            .iter()
+            .copied()
             .filter(|&id| {
                 self.node(id).is_some_and(|n| {
                     !n.queued_for_free && matches!(n.kind, NodeKind::NavigationRegion2D(_))
@@ -1202,7 +1205,7 @@ impl SceneTree {
         let roots: Vec<(NodeId, bool)> = match &r.source_geometry_mode {
             NavigationSourceMode::RegionChildren => self
                 .node(region)
-                .map(|n| n.children.iter().map(|&c| (c, true)).collect())
+                .map(|n| n.children().iter().map(|&c| (c, true)).collect())
                 .unwrap_or_default(),
             NavigationSourceMode::Group(g) => self
                 .get_nodes_in_group(g)
@@ -1236,7 +1239,7 @@ impl SceneTree {
                     if let Some(o) = shape_outline(shape) {
                         source.obstructions.push(place(o));
                     }
-                    for &c in &n.children {
+                    for &c in n.children() {
                         if let Some(NodeKind::CollisionPolygon2D(p)) = self.node(c).map(|c| &c.kind)
                             && !p.disabled
                         {
@@ -1263,7 +1266,7 @@ impl SceneTree {
                 _ => {}
             }
             if recurse {
-                stack.extend(n.children.iter().map(|&c| (c, true)));
+                stack.extend(n.children().iter().map(|&c| (c, true)));
             }
         }
         if let Some(r) = self.navigation_region_mut(region) {
@@ -1375,7 +1378,8 @@ impl SceneTree {
     pub(crate) fn update_navigation(&mut self, delta: f32) {
         let mut agents = Vec::new();
         let mut obstacles = Vec::new();
-        for id in self.tree_order() {
+        let kinds = [Tag::NavigationAgent2D, Tag::NavigationObstacle2D];
+        for &id in self.nodes_of(kinds).iter() {
             let Some(n) = self.node(id) else { continue };
             if !n.is_ready || n.queued_for_free {
                 continue;

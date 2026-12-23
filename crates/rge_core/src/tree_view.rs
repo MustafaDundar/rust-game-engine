@@ -40,6 +40,7 @@ use std::rc::Rc;
 
 use glam::Vec2;
 
+use crate::lists::Tag;
 use crate::ui::{LINE_EDIT_PAD, LineChange, LineView};
 use crate::{
     Color, FontId, HAlign, Key, LineEdit, MouseButton, NodeId, NodeKind, Rect2, SceneTree,
@@ -2455,8 +2456,9 @@ impl SceneTree {
     /// after item lists: whichever is under the mouse takes the wheel).
     pub(crate) fn update_trees(&mut self) {
         let ids: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
+            .nodes_of(Tag::Tree)
+            .iter()
+            .copied()
             .filter(|&id| self.tree_view(id).is_some())
             .collect();
         if ids.is_empty() {

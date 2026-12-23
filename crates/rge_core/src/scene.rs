@@ -1,7 +1,15 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 use glam::{Affine2, Vec2};
 
+use crate::connections::{Connection, Connections};
+use crate::lists::{Kinds, Lists, Tag};
+use crate::names::Names;
+use crate::node::Shrinking;
+use crate::order::Order;
+use crate::pass::Pass;
 use crate::physics::WorldShape;
 use crate::script::downcast_mut;
 use crate::{
@@ -12,7 +20,7 @@ use crate::{
 /// Handle to a node. Stays safe to use after the node is freed: lookups just return `None`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId {
-    index: u32,
+    pub(crate) index: u32,
     generation: u32,
 }
 
@@ -20,12 +28,8 @@ struct Slot {
     generation: u32,
     node: Option<NodeData>,
     script: Option<Box<dyn Script>>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Connection {
-    target: NodeId,
-    method: String,
+    /// Whether the node ever got a script (which is detached while it runs).
+    had_script: bool,
 }
 
 struct PendingCall {
@@ -79,12 +83,22 @@ pub struct SceneTree {
     slots: Vec<Slot>,
     free_slots: Vec<u32>,
     root: NodeId,
-    connections: HashMap<(NodeId, String), Vec<Connection>>,
+    pub(crate) order: Order,
+    pub(crate) lists: RefCell<Lists>,
+    names: RefCell<Names>,
+    pub(crate) pass: Pass,
+    connections: Connections,
     signal_queue: VecDeque<PendingCall>,
     /// Connections from `Node::with_connection`, resolved at the end of `add_child`.
     pending_connections: Vec<(NodeId, String, String, String)>,
     ready_queue: Vec<NodeId>,
     free_queue: Vec<NodeId>,
+    /// Queued nodes are being freed.
+    flushing: bool,
+    /// Nodes were freed since the last `finish_freeing`.
+    freeing: bool,
+    /// Nodes with `freed_children`.
+    bereft: Vec<NodeId>,
     overlaps: HashSet<(NodeId, NodeId)>,
     /// (area, body) pairs currently overlapping.
     body_overlaps: HashSet<(NodeId, NodeId)>,
@@ -189,6 +203,7 @@ impl SceneTree {
             meta: Default::default(),
             parent: None,
             children: Vec::new(),
+            freed_children: None,
             global: Affine2::IDENTITY,
             is_ready: true,
             queued_for_free: false,
@@ -202,17 +217,25 @@ impl SceneTree {
                 generation: 0,
                 node: Some(root_data),
                 script: None,
+                had_script: false,
             }],
             free_slots: Vec::new(),
             root: NodeId {
                 index: 0,
                 generation: 0,
             },
-            connections: HashMap::new(),
+            order: Order::new(),
+            lists: RefCell::new(Lists::new()),
+            names: RefCell::default(),
+            pass: Pass::default(),
+            connections: Connections::default(),
             signal_queue: VecDeque::new(),
             pending_connections: Vec::new(),
             ready_queue: Vec::new(),
             free_queue: Vec::new(),
+            flushing: false,
+            freeing: false,
+            bereft: Vec::new(),
             overlaps: HashSet::new(),
             body_overlaps: HashSet::new(),
             input: Input::default(),
@@ -293,12 +316,34 @@ impl SceneTree {
     }
 
     pub fn node_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
+        self.remember_active(id);
+        // The caller may change the kind, the groups or the name.
+        self.lists.get_mut().touch(id.index);
+        self.names.get_mut().touch(id.index);
+        self.untouched_mut(id)
+    }
+
+    /// `node_mut` for changes that no list depends on: anything but the kind
+    /// (its fields may change), the groups, the name, `processing` and `is_ready`.
+    pub(crate) fn untouched_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
         self.slot_mut(id).and_then(|s| s.node.as_mut())
+    }
+
+    /// The node in a slot, if there is one.
+    pub(crate) fn node_at(&self, index: u32) -> Option<(NodeId, &NodeData)> {
+        let slot = self.slots.get(index as usize)?;
+        let generation = slot.generation;
+        Some((NodeId { index, generation }, slot.node.as_ref()?))
+    }
+
+    /// Whether the node has or had a script.
+    pub(crate) fn was_given_script(&self, id: NodeId) -> bool {
+        self.slot(id).is_some_and(|s| s.had_script)
     }
 
     /// Number of nodes in the tree, including the root.
     pub fn node_count(&self) -> usize {
-        self.slots.iter().filter(|s| s.node.is_some()).count()
+        self.slots.len() - self.free_slots.len()
     }
 
     /// Borrows a node's script as its concrete type.
@@ -316,12 +361,8 @@ impl SceneTree {
     pub fn connections_from(&self, source: NodeId) -> Vec<(String, NodeId, String)> {
         let mut out: Vec<_> = self
             .connections
-            .iter()
-            .filter(|((src, _), _)| *src == source)
-            .flat_map(|((_, signal), list)| {
-                list.iter()
-                    .map(move |c| (signal.clone(), c.target, c.method.clone()))
-            })
+            .of(source)
+            .map(|(signal, c)| (signal.to_owned(), c.target, c.method.clone()))
             .collect();
         out.sort_by(|a, b| (&a.0, &a.2).cmp(&(&b.0, &b.2)));
         out
@@ -331,6 +372,10 @@ impl SceneTree {
     pub fn set_script(&mut self, id: NodeId, script: impl Script) {
         if let Some(slot) = self.slot_mut(id) {
             slot.script = Some(Box::new(script));
+            if !std::mem::replace(&mut slot.had_script, true) {
+                self.lists.get_mut().touch(id.index);
+                self.join_pass(id);
+            }
         }
     }
 
@@ -398,15 +443,16 @@ impl SceneTree {
             meta,
             parent: Some(parent),
             children: Vec::new(),
+            freed_children: None,
             global: Affine2::IDENTITY,
             is_ready: false,
             queued_for_free: false,
         };
+        let after = self.last_below(parent);
         let id = self.alloc(data, script);
-        self.node_mut(parent)
-            .expect("parent checked alive")
-            .children
-            .push(id);
+        self.pass.added(id.index);
+        self.put_in_order(id, after);
+        self.push_child(parent, id);
         for child in children {
             self.instantiate(id, child);
         }
@@ -419,11 +465,67 @@ impl SceneTree {
         id
     }
 
+    /// The last node of the subtree of `id` in tree order.
+    fn last_below(&self, id: NodeId) -> NodeId {
+        let mut last = id;
+        let mut looked = 0;
+        while let Some(&child) = self.node(last).and_then(|n| {
+            let mut children = n.children().iter().rev();
+            children.find(|&&c| {
+                looked += 1;
+                self.is_alive(c)
+            })
+        }) {
+            last = child;
+        }
+        self.totals.add_nodes(looked);
+        last
+    }
+
+    /// Gives a node its place in the tree order and in the lists.
+    fn put_in_order(&mut self, id: NodeId, after: NodeId) {
+        if !self.order.has_room(after.index) {
+            self.make_room();
+        }
+        self.order.insert(id.index, after.index);
+        self.lists.get_mut().touch(id.index);
+    }
+
+    pub(crate) fn make_room(&mut self) {
+        self.pass.keep_order(&self.order);
+        self.order.make_room();
+        self.totals.add_nodes(self.slots.len());
+        self.names.get_mut().clear();
+    }
+
+    /// Takes a node out of the tree order and the lists.
+    fn take_out(&mut self, id: NodeId) {
+        self.order.remove(id.index);
+        self.lists.get_mut().forget(id.index);
+        self.names.get_mut().forget(id.index);
+    }
+
+    /// Adds a node that has its place already to its parent's children.
+    fn push_child(&mut self, parent: NodeId, id: NodeId) {
+        if let Some(p) = self.untouched_mut(parent) {
+            p.children.push(id);
+            if let Some(freed) = &mut p.freed_children {
+                freed.added(id);
+            }
+        }
+        let name = self.slots[id.index as usize].node.as_ref();
+        let name = name.map_or("", |n| &n.name);
+        let names = self.names.get_mut();
+        names.added(&self.order, parent, id, name);
+    }
+
     fn alloc(&mut self, data: NodeData, script: Option<Box<dyn Script>>) -> NodeId {
+        let had_script = script.is_some();
         if let Some(index) = self.free_slots.pop() {
             let slot = &mut self.slots[index as usize];
             slot.node = Some(data);
             slot.script = script;
+            slot.had_script = had_script;
             NodeId {
                 index,
                 generation: slot.generation,
@@ -433,6 +535,7 @@ impl SceneTree {
                 generation: 0,
                 node: Some(data),
                 script,
+                had_script,
             });
             NodeId {
                 index: (self.slots.len() - 1) as u32,
@@ -443,6 +546,10 @@ impl SceneTree {
 
     /// Godot-style unique names: a second "Coin" becomes "Coin2".
     fn unique_child_name(&self, parent: NodeId, name: String) -> String {
+        let children = self.node(parent).map_or(0, |p| p.children.len());
+        if children > crate::names::FEW {
+            return self.names.borrow_mut().free_name(self, parent, name);
+        }
         let taken = |n: &str| {
             let Some(p) = self.node(parent) else {
                 return false;
@@ -464,7 +571,19 @@ impl SceneTree {
             .expect("an unused name always exists")
     }
 
-    /// Moves a node under a new parent, keeping its local transform.
+    /// The first child called `name`.
+    fn child_named(&self, parent: NodeId, name: &str) -> Option<NodeId> {
+        let children = &self.node(parent)?.children;
+        if children.len() > crate::names::FEW {
+            self.totals.add_nodes(1);
+            return self.names.borrow_mut().find(self, parent, name);
+        }
+        let mut children = children.iter().copied();
+        children.find(|&c| self.node(c).is_some_and(|d| d.name == name))
+    }
+
+    /// Moves a node under a new parent, keeping its local transform. A node that
+    /// was to be freed only because its parent is stays alive this way.
     pub fn reparent(&mut self, id: NodeId, new_parent: NodeId) {
         if id == self.root || !self.is_alive(id) || !self.is_alive(new_parent) {
             return;
@@ -473,13 +592,51 @@ impl SceneTree {
             log::warn!("reparent: cannot move a node under itself");
             return;
         }
+        self.pass.keep_order(&self.order);
+        self.forget_name(id);
         let old_parent = self.node(id).and_then(|n| n.parent);
-        if let Some(p) = old_parent.and_then(|p| self.node_mut(p)) {
-            p.children.retain(|&c| c != id);
+        if let Some(p) = old_parent.and_then(|p| self.untouched_mut(p)) {
+            let mut children = Shrinking::from(std::mem::take(&mut p.children));
+            let looked = children.remove(id);
+            p.children = children.into_vec();
+            if let Some(freed) = &mut p.freed_children {
+                freed.moved_away(id);
+            }
+            self.totals.add_nodes(looked);
         }
-        self.node_mut(new_parent).unwrap().children.push(id);
-        self.node_mut(id).unwrap().parent = Some(new_parent);
+        let subtree = self.subtree(id);
+        self.save_from_freeing(id, &subtree, new_parent);
+        for &n in &subtree {
+            self.take_out(n);
+        }
+        let mut after = self.last_below(new_parent);
+        for n in subtree {
+            self.put_in_order(n, after);
+            after = n;
+        }
+        self.untouched_mut(id).unwrap().parent = Some(new_parent);
+        self.push_child(new_parent, id);
         self.refresh_globals(id);
+    }
+
+    /// `subtree`, the nodes from `id` on, moves away from a parent that may be
+    /// about to be freed: it stays, unless it was queued itself.
+    fn save_from_freeing(&mut self, id: NodeId, subtree: &[NodeId], new_parent: NodeId) {
+        let is_queued = |tree: &Self, id| tree.node(id).is_some_and(|n| n.queued_for_free);
+        if self.flushing || !is_queued(self, id) {
+            return;
+        }
+        let queued: HashSet<NodeId> = self.free_queue.iter().copied().collect();
+        for &n in subtree {
+            let parent = match self.node(n).and_then(|d| d.parent) {
+                Some(p) if n != id => p,
+                _ => new_parent,
+            };
+            let stays_queued = queued.contains(&n) || is_queued(self, parent);
+            if let Some(d) = self.untouched_mut(n) {
+                d.queued_for_free = stays_queued;
+            }
+        }
     }
 
     /// Moves a node among its siblings, to `index` (Godot's `move_child`):
@@ -488,7 +645,7 @@ impl SceneTree {
         let Some(parent) = self.node(id).and_then(|n| n.parent) else {
             return;
         };
-        let siblings = &mut self.node_mut(parent).expect("alive").children;
+        let mut siblings = self.node(parent).map_or(vec![], |p| p.children().to_vec());
         let count = siblings.len() as i32;
         let to = if index < 0 { index + count } else { index };
         if to < 0 || to >= count {
@@ -498,8 +655,34 @@ impl SceneTree {
             );
             return;
         }
-        siblings.retain(|&c| c != id);
-        siblings.insert(to as usize, id);
+        let to = to as usize;
+        let from = siblings.iter().position(|&c| c == id);
+        let Some(from) = from.filter(|&from| from != to) else {
+            return;
+        };
+        self.totals.add_nodes(siblings.len());
+        siblings.remove(from);
+        siblings.insert(to, id);
+        self.pass.keep_order(&self.order);
+        self.names.get_mut().forget(parent.index);
+        let subtree = self.subtree(id);
+        for &n in &subtree {
+            self.take_out(n);
+        }
+        let mut after = match to {
+            0 => parent,
+            _ => self.last_below(siblings[to - 1]),
+        };
+        for n in subtree {
+            self.put_in_order(n, after);
+            after = n;
+        }
+        if let Some(p) = self.untouched_mut(parent) {
+            if let Some(freed) = &mut p.freed_children {
+                freed.reordered(&siblings);
+            }
+            p.children = siblings;
+        }
     }
 
     /// True if `ancestor` is a (grand)parent of `id`.
@@ -519,10 +702,8 @@ impl SceneTree {
         if id == self.root || !self.is_alive(id) {
             return;
         }
-        let mut subtree = Vec::new();
-        self.collect_subtree(id, &mut subtree);
-        for n in subtree {
-            if let Some(d) = self.node_mut(n) {
+        for n in self.subtree(id) {
+            if let Some(d) = self.untouched_mut(n) {
                 d.queued_for_free = true;
             }
         }
@@ -554,13 +735,7 @@ impl SceneTree {
             match seg {
                 "" | "." => {}
                 ".." => cur = self.node(cur)?.parent?,
-                name => {
-                    let node = self.node(cur)?;
-                    cur = *node
-                        .children
-                        .iter()
-                        .find(|&&c| self.node(c).is_some_and(|d| d.name == name))?;
-                }
+                name => cur = self.child_named(cur, name)?,
             }
         }
         self.is_alive(cur).then_some(cur)
@@ -585,32 +760,52 @@ impl SceneTree {
 
     /// All live nodes in `group`, in tree order.
     pub fn get_nodes_in_group(&self, group: &str) -> Vec<NodeId> {
-        self.tree_order()
-            .into_iter()
-            .filter(|&id| {
-                self.node(id)
-                    .is_some_and(|n| n.is_in_group(group) && !n.queued_for_free)
-            })
+        let ids = self.lists.borrow_mut().in_group(self, group);
+        self.totals.add_nodes(ids.len());
+        ids.iter()
+            .copied()
+            .filter(|&id| self.node(id).is_some_and(|n| !n.queued_for_free))
             .collect()
     }
 
     /// Every node in pre-order (parent before children), starting at the root.
     pub fn tree_order(&self) -> Vec<NodeId> {
-        let mut out = Vec::with_capacity(self.slots.len());
-        self.collect_subtree(self.root, &mut out);
-        out
+        self.nodes_from(self.root, None)
     }
 
-    fn collect_subtree(&self, id: NodeId, out: &mut Vec<NodeId>) {
-        let before = out.len();
-        let mut stack = vec![id];
-        while let Some(n) = stack.pop() {
-            if let Some(d) = self.node(n) {
-                out.push(n);
-                stack.extend(d.children.iter().rev().copied());
-            }
+    /// The nodes of some kinds (`Tag::Timer`, `[Tag::Path2D, Tag::Line2D]` or
+    /// `Kinds::SCRIPTED`), in tree order. Looks only at those.
+    ///
+    /// Like `tree_order`, it is not affected by what happens to the nodes later.
+    /// Callers check the kind again: it may have changed, and a test hands them
+    /// all nodes to see whether they forgot to ask for a kind.
+    pub(crate) fn nodes_of(&self, kinds: impl Into<Kinds>) -> Rc<Vec<NodeId>> {
+        let ids = self.lists.borrow_mut().of(self, kinds.into());
+        self.totals.add_nodes(ids.len());
+        ids
+    }
+
+    /// `id` and everything below it, in tree order.
+    fn subtree(&self, id: NodeId) -> Vec<NodeId> {
+        self.nodes_from(id, Some(self.last_below(id)))
+    }
+
+    /// The nodes from `first` to `last`, or to the end of the tree.
+    fn nodes_from(&self, first: NodeId, last: Option<NodeId>) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        if last.is_none() {
+            out.reserve_exact(self.node_count());
         }
-        self.totals.add_nodes(out.len() - before);
+        let mut at = Some(first.index);
+        while let Some((id, _)) = at.and_then(|i| self.node_at(i)) {
+            out.push(id);
+            if Some(id) == last {
+                break;
+            }
+            at = self.order.next(id.index);
+        }
+        self.totals.add_nodes(out.len());
+        out
     }
 
     // ------------------------------------------------------------------
@@ -649,7 +844,9 @@ impl SceneTree {
         let mut visited = 0;
         while let Some((n, parent_global, area)) = stack.pop() {
             visited += 1;
-            let Some(d) = self.node_mut(n) else { continue };
+            let Some(d) = self.untouched_mut(n) else {
+                continue;
+            };
             d.global = match d.kind {
                 NodeKind::CanvasLayer { .. } => d.local_affine(full),
                 _ if d.kind.is_2d() => parent_global * d.local_affine(area),
@@ -666,8 +863,7 @@ impl SceneTree {
                 _ => crate::Rect2::new(Vec2::ZERO, area.size),
             };
             let g = d.global;
-            let children = d.children.clone();
-            stack.extend(children.into_iter().map(|c| (c, g, child_area)));
+            stack.extend(d.children.iter().map(|&c| (c, g, child_area)));
         }
         self.totals.add_nodes(visited);
     }
@@ -712,36 +908,29 @@ impl SceneTree {
 
     /// Connects `signal` emitted by `source` to `method` on `target`'s script.
     pub fn connect(&mut self, source: NodeId, signal: &str, target: NodeId, method: &str) {
-        let list = self
-            .connections
-            .entry((source, signal.to_owned()))
-            .or_default();
-        let conn = Connection {
-            target,
-            method: method.to_owned(),
-        };
-        if !list.contains(&conn) {
-            list.push(conn);
-        }
+        let method = method.to_owned();
+        self.connections
+            .add(source, signal, Connection { target, method });
     }
 
     pub fn disconnect(&mut self, source: NodeId, signal: &str, target: NodeId, method: &str) {
-        if let Some(list) = self.connections.get_mut(&(source, signal.to_owned())) {
-            list.retain(|c| !(c.target == target && c.method == method));
-        }
+        let method = method.to_owned();
+        self.connections
+            .remove(source, signal, &Connection { target, method });
     }
 
     pub fn is_connected(&self, source: NodeId, signal: &str, target: NodeId, method: &str) -> bool {
         self.connections
-            .get(&(source, signal.to_owned()))
-            .is_some_and(|l| l.iter().any(|c| c.target == target && c.method == method))
+            .of_signal(source, signal)
+            .any(|c| c.target == target && c.method == method)
     }
 
     /// Queues `signal` for every connected handler.
     pub fn emit_signal(&mut self, source: NodeId, signal: &str, args: impl Into<Vec<Variant>>) {
-        let Some(list) = self.connections.get(&(source, signal.to_owned())) else {
+        let mut list = self.connections.of_signal(source, signal).peekable();
+        if list.peek().is_none() {
             return;
-        };
+        }
         let args = args.into();
         for c in list {
             self.signal_queue.push_back(PendingCall {
@@ -815,7 +1004,7 @@ impl SceneTree {
     // ------------------------------------------------------------------
 
     /// Runs `f` with the node's script detached, then re-attaches it.
-    fn call_script(&mut self, id: NodeId, f: impl FnOnce(&mut dyn Script, &mut Ctx)) {
+    pub(crate) fn call_script(&mut self, id: NodeId, f: impl FnOnce(&mut dyn Script, &mut Ctx)) {
         let Some(mut script) = self.slot_mut(id).and_then(|s| s.script.take()) else {
             return;
         };
@@ -865,9 +1054,11 @@ impl SceneTree {
         }
     }
 
-    fn active_nodes(&self) -> Vec<NodeId> {
-        self.tree_order()
-            .into_iter()
+    /// The nodes of some kinds that are processed.
+    fn active_nodes(&self, kinds: impl Into<Kinds>) -> Vec<NodeId> {
+        self.nodes_of(kinds)
+            .iter()
+            .copied()
             .filter(|&id| {
                 self.node(id)
                     .is_some_and(|n| n.processing && n.is_ready && !n.queued_for_free)
@@ -878,6 +1069,7 @@ impl SceneTree {
     /// One fixed-rate physics step: scripts, transforms, area overlaps.
     pub fn physics_step(&mut self, delta: f32) {
         self.input.in_physics = true;
+        self.finish_freeing();
         self.flush_ready();
         self.update_transforms();
         self.measure_body_motion(delta);
@@ -891,11 +1083,7 @@ impl SceneTree {
         self.update_raycasts();
         self.update_animation_players(crate::AnimationProcess::Physics, delta);
         self.update_animation_trees(crate::AnimationProcess::Physics, delta);
-        for id in self.active_nodes() {
-            if self.node(id).is_some_and(|n| !n.queued_for_free) {
-                self.call_script(id, |s, ctx| s.physics_process(ctx, delta));
-            }
-        }
+        self.run_scripts(|s, ctx| s.physics_process(ctx, delta));
         self.flush_signals();
         self.update_navigation(delta);
         self.flush_signals();
@@ -915,6 +1103,7 @@ impl SceneTree {
     pub fn process_step(&mut self, delta: f32) {
         self.debug.record_frame(delta);
         self.handle_debug_hotkeys();
+        self.finish_freeing();
         self.flush_ready();
         self.update_themes();
         self.update_timers(delta);
@@ -940,11 +1129,7 @@ impl SceneTree {
         self.update_animation_players(crate::AnimationProcess::Idle, delta);
         self.update_animation_trees(crate::AnimationProcess::Idle, delta);
         self.flush_signals();
-        for id in self.active_nodes() {
-            if self.node(id).is_some_and(|n| !n.queued_for_free) {
-                self.call_script(id, |s, ctx| s.process(ctx, delta));
-            }
-        }
+        self.run_scripts(|s, ctx| s.process(ctx, delta));
         // Like Godot, tweens advance after the nodes' `process`.
         self.update_tweens(delta);
         self.flush_signals();
@@ -958,23 +1143,29 @@ impl SceneTree {
         self.time += delta as f64;
     }
 
-    fn flush_free(&mut self) {
+    pub(crate) fn flush_free(&mut self) {
+        let outer = std::mem::replace(&mut self.flushing, true);
         while !self.free_queue.is_empty() {
             for id in std::mem::take(&mut self.free_queue) {
                 self.free_now(id);
             }
         }
+        self.finish_freeing();
+        self.flushing = outer;
     }
 
     fn free_now(&mut self, id: NodeId) {
         if !self.is_alive(id) {
             return;
         }
-        let mut subtree = Vec::new();
-        self.collect_subtree(id, &mut subtree);
+        let subtree = self.subtree(id);
         // exit_tree: children before parents.
+        let mut called = false;
         for &n in subtree.iter().rev() {
-            self.call_script(n, |s, ctx| s.exit_tree(ctx));
+            if self.script(n).is_some() {
+                self.call_script(n, |s, ctx| s.exit_tree(ctx));
+                called = true;
+            }
         }
         for &n in &subtree {
             if let Some(NodeKind::AudioStreamPlayer { playing: true, .. }) =
@@ -983,29 +1174,96 @@ impl SceneTree {
                 self.audio.push(crate::AudioCommand::Stop { player: n });
             }
         }
-        if let Some(parent) = self.node(id).and_then(|n| n.parent)
-            && let Some(p) = self.node_mut(parent)
-        {
-            let siblings = p.children.len();
-            p.children.retain(|&c| c != id);
-            self.totals.add_nodes(siblings);
+        if called {
+            self.sort_out_moved(id, &subtree);
         }
-        let dead: HashSet<NodeId> = subtree.iter().copied().collect();
+        self.leave_parent(id);
+        self.freeing = true;
         for n in subtree {
+            if !self.is_alive(n) {
+                continue; // `exit_tree` ran a step, which freed it.
+            }
+            self.take_out(n);
+            self.connections.free(n);
             let slot = &mut self.slots[n.index as usize];
             slot.node = None;
             slot.script = None;
             slot.generation = slot.generation.wrapping_add(1);
             self.free_slots.push(n.index);
         }
-        self.connections.retain(|(src, _), list| {
-            list.retain(|c| !dead.contains(&c.target));
-            !dead.contains(src) && !list.is_empty()
-        });
-        self.overlaps
-            .retain(|(a, b)| !dead.contains(a) && !dead.contains(b));
-        self.body_overlaps
-            .retain(|(a, b)| !dead.contains(a) && !dead.contains(b));
+    }
+
+    /// `exit_tree` moved or added nodes while `subtree`, the nodes below `id`,
+    /// is being freed: that goes on, wherever they are now, and new nodes
+    /// below them stay alive outside the tree.
+    fn sort_out_moved(&mut self, id: NodeId, subtree: &[NodeId]) {
+        let freed: HashSet<NodeId> = subtree.iter().copied().collect();
+        for &n in subtree {
+            let Some(node) = self.node(n) else { continue };
+            let children = node.children().iter().copied();
+            let strangers: Vec<_> = children.filter(|c| !freed.contains(c)).collect();
+            if n != id && node.parent.is_some_and(|p| !freed.contains(&p)) {
+                self.leave_parent(n);
+            }
+            for s in strangers {
+                for m in self.subtree(s) {
+                    self.take_out(m);
+                    if !self.order.has_room_outside() {
+                        self.make_room();
+                    }
+                    self.order.insert_outside(m.index);
+                }
+            }
+        }
+    }
+
+    /// Tells the parent of `id` that it is being freed.
+    fn leave_parent(&mut self, id: NodeId) {
+        self.forget_name(id);
+        let Some(parent) = self.node(id).and_then(|n| n.parent) else {
+            return;
+        };
+        if let Some(p) = self.untouched_mut(parent) {
+            let is_first = p.freed_children.is_none();
+            p.freed_children.get_or_insert_default().freed(id);
+            if is_first {
+                self.bereft.push(parent);
+            }
+        }
+    }
+
+    /// `id` is about to leave its parent: its name is free again.
+    fn forget_name(&mut self, id: NodeId) {
+        let parent = self.node(id).and_then(|n| n.parent);
+        if let Some(p) = parent.filter(|&p| self.is_alive(p)) {
+            self.names.get_mut().removed(&self.order, p, id);
+        }
+    }
+
+    /// Removes freed nodes from where they are still mentioned, all at once.
+    /// Steps begin with it too, since `exit_tree` may run one.
+    fn finish_freeing(&mut self) {
+        if !std::mem::take(&mut self.freeing) {
+            return;
+        }
+        for parent in std::mem::take(&mut self.bereft) {
+            let Some(p) = self.untouched_mut(parent) else {
+                continue;
+            };
+            if let Some(freed) = p.freed_children.take() {
+                let (children, looked) = freed.finish(std::mem::take(&mut p.children));
+                p.children = children;
+                self.totals.add_nodes(looked);
+            }
+        }
+        self.connections.finish();
+        let (mut areas, mut bodies) = (
+            std::mem::take(&mut self.overlaps),
+            std::mem::take(&mut self.body_overlaps),
+        );
+        areas.retain(|&(a, b)| self.is_alive(a) && self.is_alive(b));
+        bodies.retain(|&(a, b)| self.is_alive(a) && self.is_alive(b));
+        (self.overlaps, self.body_overlaps) = (areas, bodies);
     }
 
     // ------------------------------------------------------------------
@@ -1036,7 +1294,7 @@ impl SceneTree {
     }
 
     fn update_timers(&mut self, delta: f32) {
-        for id in self.active_nodes() {
+        for id in self.active_nodes(Tag::Timer) {
             let mut fired = false;
             if let Some(NodeKind::Timer {
                 wait_time,
@@ -1074,7 +1332,7 @@ impl SceneTree {
             Body { layer: u32 },
         }
         let mut shapes: Vec<(NodeId, WorldShape, Kind)> = Vec::new();
-        for id in self.tree_order() {
+        for &id in self.nodes_of(Tag::TileMapLayer).iter() {
             if let Some(NodeKind::TileMapLayer(t)) = self.node(id).map(|n| &n.kind)
                 && t.collision_enabled
             {
@@ -1095,9 +1353,14 @@ impl SceneTree {
             }
         }
         let other: Vec<(NodeId, WorldShape, Kind)> = self
-            .tree_order()
-            .into_iter()
-            .filter_map(|id| {
+            .nodes_of([
+                Tag::Area2D,
+                Tag::StaticBody2D,
+                Tag::CharacterBody2D,
+                Tag::RigidBody2D,
+            ])
+            .iter()
+            .filter_map(|&id| {
                 let n = self.node(id)?;
                 if !n.is_ready || n.queued_for_free {
                     return None;
@@ -1245,6 +1508,7 @@ impl SceneTree {
             .iter()
             .filter(|(a, _)| *a == area)
             .map(|(_, b)| *b)
+            .filter(|&b| self.is_alive(area) && self.is_alive(b))
             .collect();
         out.sort();
         out
@@ -1264,6 +1528,7 @@ impl SceneTree {
                     None
                 }
             })
+            .filter(|&b| self.is_alive(area) && self.is_alive(b))
             .collect();
         out.sort();
         out
@@ -1275,7 +1540,7 @@ impl SceneTree {
 
     /// The active camera, if any: the first `Camera2D` with `current == true` in tree order.
     pub fn current_camera(&self) -> Option<NodeId> {
-        self.tree_order().into_iter().find(|&id| {
+        self.nodes_of(Tag::Camera2D).iter().copied().find(|&id| {
             matches!(self.node(id).map(|n| &n.kind), Some(NodeKind::Camera2D(c)) if c.current)
         })
     }
@@ -1456,7 +1721,10 @@ impl SceneTree {
         let (camera_center, camera_zoom) = self.camera_view();
         // Polygons are triangulated once and again only when they change;
         // paths are baked (the F4 overlay draws them).
-        for id in self.tree_order() {
+        for &id in self
+            .nodes_of([Tag::Polygon2D, Tag::Path2D, Tag::Tree])
+            .iter()
+        {
             match self.node_mut(id).map(|n| &mut n.kind) {
                 Some(NodeKind::Polygon2D(p)) => {
                     p.triangles();
@@ -1468,11 +1736,11 @@ impl SceneTree {
                 _ => {}
             }
         }
-        // Line edits need the font to find their visible text and caret.
+        // Line edits (also those in trees) need the font to find their visible text and caret.
         let line_views: std::collections::HashMap<NodeId, crate::ui::LineView> = self
-            .tree_order()
-            .into_iter()
-            .filter_map(|id| Some((id, self.line_edit_view(id)?)))
+            .nodes_of([Tag::LineEdit, Tag::Tree])
+            .iter()
+            .filter_map(|&id| Some((id, self.line_edit_view(id)?)))
             .collect();
         // (sort key, item). The key is (layer, z, tree order) so ties keep tree order.
         let mut items: Vec<((i32, i32, usize), DrawItem)> = Vec::new();
@@ -2637,10 +2905,7 @@ impl SceneTree {
                 child_ctx.clip = Some(r);
                 stack.push((id, ctx, true));
             }
-            let children: Vec<_> = n.children.iter().rev().copied().collect();
-            for c in children {
-                stack.push((c, child_ctx, false));
-            }
+            stack.extend(n.children.iter().rev().map(|&c| (c, child_ctx, false)));
         }
         self.totals.add_nodes(visited);
 
@@ -2814,7 +3079,7 @@ impl SceneTree {
             self.unedit_text(focused);
             self.focused = None;
         }
-        for id in self.tree_order() {
+        for &id in self.nodes_of([Tag::OptionButton, Tag::Slider]).iter() {
             if !self.is_behind_modal(id) {
                 continue;
             }
@@ -2823,9 +3088,9 @@ impl SceneTree {
                 Some(NodeKind::Slider(s)) => s.dragging = false,
                 _ => {}
             }
-            if self.dragged_list == Some(id) {
-                self.dragged_list = None;
-            }
+        }
+        if self.dragged_list.is_some_and(|id| self.is_behind_modal(id)) {
+            self.dragged_list = None;
         }
     }
 
@@ -2860,7 +3125,7 @@ impl SceneTree {
         let down =
             self.input.is_mouse_button_just_pressed(MouseButton::Left) && !self.press_consumed;
         let up = self.input.is_mouse_button_just_released(MouseButton::Left);
-        for id in self.tree_order() {
+        for &id in self.nodes_of(Tag::Button).iter() {
             let Some(NodeKind::Button(b)) = self.node(id).map(|n| &n.kind) else {
                 continue;
             };
@@ -2922,7 +3187,7 @@ impl SceneTree {
     // ------------------------------------------------------------------
 
     fn update_particles(&mut self, delta: f32) {
-        for id in self.active_nodes() {
+        for id in self.active_nodes(Tag::CpuParticles2D) {
             let global = self.global_transform(id);
             let finished = match self.node_mut(id).map(|n| &mut n.kind) {
                 Some(NodeKind::CpuParticles2D(p)) => p.update(delta, &global),
@@ -2957,7 +3222,7 @@ impl SceneTree {
     }
 
     fn update_animations(&mut self, delta: f32) {
-        for id in self.active_nodes() {
+        for id in self.active_nodes(Tag::AnimatedSprite2D) {
             let finished = match self.node_mut(id).map(|n| &mut n.kind) {
                 Some(NodeKind::AnimatedSprite2D(s)) => s.advance(delta),
                 _ => false,
@@ -3036,7 +3301,8 @@ impl SceneTree {
     /// (position, rotation) or the screen center, and the canvas zoom.
     pub fn audio_listener_2d(&self) -> (Vec2, f32, Vec2, bool) {
         let (center, zoom) = self.camera_view();
-        let listener = self.tree_order().into_iter().find(|&id| {
+        let listeners = self.nodes_of(Tag::AudioListener2D);
+        let listener = listeners.iter().copied().find(|&id| {
             matches!(
                 self.node(id).map(|n| (&n.kind, n.is_ready)),
                 Some((NodeKind::AudioListener2D { current: true }, true))
@@ -3054,7 +3320,7 @@ impl SceneTree {
 
     /// Makes `id` the current `AudioListener2D` (Godot's `make_current`).
     pub fn make_audio_listener_current(&mut self, id: NodeId) {
-        for other in self.tree_order() {
+        for &other in self.nodes_of(Tag::AudioListener2D).iter() {
             if let Some(NodeKind::AudioListener2D { current }) =
                 self.node_mut(other).map(|n| &mut n.kind)
             {
@@ -3356,8 +3622,8 @@ impl SceneTree {
             } else {
                 format!("{prefix}{}", if last { "   " } else { "│  " })
             };
-            let count = n.children.len();
-            for (i, &c) in n.children.iter().enumerate() {
+            let count = n.children().len();
+            for (i, &c) in n.children().iter().enumerate() {
                 walk(tree, c, &child_prefix, i + 1 == count, out, false);
             }
         }
