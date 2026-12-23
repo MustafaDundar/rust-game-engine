@@ -2264,6 +2264,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rge_editor"
+version = "0.1.0"
+dependencies = [
+ "rge",
+ "ron",
+]
+
+[[package]]
 name = "rge_render"
 version = "0.1.0"
 dependencies = [

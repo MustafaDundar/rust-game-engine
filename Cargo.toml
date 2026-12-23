@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rge_core", "crates/rge_render", "crates/rge", "crates/rge_android_demo", "crates/rge_bench"]
+members = ["crates/rge_core", "crates/rge_render", "crates/rge", "crates/rge_android_demo", "crates/rge_bench", "crates/rge_editor"]
 
 [workspace.package]
 version = "0.1.0"
