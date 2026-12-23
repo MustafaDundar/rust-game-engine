@@ -34,6 +34,8 @@ struct World {
     random: Cell<u64>,
     /// Every node ever added, most of them freed by now.
     ids: RefCell<Vec<NodeId>>,
+    /// Those of the crowd in `bodies`, which are not among `ids`.
+    crowd: RefCell<Vec<NodeId>>,
     purpose: Purpose,
     /// Inside a step that a script runs itself.
     nested: Cell<bool>,
@@ -52,6 +54,7 @@ impl World {
             log: RefCell::default(),
             random: Cell::new(random),
             ids: RefCell::default(),
+            crowd: RefCell::default(),
             purpose,
             nested: Cell::new(false),
             next_color: Cell::new(0),

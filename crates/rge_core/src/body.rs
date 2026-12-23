@@ -299,7 +299,13 @@ impl SceneTree {
         let mut motion = body.velocity * delta;
         // With room for all of the motion, so that this is mostly asked once.
         let room = 1.01 * motion.length() + body.floor_snap_length + body.safe_margin + 8.0;
-        let near_to = |needed: Bounds| self.solids_near(mask, id, needed.grow(room.max(8.0)));
+        let mut room = room.max(8.0);
+        let mut near_to = |needed: Bounds| {
+            let near = self.solids_near(mask, id, needed.grow(room));
+            // Many overlaps may push to and fro: soon there is room for all of that.
+            room *= 2.0;
+            near
+        };
         let mut me = shape_at(pos);
         let mut near = near_to(me.reach_along(Vec2::ZERO));
         for _ in 0..4 {
@@ -596,6 +602,20 @@ mod tests {
             far += usize::from(at.distance(velocity) > 30.0);
         }
         assert!(far > 20, "{far} went far");
+    }
+
+    /// Asking for all of the heap again after each push would take a time that
+    /// grows with the square of its size.
+    #[test]
+    fn a_body_pushed_to_and_fro_asks_seldom() {
+        for count in [10, 100, 1000] {
+            let at = |i: usize| vec2(if i.is_multiple_of(2) { -20.0 } else { 20.0 }, 0.0);
+            let walls: Vec<Block> = (0..count).map(|i| (vec2(60.0, 400.0), at(i))).collect();
+            let (.., work) = slide(&walls, vec2(0.0, 1.0));
+            // Each time it looks at the walls and at the blocks around them.
+            let most = 5 * (count as u64 * 8 / 7 + 8);
+            assert!(work.boxes_tested < most, "{count} walls: {work:?}");
+        }
     }
 
     #[test]

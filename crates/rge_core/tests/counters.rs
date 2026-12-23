@@ -209,6 +209,39 @@ fn collision_pairs_are_counted() {
     assert_eq!(step.pairs_tested, 3, "{step:?}");
 }
 
+/// Two circles of 8 px in a step: apart or touching, asleep or not, and put there
+/// at once or later.
+#[test]
+fn only_rigid_bodies_that_may_touch_are_compared() {
+    for (distance, sleeps, expected) in [
+        (7.0, false, 1),
+        (7.0, true, 0),
+        (9.0, false, 0),
+        (9.0, true, 0),
+    ] {
+        for moves in [false, true] {
+            let mut tree = SceneTree::new();
+            let root = tree.root();
+            let circle = Shape2D::Circle { radius: 4.0 };
+            let body = || {
+                Node::rigid_body("R", circle).with_rigid(|b| {
+                    (b.gravity_scale, b.sleeping) = (0.0, sleeps);
+                })
+            };
+            tree.add_child(root, body());
+            let at = vec2(distance, 0.0);
+            let start = if moves { at * 2.0 } else { at };
+            let other = tree.add_child(root, body().with_position(start));
+            tree.flush_ready();
+            assert!(tree.intersect_point(start, 1).contains(&other));
+            tree.node_mut(other).unwrap().transform.position = at;
+            let step = count(&mut tree, |t| t.physics_step(DT));
+            let case = format!("{distance} px apart, sleeps: {sleeps}, moves: {moves}");
+            assert_eq!(step.pairs_tested, expected, "{case}");
+        }
+    }
+}
+
 #[test]
 fn draw_items_are_counted() {
     let mut tree = SceneTree::new();

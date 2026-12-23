@@ -7,6 +7,8 @@
 //!
 //! Tile maps are not in here: each has the boxes of its own rectangles.
 
+use std::cell::Cell;
+
 use crate::boxes::{Blocks, Bounds, Segment, rank};
 use crate::lists::Tag;
 use crate::physics::WorldShape;
@@ -54,6 +56,9 @@ pub(crate) struct Space2D {
     gone: usize,
     /// Boxes that are new or have moved since the others were packed.
     loose: Vec<(Bounds, u32)>,
+    /// How many boxes were looked at since then because they are not packed, or
+    /// were and left.
+    wasted: Cell<usize>,
     /// Those that no box can hold.
     everywhere: Vec<u32>,
     /// The slots with `SPACE`: their nodes may have changed since.
@@ -204,13 +209,19 @@ impl Space2D {
         }
     }
 
-    /// Packs all boxes anew if too many are loose, or were packed and left.
+    /// Packs all boxes anew when that takes less time than was lost by looking at
+    /// those that are loose or left. So few questions among many boxes that move
+    /// do not pack them each time, and many questions do.
     fn tidy(&mut self) {
-        let live = self.packed_ids.len() - self.gone + self.loose.len();
-        let is_loose = self.loose.len() > 64 + 8 * live.isqrt();
-        if !is_loose && (self.gone <= 64 || self.gone <= self.packed_ids.len() / 2) {
+        if self.loose.len() <= 64 && self.gone <= 64 {
             return;
         }
+        let live = self.packed_ids.len() - self.gone + self.loose.len();
+        let is_mostly_new = live > 2 * self.packed_ids.len();
+        if !is_mostly_new && self.wasted.get() <= 64 * live {
+            return;
+        }
+        self.wasted.set(0);
         let packed = self.packed_ids.iter().copied().filter(|&i| i != NONE);
         let ids: Vec<u32> = packed.chain(self.loose.iter().map(|&(_, i)| i)).collect();
         let boxes: Vec<Bounds> = ids.iter().map(|&i| self.proxies[i as usize].fat).collect();
@@ -231,7 +242,7 @@ impl Space2D {
         let mut look_at_all = areas != self.areas;
         self.areas = areas;
         if self.noted.is_empty() && !look_at_all {
-            return;
+            return self.tidy();
         }
         let mut looked = self.noted.len();
         let mut branches = Vec::new();
@@ -308,10 +319,12 @@ impl Space2D {
         for &(_, i) in self.loose.iter().filter(|(b, _)| !misses(b)) {
             visit(i);
         }
+        let mut wasted = self.loose.len();
         let looked = self.packed.near(misses, |at| match self.packed_ids[at] {
-            NONE => {}
+            NONE => wasted += 1,
             i => visit(i),
         });
+        self.wasted.set(self.wasted.get() + wasted);
         looked + self.loose.len() + self.everywhere.len()
     }
 
@@ -348,6 +361,15 @@ impl Space2D {
         assert_eq!(seen, live, "some boxes belong to no node");
         let packed = self.packed_ids.len() - self.gone;
         assert_eq!(packed + self.loose.len() + self.everywhere.len(), live);
+        for (at, &i) in self
+            .packed_ids
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| **i != NONE)
+        {
+            let is_there = self.proxies[i as usize].at == Place::Packed(at as u32);
+            assert!(is_there, "a box that left is still packed");
+        }
         assert_eq!(self.packed.len(), self.packed_ids.len());
         tree.totals.set(before);
     }
@@ -361,10 +383,11 @@ fn with_reaches<R>(
     node: &NodeData,
     f: impl FnOnce(&mut dyn Iterator<Item = Bounds>) -> R,
 ) -> R {
-    let (shape, is_character) = match &node.kind {
-        NodeKind::Area2D { shape, .. } | NodeKind::StaticBody2D { shape, .. } => (shape, false),
-        NodeKind::RigidBody2D(b) => (&b.shape, false),
-        NodeKind::CharacterBody2D(b) => (&b.shape, true),
+    let (shape, owner) = match &node.kind {
+        NodeKind::Area2D { shape, .. } => (shape, Tag::Area2D),
+        NodeKind::StaticBody2D { shape, .. } => (shape, Tag::StaticBody2D),
+        NodeKind::RigidBody2D(b) => (&b.shape, Tag::RigidBody2D),
+        NodeKind::CharacterBody2D(b) => (&b.shape, Tag::CharacterBody2D),
         NodeKind::CollisionPolygon2D(p) => {
             let g = tree.global_transform(id);
             let place = |&p: &Vec2| g.transform_point2(p);
@@ -376,15 +399,21 @@ fn with_reaches<R>(
         }
         _ => return f(&mut std::iter::empty()),
     };
-    let reach = reach_of(*shape, &tree.global_transform(id), is_character);
+    let reach = reach_of(*shape, &tree.global_transform(id), owner);
     f(&mut std::iter::once(reach))
 }
 
 /// The box around both forms that the engine gives a shape: the one that rays
 /// and `move_and_slide` use, and that of the solver, which computes it from the
 /// scale and the angle and does not turn characters.
-fn reach_of(shape: Shape2D, g: &Affine2, is_character: bool) -> Bounds {
-    let world = WorldShape::new(shape, g).reach();
+fn reach_of(shape: Shape2D, g: &Affine2, owner: Tag) -> Bounds {
+    let world = WorldShape::new(shape, g);
+    // Rays and slides pass over empty shapes, except those of rigid bodies. Many
+    // levels have such bodies, whose children have the shapes.
+    let world = match shape.is_empty() && owner != Tag::RigidBody2D {
+        true => world.overlap_reach(),
+        false => world.reach(),
+    };
     let (x, y) = (g.matrix2.x_axis, g.matrix2.y_axis);
     let is_upright = x.y == 0.0 && y.x == 0.0 && x.x > 0.0 && y.y > 0.0;
     if is_upright || matches!(shape, Shape2D::Circle { .. }) {
@@ -396,31 +425,45 @@ fn reach_of(shape: Shape2D, g: &Affine2, is_character: bool) -> Bounds {
         tight.grow(tight.slack())
     };
     let world = world.union(&solver(false));
-    match is_character {
-        true => world.union(&solver(true)),
-        false => world,
+    match owner {
+        Tag::CharacterBody2D => world.union(&solver(true)),
+        _ => world,
     }
 }
 
 impl WorldShape {
+    /// The box around the shape itself.
+    fn tight(&self) -> Bounds {
+        match *self {
+            WorldShape::Circle { center, radius } => {
+                let r = radius.abs();
+                Bounds::new(center - r, center + r)
+            }
+            WorldShape::Rect { min, max } => Bounds::around(&[min, max]),
+            WorldShape::Poly { pts, n } => Bounds::around(&pts[..n as usize]),
+        }
+    }
+
+    /// A box around all that `overlaps` may find. That compares polygons along
+    /// both axes first, so even thin ones reach no farther than their corners.
+    pub(crate) fn overlap_reach(&self) -> Bounds {
+        let tight = self.tight();
+        tight.grow(tight.slack())
+    }
+
     /// A box around all points that a test of this shape may take for a hit.
     /// Those tests round, the more the larger the shape and the farther it is
     /// from the origin.
     pub(crate) fn reach(&self) -> Bounds {
-        let (tight, more) = match *self {
-            WorldShape::Circle { center, radius } => {
-                let r = radius.abs();
-                (Bounds::new(center - r, center + r), 0.0)
+        let tight = self.tight();
+        let more = match self {
+            WorldShape::Poly { pts, n } if !is_thick(&pts[..*n as usize], &tight) => {
+                return Bounds::EVERYWHERE;
             }
-            WorldShape::Rect { min, max } => (Bounds::around(&[min, max]), 0.0),
-            WorldShape::Poly { pts, n } => {
-                let pts = &pts[..n as usize];
-                let tight = Bounds::around(pts);
-                if !is_thick(pts, &tight) {
-                    return Bounds::EVERYWHERE;
-                }
-                (tight, 0.01 * tight.longer_side())
-            }
+            // Beyond a sharp corner, points and rays are off by much more than
+            // what `slack` allows.
+            WorldShape::Poly { .. } => 0.01 * tight.longer_side(),
+            _ => 0.0,
         };
         tight.grow(tight.slack() + more)
     }
@@ -452,20 +495,25 @@ fn reach_in_map(b: &Bounds, g: &Affine2) -> Bounds {
 
 /// Whether a polygon is clearly convex, with its middle clearly inside. The
 /// normals of others may point the wrong way, and then they contain points far
-/// away. Never true with a NaN in it.
+/// away. So may what is left of one when a sweep has joined the corners that are
+/// nearer than 1e-5 px. Never true with a NaN in it, or with a side so short that
+/// it has no normal.
 fn is_thick(pts: &[Vec2], tight: &Bounds) -> bool {
     if pts.len() < 3 {
         return false;
     }
     let middle = pts.iter().copied().sum::<Vec2>() / pts.len() as f32;
-    let least = 1e-4 * tight.longer_side() + tight.slack() - 0.01;
+    let least = 1e-3 + 1e-4 * tight.longer_side() + tight.slack() - 0.01;
     // How far the middle is on the left of each side.
     let left = |i: usize| {
         let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
         (a - middle).perp_dot(b - middle) / (b - a).length()
     };
     let first = left(0);
-    (0..pts.len()).all(|i| left(i) * first.signum() > least)
+    (0..pts.len()).all(|i| {
+        let inside = left(i) * first.signum();
+        inside > least && inside.is_finite()
+    })
 }
 
 impl SceneTree {
@@ -920,7 +968,11 @@ mod tests {
                 };
                 tree.node_mut(id).unwrap().transform.position += by;
             }
-            assert!(below(&tree, vec2(0.0, -10.0)).is_none());
+            // Some questions look at those that moved one by one, before that has
+            // cost as much as packing them all.
+            for _ in 0..100 {
+                assert!(below(&tree, vec2(0.0, -10.0)).is_none());
+            }
             for &id in ids.iter().step_by(97) {
                 let on = tree.global_transform(id).translation;
                 let before = tree.counters();
@@ -928,6 +980,7 @@ mod tests {
                 let looked = tree.counters().since(before).boxes_tested;
                 assert!(looked < 600, "round {round}: looked at {looked} boxes");
             }
+            tree.space.borrow().check(&tree);
             // Those that go must not come back.
             for id in ids.split_off(ids.len() * 3 / 4) {
                 let on = tree.global_transform(id).translation;
@@ -935,6 +988,7 @@ mod tests {
                 tree.flush_free();
                 assert_eq!(tree.intersect_point(on, 1), []);
             }
+            tree.space.borrow().check(&tree);
         }
     }
 
@@ -981,7 +1035,7 @@ mod tests {
                 _ => g = Affine2::from_scale(Vec2::splat(far)) * g,
             }
             let world = WorldShape::new(shape, &g);
-            let reach = reach_of(shape, &g, false);
+            let reach = reach_of(shape, &g, Tag::RigidBody2D);
             let target = r.on(&world);
             let size = match world {
                 WorldShape::Circle { radius, .. } => radius * 2.0,
@@ -1063,10 +1117,12 @@ mod tests {
             let on_other = r.on(&WorldShape::new(other, &h));
             h.translation += target + off - on_other;
             let other_world = WorldShape::new(other, &h);
-            let other_reach = reach_of(other, &h, false);
+            let other_reach = reach_of(other, &h, Tag::RigidBody2D);
             if world.overlaps(&other_world) || other_world.overlaps(&world) {
                 hits[4] += 1;
                 assert!(!reach.is_apart(&other_reach), "{}: {other:?} {h}", about());
+                let (a, b) = (world.overlap_reach(), other_world.overlap_reach());
+                assert!(!a.is_apart(&b), "{}: {other:?} {h}", about());
             }
             let boxes = |s, g| {
                 [false, true].map(|is_upright| {
@@ -1074,7 +1130,8 @@ mod tests {
                     Bounds { min, max }
                 })
             };
-            let (reach, other_reach) = (reach_of(shape, &g, true), reach_of(other, &h, true));
+            let [reach, other_reach] =
+                [(shape, &g), (other, &h)].map(|(s, g)| reach_of(s, g, Tag::CharacterBody2D));
             for a in boxes(shape, &g) {
                 for b in boxes(other, &h) {
                     if !a.is_apart(&b) {
@@ -1086,6 +1143,159 @@ mod tests {
         }
         println!("{hits:?} hits");
         assert!(hits.iter().all(|&n| n > 1000), "{hits:?} hits");
+    }
+
+    /// Points beyond the tip of a thin polygon, and rays that pass it, are taken
+    /// for hits much farther away than those at other shapes.
+    #[test]
+    fn boxes_have_room_beyond_sharp_corners() {
+        let mut far_hits = [0; 2];
+        for seed in range("RGE_ROUNDING_CASES", 0..100_000) {
+            let r = &mut Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let size = r.scaled(1.0, 1e6);
+            let tip = (vec2(r.unit(), r.unit()) * 2.0 - 1.0) * r.scaled(1.0, 1e6);
+            let (out, angle) = (r.direction().normalize(), r.scaled(2e-4, 1e-2));
+            let side = |angle| tip - Vec2::from_angle(angle).rotate(out) * size;
+            let shape = WorldShape::poly([tip, side(-0.5 * angle), side(0.5 * angle)]);
+            let (reach, small) = (shape.reach(), shape.overlap_reach());
+            let point = tip + out * size * r.scaled(1e-6, 1e-2);
+            let about = || format!("case {seed}: {shape:?}, {point}");
+            if shape.contains(point) {
+                let near = Bounds::around(&[point]);
+                let near = near.grow(near.slack());
+                assert!(!near.is_apart(&reach), "{}", about());
+                far_hits[0] += usize::from(near.is_apart(&small));
+            }
+            let way = r.direction() * size * r.scaled(1e-3, 1.0);
+            let line = Segment::new(point - way, point + way);
+            if shape.ray(point - way, way * 2.0) != RayTest::Miss {
+                assert!(!line.misses(&reach), "{}, ray along {way}", about());
+                far_hits[1] += usize::from(line.misses(&small));
+            }
+        }
+        // Without the room for polygons these would be lost.
+        println!("{far_hits:?} far hits");
+        assert!(far_hits.iter().all(|&n| n > 10), "{far_hits:?}");
+    }
+
+    /// In all of these the tests round away corners or sides, and what is left is
+    /// hit anywhere.
+    #[test]
+    fn tiny_polygons_are_hit_as_without_boxes() {
+        let octagon: Vec<Vec2> = (0..8)
+            .map(|i| Vec2::from_angle(i as f32 * std::f32::consts::FRAC_PI_4) * 10.0)
+            .collect();
+        let octagon = Shape2D::convex(&octagon).unwrap();
+        let splinter = [
+            (-0.35311037, 0.41002792),
+            (0.39264376, -3.1190568),
+            (0.394_151_1, -3.1191364),
+            (0.40137282, -3.1152316),
+        ];
+        let splinter = Shape2D::convex(&splinter.map(Vec2::from)).unwrap();
+        let mut hits = [0; 2];
+        for i in 0..400 {
+            let scale = 1e-26 * 10f32.powf(i as f32 * 0.02);
+            let turn = [0.0, 0.3, 0.785][i % 3];
+            let [with_boxes, with_everything] = [false, true].map(|everything| {
+                let mut tree = SceneTree::new();
+                tree.space.borrow_mut().everything = everything;
+                let root = tree.root();
+                let node = Node::static_body("Octagon", octagon).with_rotation(turn);
+                add(&mut tree, root, node.with_scale(Vec2::splat(scale)));
+                tree.intersect_point(vec2(500.0, 300.0), 1).len()
+            });
+            assert_eq!(
+                with_boxes, with_everything,
+                "scale {scale}, turned by {turn}"
+            );
+            hits[0] += with_everything;
+        }
+        let beside = (vec2(-32.41965, 153.41612), vec2(1.68e-5, 0.0));
+        let falling = (vec2(15.0, -0.1), vec2(0.0, 0.2));
+        for (is_splinter, size, (at, velocity)) in [
+            (true, vec2(8.8e-8, 2.4e-6), beside),
+            (true, Vec2::splat(2e-7), beside),
+            (true, Vec2::ZERO, beside),
+            (false, vec2(1.4e-5, 2e-7), falling),
+        ] {
+            let [with_boxes, with_everything] = [false, true].map(|everything| {
+                let mut tree = SceneTree::new();
+                tree.space.borrow_mut().everything = everything;
+                let root = tree.root();
+                let node = match is_splinter {
+                    true => {
+                        let node = Node::static_body("Splinter", splinter);
+                        node.with_scale(Vec2::splat(1e-3))
+                    }
+                    false => Node::rigid_body("Point", Shape2D::EMPTY).with_rotation(0.3),
+                };
+                add(&mut tree, root, node);
+                let body = Node::character_body("Body", Shape2D::Rect { size });
+                let body = add(&mut tree, root, body.with_position(at));
+                tree.body_mut(body).unwrap().velocity = velocity;
+                usize::from(tree.move_and_slide(body, 1.0))
+            });
+            assert_eq!(with_boxes, with_everything, "{size}");
+            hits[1] += with_everything;
+        }
+        assert!(hits[0] > 100 && hits[1] == 4, "{hits:?}");
+    }
+
+    /// Bodies whose children have the shapes, as levels are made.
+    #[test]
+    fn turned_bodies_without_a_shape_are_not_everywhere() {
+        let outline = [(-20.0, -10.0), (20.0, -10.0), (20.0, 10.0), (-20.0, 10.0)];
+        let outline: Vec<Vec2> = outline.map(Vec2::from).to_vec();
+        let count = 400;
+        let place = |i: usize| vec2((i % 20) as f32, (i / 20) as f32) * 60.0;
+        let mut tree = checked_tree();
+        let root = tree.root();
+        for i in 0..count {
+            let piece = Node::collision_polygon("Piece", outline.clone());
+            let kind = match i % 4 {
+                0 => Node::area("Level", Shape2D::EMPTY),
+                _ => Node::static_body("Level", Shape2D::EMPTY),
+            };
+            let node = kind.with_rotation(0.3).with_position(place(i));
+            tree.add_child(root, node.with_child(piece));
+        }
+        tree.physics_step(0.1);
+        for i in (0..count).step_by(37) {
+            let before = tree.counters();
+            assert!(below(&tree, place(i)).is_some());
+            let work = tree.counters().since(before);
+            assert!(work.boxes_tested < 150, "{work:?}");
+        }
+        let before = tree.counters();
+        tree.physics_step(0.1);
+        // Each area asks for its own shape and for the piece.
+        let each = tree.counters().since(before).boxes_tested / (count as u64 / 4);
+        assert!(each < 200, "{each} boxes for each area");
+    }
+
+    /// Only `overlaps` asks for them, if they are turned.
+    #[test]
+    fn empty_shapes_touch_only_what_is_near() {
+        let mut hits = 0;
+        for seed in 0..100_000 {
+            let r = &mut Random((seed + 1_u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let long = r.scaled(1e-2, 1e3);
+            let size = [Vec2::ZERO, vec2(0.0, long), vec2(-long, long)][r.below(3)];
+            let (empty, mut g) = (Shape2D::Rect { size }, r.place());
+            let (shape, h) = (r.shape(), r.place());
+            let world = WorldShape::new(shape, &h);
+            let on = world.center().lerp(r.on(&world), r.scaled(0.1, 1.1));
+            g.translation = on;
+            assert!(empty.is_empty());
+            if WorldShape::new(empty, &g).overlaps(&world) {
+                hits += 1;
+                let reach = reach_of(empty, &g, Tag::StaticBody2D);
+                let is_apart = reach.is_apart(&world.overlap_reach());
+                assert!(!is_apart, "case {seed}: {empty:?} at {g}, {shape:?} at {h}");
+            }
+        }
+        assert!(hits > 1000, "{hits} hits");
     }
 
     #[test]

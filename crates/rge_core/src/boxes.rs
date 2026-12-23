@@ -75,7 +75,13 @@ impl Bounds {
     }
 
     /// How far off computed places around here may be. Numbers get coarser far
-    /// from the origin.
+    /// from the origin: 4e-6 is 34 to 67 steps from one `f32` to the next.
+    ///
+    /// This, `Segment::SLACK` and what `WorldShape::reach` adds for polygons are
+    /// not derived but tried. A search for the inputs that need the most took up
+    /// to half of them for rays that pass the tip of a thin polygon, two fifths
+    /// for rectangles that move toward one, and a third for circles. So tests
+    /// that still pass with less do not show that less is enough.
     pub fn slack(&self) -> f32 {
         let farthest = self.min.abs().max(self.max.abs()).max_element();
         0.01 + 4e-6 * farthest
