@@ -391,108 +391,113 @@ impl Script for Settings {
     }
 }
 
+// `tests/golden.rs` draws this example too, without a window.
+pub fn config() -> AppConfig {
+    AppConfig::new("RGE UI")
+        .with_size(W as u32, H as u32)
+        .with_stretch(ContentScale::canvas_items(W, H))
+}
+
+pub fn setup(tree: &mut SceneTree) {
+    tree.clear_color = Color::hex(0x141726);
+    let root = tree.root();
+    let list = Node::vbox("List").with_separation(10.0).with_children([
+        heading("PlayerHead", "Player"),
+        Node::line_edit("Name", "Your name", ROW).with_max_length(20),
+        row(
+            "Class",
+            "Class",
+            Node::option_button("Pick", ["Knight", "Mage", "Rogue"], vec2(200.0, 36.0)),
+        ),
+        hint("ClassHint", "A sturdy knight."),
+        heading("AudioHead", "Audio"),
+        row(
+            "Music",
+            "Music",
+            Node::hslider("Slider", 0.0, 1.0, 0.7, 240.0).with_step(0.05),
+        ),
+        Node::progress_bar("Meter", 0.0, 100.0, 70.0, vec2(ROW.x, 18.0)),
+        Node::check_button("Sfx", "Sound effects", ROW).with_button_pressed(true),
+        heading("VideoHead", "Video"),
+        row(
+            "Theme",
+            "Theme",
+            Node::option_button("Pick", THEMES, vec2(200.0, 36.0)),
+        ),
+        row(
+            "Quality",
+            "Quality",
+            Node::option_button("Pick", ["Low", "Medium", "High", "Ultra"], vec2(200.0, 36.0)),
+        ),
+        Node::check_box("Shake", "Screen shake", ROW).with_button_pressed(true),
+        Node::check_box("Fps", "Show FPS", ROW),
+        Node::check_box("Subtitles", "Subtitles", ROW),
+        heading("LangHead", "Language"),
+        Node::hbox("Lang").with_separation(8.0).with_children([
+            Node::check_box("En", "English", vec2(130.0, 36.0))
+                .with_button_group("lang")
+                .with_button_pressed(true),
+            Node::check_box("Tr", "Türkçe", vec2(130.0, 36.0)).with_button_group("lang"),
+            Node::check_box("De", "Deutsch", vec2(130.0, 36.0)).with_button_group("lang"),
+        ]),
+        hint("About", "Everything here is a node, as in Godot. The list\nscrolls with the wheel, by dragging, or follows\nthe keyboard focus."),
+        Node::hbox("Buttons").with_separation(12.0).with_children([
+            Node::button("Save", "Save", vec2(200.0, 44.0))
+                .with_button_colors(
+                    Color::hex(0x2a9d8f),
+                    Color::hex(0x38b2a3),
+                    Color::hex(0x1f776c),
+                )
+                .with_theme_type_variation("AccentButton"),
+            Node::button("Reset", "Defaults", vec2(200.0, 44.0)),
+        ]),
+    ]);
+    tree.add_child(
+        root,
+        Node::node("Settings")
+            .with_script(Settings {
+                dirty: false,
+                themes: Vec::new(),
+            })
+            .with_child(
+                Node::canvas_layer("Ui", 1).with_children([
+                    Node::label("Title", "Settings", 40.0, Color::WHITE)
+                        .with_theme_type_variation("TitleLabel")
+                        .with_align(HAlign::Center)
+                        .with_anchor(vec2(0.5, 0.0))
+                        .with_position(vec2(0.0, 24.0)),
+                    // Each child is a page; the tabs are titled with their names.
+                    Node::tab_container("Tabs", vec2(476.0, 470.0))
+                        .with_anchor(vec2(0.5, 0.5))
+                        .with_pivot(vec2(0.5, 0.5))
+                        .with_position(vec2(0.0, 24.0))
+                        .with_children([
+                            // A vertical list: no horizontal scrolling, so the
+                            // content is fitted to the width.
+                            Node::scroll_container("Settings", vec2(460.0, 400.0))
+                                .with_scroll_modes(ScrollMode::Disabled, ScrollMode::Auto)
+                                .with_follow_focus(true)
+                                .with_child(list),
+                            Node::vbox("Saves").with_separation(10.0).with_children([
+                                heading("SavesHead", "Save slots"),
+                                Node::item_list("Slots", SLOTS, vec2(460.0, 230.0)),
+                                hint("SavesHint", "Click to select, double-click or Enter to load.\nThe wheel scrolls the list."),
+                            ]),
+                        ]),
+                    Node::label("Status", "", 18.0, Color::hex(0x9cff9c))
+                        .with_theme_type_variation("StatusLabel")
+                        .with_align(HAlign::Center)
+                        .with_anchor(vec2(0.5, 1.0))
+                        .with_position(vec2(0.0, -40.0)),
+                ]),
+            ),
+    );
+}
+
 fn main() {
     #[cfg(target_arch = "wasm32")]
     rge::embed_files!("examples/themes/paper.ron");
-    let config = AppConfig::new("RGE UI")
-        .with_size(W as u32, H as u32)
-        .with_stretch(ContentScale::canvas_items(W, H));
-    let result = rge::run(config, |tree| {
-        tree.clear_color = Color::hex(0x141726);
-        let root = tree.root();
-        let list = Node::vbox("List").with_separation(10.0).with_children([
-            heading("PlayerHead", "Player"),
-            Node::line_edit("Name", "Your name", ROW).with_max_length(20),
-            row(
-                "Class",
-                "Class",
-                Node::option_button("Pick", ["Knight", "Mage", "Rogue"], vec2(200.0, 36.0)),
-            ),
-            hint("ClassHint", "A sturdy knight."),
-            heading("AudioHead", "Audio"),
-            row(
-                "Music",
-                "Music",
-                Node::hslider("Slider", 0.0, 1.0, 0.7, 240.0).with_step(0.05),
-            ),
-            Node::progress_bar("Meter", 0.0, 100.0, 70.0, vec2(ROW.x, 18.0)),
-            Node::check_button("Sfx", "Sound effects", ROW).with_button_pressed(true),
-            heading("VideoHead", "Video"),
-            row(
-                "Theme",
-                "Theme",
-                Node::option_button("Pick", THEMES, vec2(200.0, 36.0)),
-            ),
-            row(
-                "Quality",
-                "Quality",
-                Node::option_button("Pick", ["Low", "Medium", "High", "Ultra"], vec2(200.0, 36.0)),
-            ),
-            Node::check_box("Shake", "Screen shake", ROW).with_button_pressed(true),
-            Node::check_box("Fps", "Show FPS", ROW),
-            Node::check_box("Subtitles", "Subtitles", ROW),
-            heading("LangHead", "Language"),
-            Node::hbox("Lang").with_separation(8.0).with_children([
-                Node::check_box("En", "English", vec2(130.0, 36.0))
-                    .with_button_group("lang")
-                    .with_button_pressed(true),
-                Node::check_box("Tr", "Türkçe", vec2(130.0, 36.0)).with_button_group("lang"),
-                Node::check_box("De", "Deutsch", vec2(130.0, 36.0)).with_button_group("lang"),
-            ]),
-            hint("About", "Everything here is a node, as in Godot. The list\nscrolls with the wheel, by dragging, or follows\nthe keyboard focus."),
-            Node::hbox("Buttons").with_separation(12.0).with_children([
-                Node::button("Save", "Save", vec2(200.0, 44.0))
-                    .with_button_colors(
-                        Color::hex(0x2a9d8f),
-                        Color::hex(0x38b2a3),
-                        Color::hex(0x1f776c),
-                    )
-                    .with_theme_type_variation("AccentButton"),
-                Node::button("Reset", "Defaults", vec2(200.0, 44.0)),
-            ]),
-        ]);
-        tree.add_child(
-            root,
-            Node::node("Settings")
-                .with_script(Settings {
-                    dirty: false,
-                    themes: Vec::new(),
-                })
-                .with_child(
-                    Node::canvas_layer("Ui", 1).with_children([
-                        Node::label("Title", "Settings", 40.0, Color::WHITE)
-                            .with_theme_type_variation("TitleLabel")
-                            .with_align(HAlign::Center)
-                            .with_anchor(vec2(0.5, 0.0))
-                            .with_position(vec2(0.0, 24.0)),
-                        // Each child is a page; the tabs are titled with their names.
-                        Node::tab_container("Tabs", vec2(476.0, 470.0))
-                            .with_anchor(vec2(0.5, 0.5))
-                            .with_pivot(vec2(0.5, 0.5))
-                            .with_position(vec2(0.0, 24.0))
-                            .with_children([
-                                // A vertical list: no horizontal scrolling, so the
-                                // content is fitted to the width.
-                                Node::scroll_container("Settings", vec2(460.0, 400.0))
-                                    .with_scroll_modes(ScrollMode::Disabled, ScrollMode::Auto)
-                                    .with_follow_focus(true)
-                                    .with_child(list),
-                                Node::vbox("Saves").with_separation(10.0).with_children([
-                                    heading("SavesHead", "Save slots"),
-                                    Node::item_list("Slots", SLOTS, vec2(460.0, 230.0)),
-                                    hint("SavesHint", "Click to select, double-click or Enter to load.\nThe wheel scrolls the list."),
-                                ]),
-                            ]),
-                        Node::label("Status", "", 18.0, Color::hex(0x9cff9c))
-                            .with_theme_type_variation("StatusLabel")
-                            .with_align(HAlign::Center)
-                            .with_anchor(vec2(0.5, 1.0))
-                            .with_position(vec2(0.0, -40.0)),
-                    ]),
-                ),
-        );
-    });
-    if let Err(e) = result {
+    if let Err(e) = rge::run(config(), setup) {
         eprintln!("error: {e}");
         std::process::exit(1);
     }

@@ -2219,6 +2219,7 @@ dependencies = [
  "console_log",
  "env_logger",
  "gilrs",
+ "image",
  "kira",
  "log",
  "pollster",
@@ -2236,6 +2237,15 @@ name = "rge_android_demo"
 version = "0.1.0"
 dependencies = [
  "rge",
+]
+
+[[package]]
+name = "rge_bench"
+version = "0.1.0"
+dependencies = [
+ "pollster",
+ "rge_core",
+ "rge_render",
 ]
 
 [[package]]
@@ -2261,6 +2271,7 @@ dependencies = [
  "glam",
  "log",
  "naga",
+ "pollster",
  "rge_core",
  "wgpu",
 ]

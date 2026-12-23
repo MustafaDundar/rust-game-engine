@@ -25,6 +25,7 @@ mod audio;
 mod body;
 mod camera;
 mod config;
+mod counters;
 mod curve;
 mod debug;
 mod draw2d;
@@ -81,6 +82,7 @@ pub use audio::{
 pub use body::{CharacterBody, MotionMode, PlatformOnLeave, SlideCollision};
 pub use camera::{Camera, CameraState};
 pub use config::{ConfigError, ConfigFile};
+pub use counters::Counters;
 pub use curve::{Curve2D, CurvePoint, PathFollow};
 pub use debug::DebugOverlay;
 pub use draw2d::{Line2D, LineCap, LineJoint, Polygon2D};

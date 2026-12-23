@@ -18,11 +18,21 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # Mesa's software Vulkan driver (lavapipe) draws the golden images.
       - name: Install system libraries
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev libasound2-dev libudev-dev
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev libasound2-dev libudev-dev mesa-vulkan-drivers
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Includes the golden images (crates/rge/tests/golden.rs), which fail here
+      # rather than being skipped when there is no software Vulkan driver.
       - run: cargo test --workspace
+      - name: Upload the golden images that differ
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: golden-differences
+          path: target/tmp/golden
+          if-no-files-found: ignore
       - name: Core without optional features
         run: cargo test -p rge_core --no-default-features
 

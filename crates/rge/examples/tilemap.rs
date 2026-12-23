@@ -462,6 +462,26 @@ impl Script for Game {
     }
 }
 
+// `tests/golden.rs` draws this example too, without a window.
+pub fn config() -> AppConfig {
+    AppConfig::new("RGE Tilemap").with_size(1024, 640)
+}
+
+pub fn setup(tree: &mut SceneTree) {
+    tree.clear_color = Color::hex(0x7ec8e3);
+    tree.input.add_action("jump", [Key::Space, Key::W, Key::Up]);
+    tree.input.add_action("jump", [GamepadButton::South]);
+    let burst = PackedScene::load(scenes_dir().join("burst.ron")).expect("burst.ron");
+    tree.scripts.register::<Player>("Player");
+    tree.scripts.register::<AutoFree>("AutoFree");
+    tree.scripts.register::<Slime>("Slime");
+    tree.scripts.register_with("Coin", move || Coin {
+        burst: burst.clone(),
+    });
+    let root = tree.root();
+    tree.add_child(root, Node::node("Game").with_script(Game::default()));
+}
+
 fn main() {
     // Browsers have no filesystem: ship the scene files inside the binary.
     // (Natively the real files are read, so hot reloading keeps working.)
@@ -473,22 +493,7 @@ fn main() {
         "examples/scenes/burst.ron",
         "examples/assets/tileset.png",
     );
-    let config = AppConfig::new("RGE Tilemap").with_size(1024, 640);
-    let result = rge::run(config, |tree| {
-        tree.clear_color = Color::hex(0x7ec8e3);
-        tree.input.add_action("jump", [Key::Space, Key::W, Key::Up]);
-        tree.input.add_action("jump", [GamepadButton::South]);
-        let burst = PackedScene::load(scenes_dir().join("burst.ron")).expect("burst.ron");
-        tree.scripts.register::<Player>("Player");
-        tree.scripts.register::<AutoFree>("AutoFree");
-        tree.scripts.register::<Slime>("Slime");
-        tree.scripts.register_with("Coin", move || Coin {
-            burst: burst.clone(),
-        });
-        let root = tree.root();
-        tree.add_child(root, Node::node("Game").with_script(Game::default()));
-    });
-    if let Err(e) = result {
+    if let Err(e) = rge::run(config(), setup) {
         eprintln!("error: {e}");
         std::process::exit(1);
     }

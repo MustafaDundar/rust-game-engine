@@ -155,87 +155,91 @@ fn slime_sheet() -> (u32, u32, Vec<u8>) {
     (w, h, rgba)
 }
 
-fn main() {
-    let config = AppConfig::new("RGE Showcase").with_size(1024, 640);
-    let result = rge::run(config, |tree| {
-        tree.clear_color = Color::hex(0x1b1d2a);
-        tree.input.add_action("jump", [Key::Space, Key::W, Key::Up]);
-        tree.input.add_action("zoom_in", [Key::E]);
-        tree.input.add_action("zoom_out", [Key::Q]);
-        tree.input.add_action("click", [MouseButton::Left]);
+// `tests/golden.rs` draws this example too, without a window.
+pub fn config() -> AppConfig {
+    AppConfig::new("RGE Showcase").with_size(1024, 640)
+}
 
-        let (w, h, pixels) = slime_sheet();
-        let slime = tree.textures.create_rgba(w, h, pixels, true);
-        let pop = tree.audio.load_pcm(
-            SAMPLE_RATE,
-            synth::sweep(SAMPLE_RATE, 0.08, 600.0, 300.0, false),
-        );
+pub fn setup(tree: &mut SceneTree) {
+    tree.clear_color = Color::hex(0x1b1d2a);
+    tree.input.add_action("jump", [Key::Space, Key::W, Key::Up]);
+    tree.input.add_action("zoom_in", [Key::E]);
+    tree.input.add_action("zoom_out", [Key::Q]);
+    tree.input.add_action("click", [MouseButton::Left]);
 
-        let white = Color::WHITE;
-        let dim = Color::hex(0x8a8fa8);
-        let root = tree.root();
-        tree.add_child(
-            root,
-            Node::node2d("Main")
-                .with_script(Controller { pop, balls: 0 })
-                .with_children([
-                    Node::camera("Camera").with_position(vec2(512.0, 320.0)),
-                    // World-space text: it moves and zooms with the camera.
-                    Node::label("Title", "RGE Showcase", 48.0, white)
-                        .with_align(HAlign::Center)
-                        .with_position(vec2(512.0, 40.0)),
-                    Node::label(
-                        "Turkish",
-                        "Türkçe karakterler: ğ ü ş ı ö ç  Ğ Ü Ş İ Ö Ç",
-                        26.0,
-                        Color::hex(0xffd54f),
-                    )
+    let (w, h, pixels) = slime_sheet();
+    let slime = tree.textures.create_rgba(w, h, pixels, true);
+    let pop = tree.audio.load_pcm(
+        SAMPLE_RATE,
+        synth::sweep(SAMPLE_RATE, 0.08, 600.0, 300.0, false),
+    );
+
+    let white = Color::WHITE;
+    let dim = Color::hex(0x8a8fa8);
+    let root = tree.root();
+    tree.add_child(
+        root,
+        Node::node2d("Main")
+            .with_script(Controller { pop, balls: 0 })
+            .with_children([
+                Node::camera("Camera").with_position(vec2(512.0, 320.0)),
+                // World-space text: it moves and zooms with the camera.
+                Node::label("Title", "RGE Showcase", 48.0, white)
                     .with_align(HAlign::Center)
-                    .with_position(vec2(512.0, 110.0)),
-                    // Alignment around a guide line at x = 512.
-                    Node::rect("Guide", vec2(2.0, 110.0), Color::hex(0x3d4260))
-                        .with_position(vec2(511.0, 160.0)),
-                    Node::label("Left", "Left aligned", 22.0, dim)
-                        .with_position(vec2(512.0, 170.0)),
-                    Node::label("Center", "Centered", 22.0, dim)
-                        .with_align(HAlign::Center)
-                        .with_position(vec2(512.0, 205.0)),
-                    Node::label("Right", "Right aligned", 22.0, dim)
-                        .with_align(HAlign::Right)
-                        .with_position(vec2(512.0, 240.0)),
-                    Node::rect("Ground", vec2(1024.0, 8.0), Color::hex(0x3d4260))
-                        .with_position(vec2(0.0, 470.0)),
-                    Node::node2d("Slime")
-                        .with_position(vec2(512.0, 446.0))
-                        .with_script(Slime { jumping: false })
-                        .with_child(
-                            Node::animated_sprite("Sprite", slime, vec2(72.0, 72.0), 6, 1)
-                                .with_animation("idle", [0, 1, 2, 3], 6.0, true)
-                                .with_animation("jump", [4, 5, 5, 4], 8.0, false),
-                        ),
-                    Node::node2d("Balls"),
-                    // Screen-space HUD.
-                    Node::canvas_layer("Hud", 1).with_children([
-                        Node::rect("Bar", vec2(4000.0, 36.0), Color::rgba(0.0, 0.0, 0.0, 0.5))
-                            .with_anchor(vec2(0.0, 1.0))
-                            .with_position(vec2(0.0, -36.0)),
-                        Node::label("Mouse", "", 18.0, white)
-                            .with_anchor(vec2(0.0, 1.0))
-                            .with_position(vec2(12.0, -30.0)),
-                        Node::label(
-                            "Help",
-                            "A/D walk · Space jump · click: ball · Q/E zoom · Esc quit",
-                            18.0,
-                            dim,
-                        )
-                        .with_align(HAlign::Right)
-                        .with_anchor(vec2(1.0, 1.0))
-                        .with_position(vec2(-12.0, -30.0)),
-                    ]),
+                    .with_position(vec2(512.0, 40.0)),
+                Node::label(
+                    "Turkish",
+                    "Türkçe karakterler: ğ ü ş ı ö ç  Ğ Ü Ş İ Ö Ç",
+                    26.0,
+                    Color::hex(0xffd54f),
+                )
+                .with_align(HAlign::Center)
+                .with_position(vec2(512.0, 110.0)),
+                // Alignment around a guide line at x = 512.
+                Node::rect("Guide", vec2(2.0, 110.0), Color::hex(0x3d4260))
+                    .with_position(vec2(511.0, 160.0)),
+                Node::label("Left", "Left aligned", 22.0, dim).with_position(vec2(512.0, 170.0)),
+                Node::label("Center", "Centered", 22.0, dim)
+                    .with_align(HAlign::Center)
+                    .with_position(vec2(512.0, 205.0)),
+                Node::label("Right", "Right aligned", 22.0, dim)
+                    .with_align(HAlign::Right)
+                    .with_position(vec2(512.0, 240.0)),
+                Node::rect("Ground", vec2(1024.0, 8.0), Color::hex(0x3d4260))
+                    .with_position(vec2(0.0, 470.0)),
+                Node::node2d("Slime")
+                    .with_position(vec2(512.0, 446.0))
+                    .with_script(Slime { jumping: false })
+                    .with_child(
+                        Node::animated_sprite("Sprite", slime, vec2(72.0, 72.0), 6, 1)
+                            .with_animation("idle", [0, 1, 2, 3], 6.0, true)
+                            .with_animation("jump", [4, 5, 5, 4], 8.0, false),
+                    ),
+                Node::node2d("Balls"),
+                // Screen-space HUD.
+                Node::canvas_layer("Hud", 1).with_children([
+                    Node::rect("Bar", vec2(4000.0, 36.0), Color::rgba(0.0, 0.0, 0.0, 0.5))
+                        .with_anchor(vec2(0.0, 1.0))
+                        .with_position(vec2(0.0, -36.0)),
+                    Node::label("Mouse", "", 18.0, white)
+                        .with_anchor(vec2(0.0, 1.0))
+                        .with_position(vec2(12.0, -30.0)),
+                    Node::label(
+                        "Help",
+                        "A/D walk · Space jump · click: ball · Q/E zoom · Esc quit",
+                        18.0,
+                        dim,
+                    )
+                    .with_align(HAlign::Right)
+                    .with_anchor(vec2(1.0, 1.0))
+                    .with_position(vec2(-12.0, -30.0)),
                 ]),
-        );
-    });
-    if let Err(e) = result {
+            ]),
+    );
+}
+
+fn main() {
+    if let Err(e) = rge::run(config(), setup) {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
