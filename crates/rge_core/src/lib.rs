@@ -25,6 +25,7 @@ mod audio;
 mod body;
 mod boxes;
 mod camera;
+mod camera_3d;
 mod config;
 mod connections;
 mod counters;
@@ -107,6 +108,7 @@ pub use audio::{
 };
 pub use body::{CharacterBody, MotionMode, PlatformOnLeave, SlideCollision};
 pub use camera::{Camera, CameraState};
+pub use camera_3d::{Camera3D, CameraView3D, KeepAspect, Projection};
 pub use config::{ConfigError, ConfigFile};
 pub use counters::Counters;
 pub use curve::{Curve2D, CurvePoint, PathFollow};
@@ -174,12 +176,12 @@ pub use watch::FileWatcher;
 pub mod prelude {
     pub use crate::{
         Affine3, Animation, AnimationNode, AnimationPlayer, AnimationTree, BlendSpace1D,
-        BlendSpace2D, BlendTree, Camera, Color, ConfigFile, ContentScale, Ctx, CullMode, Curve2D,
-        Ease, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign, IVec2, Input, Key, LineCap,
-        LineJoint, LoopMode, Mat4, MouseButton, Node, NodeId, NodeKind, OneShot, OneShotRequest,
-        Quat, RayHit, RayQuery, Rect2, ScaleMode, SceneTree, Script, Shape2D, SoundId,
-        StateMachine, StateMachineTransition, StretchAspect, StretchMode, TextureId, TouchPhase,
-        TouchVisibility, Trans, Transform2D, Transform3D, Variant, Vec2, Vec3, ivec2, synth, vec2,
-        vec3,
+        BlendSpace2D, BlendTree, Camera, Camera3D, CameraView3D, Color, ConfigFile, ContentScale,
+        Ctx, CullMode, Curve2D, Ease, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign, IVec2,
+        Input, KeepAspect, Key, LineCap, LineJoint, LoopMode, Mat4, MouseButton, Node, NodeId,
+        NodeKind, OneShot, OneShotRequest, Projection, Quat, RayHit, RayQuery, Rect2, ScaleMode,
+        SceneTree, Script, Shape2D, SoundId, StateMachine, StateMachineTransition, StretchAspect,
+        StretchMode, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D, Transform3D,
+        Variant, Vec2, Vec3, ivec2, synth, vec2, vec3,
     };
 }

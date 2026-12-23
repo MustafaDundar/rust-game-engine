@@ -259,6 +259,8 @@ pub enum NodeKind {
     /// changed with [`SceneTree::transform_3d`](crate::SceneTree::transform_3d)
     /// and its relatives: `NodeData::transform` means nothing for it.
     Node3D,
+    /// The eye in the 3D world (see [`crate::CameraView3D`]).
+    Camera3D(crate::Camera3D),
     /// Draws a texture (or a solid color with `TextureId::WHITE`).
     Sprite2D {
         texture: TextureId,
@@ -477,7 +479,7 @@ impl NodeKind {
             | NodeKind::ProgressBar(_)
             | NodeKind::AudioStreamPlayer { .. }
             | NodeKind::AudioListener2D { .. } => Space::Canvas,
-            NodeKind::Node3D => Space::World3D,
+            NodeKind::Node3D | NodeKind::Camera3D(_) => Space::World3D,
         }
     }
 
@@ -498,6 +500,7 @@ impl NodeKind {
             NodeKind::Node => "Node",
             NodeKind::Node2D => "Node2D",
             NodeKind::Node3D => "Node3D",
+            NodeKind::Camera3D(_) => "Camera3D",
             NodeKind::Sprite2D { .. } => "Sprite2D",
             NodeKind::ColorRect { .. } => "ColorRect",
             NodeKind::Circle2D { .. } => "Circle2D",
@@ -803,6 +806,11 @@ impl Node {
     /// A node with a 3D transform (see [`NodeKind::Node3D`]).
     pub fn node3d(name: impl Into<String>) -> Self {
         Self::new(name, NodeKind::Node3D)
+    }
+
+    /// A camera in the 3D world.
+    pub fn camera_3d(name: impl Into<String>, camera: crate::Camera3D) -> Self {
+        Self::new(name, NodeKind::Camera3D(camera))
     }
 
     pub fn sprite(name: impl Into<String>, texture: TextureId, size: Vec2) -> Self {
