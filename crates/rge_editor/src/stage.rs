@@ -17,6 +17,9 @@ use crate::text::{NodeText, NodeUid, SceneText};
 
 /// After so many rebuilds the tree is replaced, with everything that it keeps.
 const MAX_REBUILDS: u32 = 200;
+/// What is not larger than this on the canvas gets a marker, such as the
+/// single pixel of a sprite whose picture is missing.
+const SPECK: f32 = 4.0;
 
 /// What it took to show a changed scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -408,7 +411,7 @@ impl Stage {
     }
 
     /// The corners of the rectangle around a node or a whole instance, in order.
-    /// `None` for a node without a size.
+    /// `None` for a node without a size, or with next to none.
     pub fn outline(&mut self, uid: NodeUid) -> Option<[Vec2; 4]> {
         let id = self.node(uid)?;
         let to_local = self.tree.global_transform(id).inverse();
@@ -429,7 +432,9 @@ impl Stage {
             .iter()
             .fold((first, first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
         let to_canvas = self.tree.global_transform(id);
-        Some(corners(Rect2::new(lo, hi - lo)).map(|p| to_canvas.transform_point2(p)))
+        let rect = Rect2::new(lo, hi - lo);
+        (!is_speck(rect.size, to_canvas))
+            .then(|| corners(rect).map(|p| to_canvas.transform_point2(p)))
     }
 
     /// The live nodes of a node: more than one for an instance.
@@ -519,6 +524,7 @@ impl Stage {
     }
 
     fn extent(&mut self, id: NodeId) -> Extent {
+        let to_canvas = self.tree.global_transform(id);
         let Some(node) = self.tree.node_mut(id) else {
             return Extent::Nothing;
         };
@@ -567,7 +573,9 @@ impl Stage {
             NodeKind::RayCast2D(r) => Extent::Line(vec![Vec2::ZERO, r.target_position], 0.0),
             NodeKind::TileMapLayer(t) if t.cell_count() > 0 => Extent::Tiles,
             _ => match self.tree.item_rect(id) {
-                Some(rect) if rect.size.x > 0.0 && rect.size.y > 0.0 => Extent::Rect(rect),
+                Some(rect) if rect.size.min_element() > 0.0 && !is_speck(rect.size, to_canvas) => {
+                    Extent::Rect(rect)
+                }
                 _ => Extent::Marker,
             },
         }
@@ -583,7 +591,12 @@ impl Stage {
         match extent {
             Extent::Nothing => false,
             Extent::Marker => near(Vec2::ZERO, reach),
-            Extent::Rect(r) => r.has_point(local),
+            Extent::Rect(r) => {
+                // Thin ones are not easy to meet.
+                let thin = lengths(r.size, m).min_element() < reach;
+                let nearest = local.clamp(r.position, r.end());
+                r.has_point(local) || (thin && near(nearest, reach))
+            }
             Extent::Circle(radius) => local.length() <= *radius,
             Extent::Outlines(outlines) => {
                 // A hole is an outline in another.
@@ -623,6 +636,17 @@ fn draws(kind: &NodeKind) -> bool {
             | NodeKind::RayCast2D(_)
             | NodeKind::Path2D(_)
     )
+}
+
+/// Width and height on the canvas.
+fn lengths(size: Vec2, m: Affine2) -> Vec2 {
+    let across = m.transform_vector2(Vec2::new(size.x, 0.0));
+    let down = m.transform_vector2(Vec2::new(0.0, size.y));
+    Vec2::new(across.length(), down.length())
+}
+
+fn is_speck(size: Vec2, m: Affine2) -> bool {
+    lengths(size, m).max_element() <= SPECK
 }
 
 fn corners(r: Rect2) -> [Vec2; 4] {

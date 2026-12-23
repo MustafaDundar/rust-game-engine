@@ -320,6 +320,32 @@ fn picking_nodes() {
 }
 
 #[test]
+fn what_is_hardly_seen_can_be_found() {
+    let (d, mut stage) = show(
+        r##"(name: "R", children: [
+            (name: "New", type: "Sprite2D", position: (100, 100)),
+            (name: "Lost", type: "Sprite2D", texture: "nothere.png", position: (200, 100)),
+            (name: "Pixel", type: "Sprite2D", position: (300, 100), scale: (100, 100)),
+            (name: "Rule", type: "ColorRect", size: (200, 1), position: (400, 100)),
+        ])"##,
+    );
+    for name in ["New", "Lost"] {
+        assert!(stage.has_marker(find(&d, name)), "{name}");
+        assert!(stage.outline(find(&d, name)).is_none(), "{name}");
+    }
+    // One that is large on the canvas has its size.
+    assert!(!stage.has_marker(find(&d, "Pixel")));
+    assert!(stage.outline(find(&d, "Pixel")).is_some());
+    let mut at = |x: f32, y: f32| names(&d, &stage.pick(vec2(x, y), 6.0)).join(" ");
+    assert_eq!(at(104.0, 103.0), "New");
+    assert_eq!(at(196.0, 100.0), "Lost");
+    assert_eq!(at(345.0, 100.0), "Pixel");
+    assert_eq!(at(355.0, 100.0), "");
+    assert_eq!(at(500.0, 104.0), "Rule");
+    assert_eq!(at(500.0, 110.0), "");
+}
+
+#[test]
 fn rectangles_and_places() {
     let (d, mut stage) = show(
         r##"(name: "R", position: (100, 0), children: [

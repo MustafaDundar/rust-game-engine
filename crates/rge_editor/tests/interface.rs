@@ -1147,3 +1147,30 @@ fn the_click_that_opens_a_file_is_over() {
     assert_eq!(w.text(), text);
     assert!(w.selected().is_empty());
 }
+
+#[test]
+fn a_group_is_framed_with_what_is_in_it() {
+    let folder = Folder::new("frame");
+    let text = r#"(name: "Main", type: "Node2D", children: [
+        (name: "Group", type: "Node2D", children: [
+            (name: "Left", type: "ColorRect", position: (-900, 0), size: (100, 100)),
+            (name: "Right", type: "ColorRect", position: (900, 300), size: (100, 100)),
+            (name: "Off", type: "ColorRect", position: (90000, 0), size: (9, 9), visible: false),
+        ]),
+    ])"#;
+    let path = folder.file("main.ron", text);
+    let mut w = Window::open("frame", Some(&path));
+    let at = w.row(&[0]);
+    w.click(at);
+    w.tree.input.press(Key::F);
+    w.tree.input.type_text("f");
+    w.frames(1);
+    w.tree.input.release(Key::F);
+    w.frames(1);
+    let view = w.editor().rects().view;
+    for (x, y) in [(-900.0, 0.0), (1000.0, 400.0)] {
+        let at = w.on_canvas(x, y);
+        assert!(view.has_point(at), "{at}");
+    }
+    assert!(w.editor().canvas().view.zoom > 0.3);
+}

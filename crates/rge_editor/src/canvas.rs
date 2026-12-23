@@ -195,15 +195,24 @@ impl Editor {
         let Some(document) = &self.document else {
             return;
         };
-        let nodes: Vec<NodeUid> = match all || document.selection().is_empty() {
-            true => document.scene().nodes().map(|n| n.uid()).collect(),
-            false => document.selection().to_vec(),
-        };
-        let shown = nodes.into_iter().filter(|&n| {
-            let id = self.stage.node(n);
-            !all || id.is_some_and(|id| self.stage.tree().is_visible_in_tree(id))
-        });
-        let shown: Vec<NodeUid> = shown.collect();
+        let scene = document.scene();
+        let mut shown = Vec::new();
+        let mut inside = Vec::new();
+        if all || document.selection().is_empty() {
+            inside.push(scene.root());
+        } else {
+            shown.extend(document.selection());
+            // A group is where the nodes in it are.
+            let nodes = shown.iter().filter_map(|&n| scene.node(n));
+            inside.extend(nodes.filter(|n| self.stage.outline(n.uid()).is_none()));
+        }
+        while let Some(node) = inside.pop() {
+            let id = self.stage.node(node.uid());
+            if id.is_some_and(|id| self.stage.tree().is_visible_in_tree(id)) {
+                shown.push(node.uid());
+            }
+            inside.extend(node.children());
+        }
         match area(&mut self.stage, shown) {
             Some(area) => self.canvas.frame(area, 4.0),
             None => self.say("The selected node has no place in the view"),
