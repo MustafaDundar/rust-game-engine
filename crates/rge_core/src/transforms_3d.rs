@@ -140,7 +140,7 @@ fn is_same(a: Affine3A, b: Affine3A) -> bool {
 }
 
 impl SceneTree {
-    fn is_3d(&self, id: NodeId) -> bool {
+    pub(crate) fn is_3d(&self, id: NodeId) -> bool {
         self.node(id).is_some_and(|n| n.kind.is_3d())
     }
 
@@ -201,6 +201,15 @@ impl SceneTree {
         }
         let mut local = self.transforms_3d.local(id.index);
         local.set_rotation_degrees(degrees);
+        self.set_local_3d(id, local);
+    }
+
+    pub(crate) fn local_3d(&self, id: NodeId) -> Option<Local3D> {
+        self.is_3d(id).then(|| self.transforms_3d.local(id.index))
+    }
+
+    /// Like [`Self::set_transform_3d`], with the angles. The node is 3D.
+    pub(crate) fn set_local_3d(&mut self, id: NodeId, local: Local3D) {
         self.set_transform_3d(id, local.transform);
         self.transforms_3d.set_local(id.index, local);
     }
