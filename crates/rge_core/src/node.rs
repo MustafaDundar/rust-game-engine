@@ -246,7 +246,10 @@ impl Button {
 }
 
 /// The built-in type of a node. Mirrors Godot's core node classes.
+///
+/// More kinds will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum NodeKind {
     /// Plain node with no transform. Good for managers and grouping logic.
     Node,

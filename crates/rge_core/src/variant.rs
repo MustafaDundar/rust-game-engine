@@ -3,7 +3,10 @@ use glam::Vec2;
 use crate::NodeId;
 
 /// A dynamically typed value, used for signal arguments (like Godot's `Variant`).
+///
+/// More types will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Debug, PartialEq, Default)]
+#[non_exhaustive]
 pub enum Variant {
     #[default]
     Nil,
