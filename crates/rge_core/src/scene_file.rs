@@ -2136,6 +2136,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             c.current_tab = d.current_tab.unwrap_or(-1);
             c.tabs_visible = d.tabs_visible.unwrap_or(true);
             c.tab_titles = d.tab_titles.clone();
+            c.tab_font = load_font(tree, base, &d.font, d.msdf)?;
             c.tab_font_size = d.font_size.unwrap_or(c.tab_font_size);
             NodeKind::Container(Box::new(c))
         }
@@ -2995,7 +2996,8 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
         },
     };
     let col = |c: Color| Some(ColorValue::from_color(c));
-    match &n.kind {
+    // As the node was before themes: they are applied again after loading.
+    match &*crate::theme::unthemed(n) {
         NodeKind::Node | NodeKind::Node2D => {}
         NodeKind::Sprite2D {
             texture,
@@ -3367,6 +3369,8 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                 d.current_tab = (c.current_tab > 0).then_some(c.current_tab);
                 d.tabs_visible = (!c.tabs_visible).then_some(false);
                 d.tab_titles = c.tab_titles.clone();
+                d.font = relative_asset(tree.fonts.path_of(c.tab_font), base);
+                d.msdf = tree.fonts.is_msdf(c.tab_font).then_some(true);
                 d.font_size = (c.tab_font_size != def.tab_font_size).then_some(c.tab_font_size);
             }
         }
@@ -3491,14 +3495,12 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.color = (b.color != def.color).then(|| ColorValue::from_color(b.color));
             d.pressed_color = (b.pressed_color != def.pressed_color)
                 .then(|| ColorValue::from_color(b.pressed_color));
-            if !b.text.is_empty() {
-                d.text = Some(b.text.clone());
-                d.font = relative_asset(tree.fonts.path_of(b.font), base);
-                d.msdf = tree.fonts.is_msdf(b.font).then_some(true);
-                d.font_size = Some(b.font_size);
-                d.text_color =
-                    (b.text_color != def.text_color).then(|| ColorValue::from_color(b.text_color));
-            }
+            d.text = (!b.text.is_empty()).then(|| b.text.clone());
+            d.font = relative_asset(tree.fonts.path_of(b.font), base);
+            d.msdf = tree.fonts.is_msdf(b.font).then_some(true);
+            d.font_size = (b.font_size != def.font_size).then_some(b.font_size);
+            d.text_color =
+                (b.text_color != def.text_color).then(|| ColorValue::from_color(b.text_color));
         }
         NodeKind::TouchJoystick(j) => {
             let def = crate::touch::joystick(j.radius);

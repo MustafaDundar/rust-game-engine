@@ -896,6 +896,7 @@ impl crate::SceneTree {
         use crate::DrawShape;
         use glam::Affine2;
         let (laid, height) = self.layout_rich_text(l);
+        let msdf = self.fonts.is_msdf(l.font);
         let mut backgrounds = Vec::new();
         let mut outlines = Vec::new();
         let mut glyphs = Vec::new();
@@ -936,17 +937,19 @@ impl crate::SceneTree {
                     url.clone(),
                 ));
             }
-            let line = (c.size / 16.0).max(1.0).round();
+            // Like glyphs, lines sit on whole pixels, except with MSDF fonts.
+            let snap = |v: f32| if msdf { v } else { v.round() };
+            let line = snap((c.size / 16.0).max(1.0));
             if style.underline || style.url.is_some() {
                 glyphs.push(rect(
-                    c.pen + off + Vec2::new(0.0, (c.size * 0.12).round()),
+                    c.pen + off + Vec2::new(0.0, snap(c.size * 0.12)),
                     Vec2::new(c.advance, line),
                     color,
                 ));
             }
             if style.strikethrough {
                 glyphs.push(rect(
-                    c.pen + off - Vec2::new(0.0, (c.size * 0.3).round()),
+                    c.pen + off - Vec2::new(0.0, snap(c.size * 0.3)),
                     Vec2::new(c.advance, line),
                     color,
                 ));
@@ -956,13 +959,13 @@ impl crate::SceneTree {
             };
             let (texture, shape) = self.fonts.glyph_source(&q, &mut self.textures);
             let mut pos = c.pen + off + q.position;
-            if shape != DrawShape::Msdf {
+            if !msdf {
                 pos = pos.round();
             }
             // Italic leans glyphs right above the baseline.
             let lean = if style.italic { 0.2 } else { 0.0 };
-            let glyph = |at: Vec2, color: Color| {
-                let baseline = c.pen.y + off.y;
+            let baseline = c.pen.y + off.y;
+            let quad = |q: &crate::PlacedGlyph, texture, shape, at: Vec2, color: Color| {
                 let t = Affine2::from_cols(
                     Vec2::new(q.size.x, 0.0),
                     Vec2::new(-lean * q.size.y, q.size.y),
@@ -981,22 +984,23 @@ impl crate::SceneTree {
                     material: crate::MaterialId::NONE,
                 }
             };
+            let glyph = |at: Vec2, color: Color| quad(&q, texture, shape, at, color);
             if style.outline_size > 0.0 {
                 let o = style.outline_size;
                 let oc = style
                     .outline_color
                     .with_alpha(style.outline_color.a * color.a);
-                // Copies around the glyph. Sharp enlarged glyphs need more of
-                // them, and a ring in between, to leave no gaps.
-                let rings: &[(u32, f32)] = match shape {
-                    DrawShape::Msdf => &[(16, 1.0), (8, 0.5)],
-                    _ => &[(8, 1.0)],
-                };
-                for (copies, reach) in rings {
-                    for k in 0..*copies {
-                        let a = k as f32 / *copies as f32 * std::f32::consts::TAU;
-                        let at = Vec2::new(a.cos(), a.sin()) * o * *reach;
-                        outlines.push(glyph(pos + at, oc));
+                if msdf {
+                    // The distance field knows where it is.
+                    if let Some((q, shape)) = self.fonts.char_outline(l.font, c.ch, c.size, o) {
+                        let (texture, _) = self.fonts.glyph_source(&q, &mut self.textures);
+                        let at = c.pen + off + q.position;
+                        outlines.push(quad(&q, texture, shape, at, oc));
+                    }
+                } else {
+                    for k in 0..8 {
+                        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                        outlines.push(glyph(pos + Vec2::new(a.cos(), a.sin()) * o, oc));
                     }
                 }
             }

@@ -1293,6 +1293,7 @@ impl SceneTree {
     /// atlas the first time they are drawn.
     pub fn draw_list(&mut self) -> DrawList {
         self.update_themes();
+        self.fonts.begin_frame();
         #[derive(Clone, Copy)]
         struct Ctx2 {
             z: i32,
@@ -1726,7 +1727,7 @@ impl SceneTree {
                                 global: n.global * Affine2::from_translation(pos),
                                 ctx: Ctx2 { ..ctx },
                                 text: title,
-                                font: crate::FontId::DEFAULT,
+                                font: c.tab_font,
                                 size: c.tab_font_size,
                                 color: if current {
                                     c.tab_font_selected_color
@@ -2273,11 +2274,18 @@ impl SceneTree {
                     }
                     let (visible, caret_x, selection) =
                         line_views.get(&id).cloned().unwrap_or_default();
+                    // Where the selection and the caret start: with the text,
+                    // which only MSDF fonts put between pixels.
+                    let msdf = self.fonts.is_msdf(e.font);
+                    let top = |h: f32| {
+                        let y = (e.size.y - h) * 0.5;
+                        if msdf { y } else { y.round() }
+                    };
                     if let Some((a, b)) = selection.filter(|_| e.editing) {
                         let h = (e.font_size * 1.25).min(e.size.y - 4.0);
                         rect(
                             Vec2::new(b - a, h),
-                            Vec2::new(crate::ui::LINE_EDIT_PAD + a, ((e.size.y - h) * 0.5).round()),
+                            Vec2::new(crate::ui::LINE_EDIT_PAD + a, top(h)),
                             e.selection_color,
                         );
                     }
@@ -2302,10 +2310,7 @@ impl SceneTree {
                         let h = (e.font_size * 1.15).min(e.size.y - 4.0);
                         rect(
                             Vec2::new(2.0, h),
-                            Vec2::new(
-                                crate::ui::LINE_EDIT_PAD + caret_x,
-                                ((e.size.y - h) * 0.5).round(),
-                            ),
+                            Vec2::new(crate::ui::LINE_EDIT_PAD + caret_x, top(h)),
                             e.caret_color,
                         );
                     }
@@ -2543,7 +2548,10 @@ impl SceneTree {
                             crate::HAlign::Center => size.x * 0.5,
                             crate::HAlign::Right => size.x - job.inset,
                         };
-                        Vec2::new(x, ((size.y - text.y) * 0.5).round())
+                        let y = (size.y - text.y) * 0.5;
+                        // MSDF text moves smoothly, other text by whole pixels.
+                        let msdf = self.fonts.is_msdf(job.font);
+                        Vec2::new(x, if msdf { y } else { y.round() })
                     }
                     None => Vec2::ZERO,
                 };

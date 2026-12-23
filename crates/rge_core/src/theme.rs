@@ -719,11 +719,25 @@ fn restore(kind: &mut NodeKind, base: &NodeKind) {
             c.tab_color = o.tab_color;
             c.tab_hover_color = o.tab_hover_color;
             c.tab_selected_color = o.tab_selected_color;
+            c.tab_font = o.tab_font;
             c.tab_font_size = o.tab_font_size;
             c.tab_font_color = o.tab_font_color;
             c.tab_font_selected_color = o.tab_font_selected_color;
         }
         _ => {}
+    }
+}
+
+/// A node's kind with its own values where themes changed them.
+#[cfg_attr(not(feature = "scene"), allow(dead_code))]
+pub(crate) fn unthemed(node: &crate::NodeData) -> std::borrow::Cow<'_, NodeKind> {
+    match &node.theme_base {
+        Some(base) => {
+            let mut kind = node.kind.clone();
+            restore(&mut kind, base);
+            std::borrow::Cow::Owned(kind)
+        }
+        None => std::borrow::Cow::Borrowed(&node.kind),
     }
 }
 
@@ -937,6 +951,7 @@ fn apply(kind: &mut NodeKind, l: &Lookup) {
                             &mut c.tab_selected_color,
                             l.stylebox("tab_selected").map(|s| s.bg_color),
                         );
+                        set(&mut c.tab_font, l.font("font"));
                         set(&mut c.tab_font_size, l.font_size("font_size"));
                         set(&mut c.tab_font_color, l.color("font_unselected_color"));
                         set(

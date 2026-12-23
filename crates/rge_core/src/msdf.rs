@@ -27,10 +27,38 @@ pub const MSDF_SIZE: f32 = 48.0;
 
 /// Width in texels of the band around the outline that holds distances
 /// (Godot's `msdf_pixel_range`). Godot's default of 16 leaves room for wide
-/// outlines, which RGE draws differently; 8 packs more glyphs into a texture,
-/// gives distances twice the precision and still antialiases text a sixth of
-/// [`MSDF_SIZE`] tall.
+/// outlines, which have fields of their own here; 8 packs more glyphs into a
+/// texture, gives distances twice the precision and still antialiases text a
+/// sixth of [`MSDF_SIZE`] tall.
 pub const MSDF_PIXEL_RANGE: f32 = 8.0;
+
+/// What a field is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FieldKind {
+    /// The glyph itself, and outlines a few texels wide.
+    Glyph,
+    /// Wide outlines: half the size, with distances far beyond the glyph.
+    /// These are round and smooth, so one channel is enough.
+    Outline,
+}
+
+impl FieldKind {
+    /// Pixels per em.
+    pub fn size(self) -> f32 {
+        match self {
+            Self::Glyph => MSDF_SIZE,
+            Self::Outline => MSDF_SIZE * 0.5,
+        }
+    }
+
+    /// Width of the band around the outline that holds distances, in texels.
+    pub fn range(self) -> f32 {
+        match self {
+            Self::Glyph => MSDF_PIXEL_RANGE,
+            Self::Outline => 32.0,
+        }
+    }
+}
 
 /// Curves are cut so that lines are at most this far off, in texels.
 const FLATNESS: f32 = 0.015;
@@ -38,6 +66,10 @@ const FLATNESS: f32 = 0.015;
 const MAX_TURN: f32 = 0.3;
 /// Outlines turning by more than this (the sine of it) have a corner.
 const CORNER_SINE: f32 = 0.2;
+/// Contours closer than this touch, in texels.
+const TOUCH: f32 = 1e-3;
+/// A contour turning back closer to itself than this (the sine) has a slit.
+const FOLD_SINE: f32 = 0.005;
 /// How far off the edge may be before the plain distance is tried, in texels.
 const TOLERANCE: f32 = 0.2;
 /// Distances below this look like an edge when they should be `CLEAR` of one.
@@ -56,16 +88,17 @@ pub(crate) struct Field {
     pub width: u32,
     pub height: u32,
     /// Three distance channels and the plain distance in alpha: 0 is
-    /// half the range outside, 255 half the range inside.
+    /// half the range outside, 255 half the range inside. (Fields of
+    /// [`FieldKind::Outline`] have the plain distance everywhere.)
     pub pixels: Vec<u8>,
 }
 
 /// Makes the field of a glyph. `None` if it has no outline (a space).
-pub(crate) fn generate(font: &[u8], glyph: u16) -> Option<Field> {
+pub(crate) fn generate(font: &[u8], glyph: u16, kind: FieldKind) -> Option<Field> {
     let face = ttf_parser::Face::parse(font, 0).ok()?;
-    let mut outline = Outline::new(MSDF_SIZE / f32::from(face.units_per_em().max(1)));
+    let mut outline = Outline::new(kind.size() / f32::from(face.units_per_em().max(1)));
     face.outline_glyph(ttf_parser::GlyphId(glyph), &mut outline)?;
-    outline.field()
+    outline.field(kind)
 }
 
 /// A closed contour of straight lines; `corner[i]` tells whether the outline
@@ -201,7 +234,7 @@ impl Outline {
         self.open = Contour::default();
     }
 
-    fn field(mut self) -> Option<Field> {
+    fn field(mut self, kind: FieldKind) -> Option<Field> {
         self.finish();
         let mut lo = [f32::MAX; 2];
         let mut hi = [f32::MIN; 2];
@@ -212,7 +245,8 @@ impl Outline {
         if lo[0] > hi[0] {
             return None;
         }
-        let margin = MSDF_PIXEL_RANGE * 0.5;
+        let range = kind.range();
+        let margin = range * 0.5;
         let (left, top) = ((lo[0] - margin).floor(), (lo[1] - margin).floor());
         let width = ((hi[0] + margin).ceil() - left) as usize;
         let height = ((hi[1] + margin).ceil() - top) as usize;
@@ -224,14 +258,23 @@ impl Outline {
         }
         let mut contours = self.contours;
         let mut inside = Inside::new(&contours, width, height);
-        if inside.overlaps || same_way_overlap(&contours) {
+        if inside.overlaps || hidden_edges(&contours) {
             contours = merge(&contours);
             inside = Inside::new(&contours, width, height);
         }
-        let mut painter = Painter::new(width, height, inside);
+        let mut painter = Painter::new(width, height, margin, inside);
         painter.edges = color_edges(&contours, painter.inside.orientation);
-        painter.distances();
-        painter.correct();
+        if kind == FieldKind::Outline {
+            painter.edges.iter_mut().for_each(|e| e.channels = 1);
+            painter.distances();
+            for texel in painter.values.chunks_exact_mut(4) {
+                let plain = texel[3];
+                texel[..3].fill(plain);
+            }
+        } else {
+            painter.distances();
+            painter.correct();
+        }
         Some(Field {
             left: left as i32,
             top: top as i32,
@@ -240,7 +283,7 @@ impl Outline {
             pixels: painter
                 .values
                 .iter()
-                .map(|v| ((v / MSDF_PIXEL_RANGE + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8)
+                .map(|v| ((v / range + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8)
                 .collect(),
         })
     }
@@ -334,31 +377,56 @@ impl Inside {
     }
 }
 
-/// Two contours running the same way whose bounds overlap: they may overlap
-/// in a sliver that [`Inside`] missed.
-fn same_way_overlap(contours: &[Contour]) -> bool {
-    let bounds: Vec<(bool, [f32; 4])> = contours
-        .iter()
-        .map(|c| {
-            let mut area = 0.0;
-            let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-            for (i, a) in c.points.iter().enumerate() {
-                let b = c.points[(i + 1) % c.points.len()];
-                area += a[0] * b[1] - a[1] * b[0];
-                r = [
-                    r[0].min(a[0]),
-                    r[1].min(a[1]),
-                    r[2].max(a[0]),
-                    r[3].max(a[1]),
-                ];
+/// Whether edges may run inside the glyph where [`Inside`], which only looks
+/// along some rows, doesn't see them.
+fn hidden_edges(contours: &[Contour]) -> bool {
+    let mut largest = 0.0f32;
+    let mut bounds: Vec<(f32, [f32; 4])> = Vec::with_capacity(contours.len());
+    for c in contours {
+        let n = c.points.len();
+        let mut area = 0.0;
+        let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for (i, &a) in c.points.iter().enumerate() {
+            let b = c.points[(i + 1) % n];
+            let (d, e) = (sub(b, a), sub(c.points[(i + 2) % n], b));
+            let cross = d[0] * e[1] - d[1] * e[0];
+            let dot = d[0] * e[0] + d[1] * e[1];
+            if dot < 0.0 && cross.abs() < FOLD_SINE * -dot {
+                // The contour goes back over itself: a slit without a width.
+                return true;
             }
-            (area > 0.0, r)
-        })
-        .collect();
-    bounds.iter().enumerate().any(|(i, (way, a))| {
-        bounds[i + 1..].iter().any(|(other, b)| {
-            way == other && a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
-        })
+            area += a[0] * b[1] - a[1] * b[0];
+            r = [
+                r[0].min(a[0]),
+                r[1].min(a[1]),
+                r[2].max(a[0]),
+                r[3].max(a[1]),
+            ];
+        }
+        if area.abs() > largest.abs() {
+            largest = area;
+        }
+        bounds.push((area, r));
+    }
+    let meet = |a: &[f32; 4], b: &[f32; 4]| {
+        a[0] <= b[2] + TOUCH && b[0] <= a[2] + TOUCH && a[1] <= b[3] + TOUCH && b[1] <= a[3] + TOUCH
+    };
+    let holds = |a: &[f32; 4], b: &[f32; 4]| {
+        a[0] < b[0] - TOUCH && a[1] < b[1] - TOUCH && a[2] > b[2] + TOUCH && a[3] > b[3] + TOUCH
+    };
+    let filled = |area: f32| (area > 0.0) == (largest > 0.0);
+    bounds.iter().enumerate().any(|(i, (area, a))| {
+        let same_way = bounds[i + 1..]
+            .iter()
+            // They may overlap in a sliver, or share an edge, as a cedilla or
+            // ogonek does with the baseline of its letter.
+            .any(|(other, b)| filled(*area) == filled(*other) && meet(a, b));
+        // A hole must be inside something.
+        let stray = !filled(*area)
+            && !bounds
+                .iter()
+                .any(|(other, b)| filled(*other) && holds(b, a));
+        same_way || stray
     })
 }
 
@@ -480,6 +548,8 @@ fn color_edges(contours: &[Contour], side: f32) -> Vec<Edge> {
 struct Painter {
     width: usize,
     height: usize,
+    /// Distances are known up to this far from the outline.
+    reach: f32,
     inside: Inside,
     edges: Vec<Edge>,
     /// Four values per texel: the channels and the plain distance.
@@ -487,10 +557,11 @@ struct Painter {
 }
 
 impl Painter {
-    fn new(width: usize, height: usize, inside: Inside) -> Self {
+    fn new(width: usize, height: usize, reach: f32, inside: Inside) -> Self {
         Self {
             width,
             height,
+            reach,
             inside,
             edges: Vec::new(),
             values: vec![0.0; width * height * 4],
@@ -510,7 +581,7 @@ impl Painter {
     }
 
     fn distances(&mut self) {
-        let reach = MSDF_PIXEL_RANGE * 0.5;
+        let reach = self.reach;
         let reach2 = reach * reach;
         let n = self.width * self.height;
         // Per channel: squared distance to the nearest edge, how far past its
@@ -583,7 +654,7 @@ impl Painter {
         let values = &mut self.values[..];
         for i in 0..n {
             let k = i * 3;
-            // Every edge is in two channels, so one of them has the nearest.
+            // Every edge is in some channel, so one of them has the nearest.
             let d = nearest[k].min(nearest[k + 1]).min(nearest[k + 2]).sqrt();
             let plain = if self.inside.texels[i] { d } else { -d };
             values[i * 4..i * 4 + 3].copy_from_slice(&signed[k..k + 3]);
@@ -754,7 +825,7 @@ mod tests {
     fn outline(draw: impl FnOnce(&mut Outline)) -> Field {
         let mut o = Outline::new(1.0);
         draw(&mut o);
-        o.field().expect("has an outline")
+        o.field(FieldKind::Glyph).expect("has an outline")
     }
 
     fn rect(o: &mut Outline, x0: f32, y0: f32, x1: f32, y1: f32, reverse: bool) {
@@ -865,6 +936,68 @@ mod tests {
     }
 
     #[test]
+    fn touching_contours_are_merged() {
+        // A cedilla starts right on the baseline of its letter.
+        let (a, b) = ([0.0, 0.0, 20.0, 9.0], [6.0, -9.0, 14.0, 0.0]);
+        let tee = |x: f32, y: f32| {
+            let join = boxed(x, y, [b[0], b[1], b[2], a[3]]);
+            boxed(x, y, a).max(join)
+        };
+        for reverse in [false, true] {
+            let f = outline(|o| {
+                rect(o, a[0], a[1], a[2], a[3], reverse);
+                rect(o, b[0], b[1], b[2], b[3], reverse);
+            });
+            check_sides(&f, tee, "tee");
+            // No edge is left where they touch.
+            let (join, plain) = (at(&f, 10.0, 0.0, false), at(&f, 10.0, 0.0, true));
+            assert!(join > 1.0 && plain > 3.5, "{join} {plain}");
+        }
+
+        // A contour that runs into the middle of a box and back again.
+        let r = [0.0, 0.0, 20.0, 16.0];
+        let f = outline(|o| {
+            o.move_to(0.0, 0.0);
+            for (x, y) in [(20.0, 0.0), (20.0, 16.0), (10.0, 16.0), (10.0, 6.0)] {
+                o.line_to(x, y);
+            }
+            o.line_to(10.0, 16.0);
+            o.line_to(0.0, 16.0);
+            o.close();
+        });
+        check_sides(&f, |x, y| boxed(x, y, r), "slit");
+        assert!(at(&f, 10.0, 10.0, false) > 3.5);
+
+        // A sliver beside a box, running the other way: no hole, and it must
+        // not turn the box inside out where they touch.
+        let f = outline(|o| {
+            rect(o, r[0], r[1], r[2], r[3], false);
+            rect(o, 20.0, 8.0, 20.1, 8.1, true);
+        });
+        check_sides(&f, |x, y| boxed(x, y, r), "stray");
+    }
+
+    #[test]
+    fn outline_fields_reach_far() {
+        let r = [0.0, 0.0, 20.0, 16.0];
+        let mut o = Outline::new(1.0);
+        rect(&mut o, r[0], r[1], r[2], r[3], false);
+        let f = o.field(FieldKind::Outline).unwrap();
+        let range = FieldKind::Outline.range();
+        for (x, y, want) in [
+            (-12.0, 8.0, -12.0),
+            (10.0, 27.0, -11.0),
+            (26.0, 24.0, -10.0),
+            (5.0, 8.0, 5.0),
+        ] {
+            for plain in [false, true] {
+                let got = at(&f, x, y, plain) * range / MSDF_PIXEL_RANGE;
+                assert!((got - want).abs() < 0.15, "{got} {want}");
+            }
+        }
+    }
+
+    #[test]
     fn holes_and_curves() {
         // A ring of two circles, one made of cubic and one of quadratic curves.
         let f = outline(|o| {
@@ -916,7 +1049,7 @@ mod tests {
 
     #[test]
     fn empty_and_broken_outlines() {
-        assert!(Outline::new(1.0).field().is_none());
+        assert!(Outline::new(1.0).field(FieldKind::Glyph).is_none());
         let mut o = Outline::new(1.0);
         o.move_to(1.0, 1.0);
         o.line_to(1.0, 1.0);
@@ -925,7 +1058,7 @@ mod tests {
         o.move_to(2.0, 2.0);
         o.line_to(9.0, 2.0);
         o.close();
-        assert!(o.field().is_none());
-        assert!(generate(b"not a font", 3).is_none());
+        assert!(o.field(FieldKind::Glyph).is_none());
+        assert!(generate(b"not a font", 3, FieldKind::Glyph).is_none());
     }
 }
