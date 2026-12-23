@@ -52,6 +52,7 @@ mod order;
 mod particles;
 mod pass;
 mod physics;
+mod properties_3d;
 mod raycast;
 mod render_list;
 mod rich_text;
@@ -142,6 +143,9 @@ pub use node_types::{
 };
 pub use particles::{EmissionShape, Particles};
 pub use physics::CollisionPolygon;
+pub use properties_3d::{
+    NodeType3D, Property3D, Property3DKind, PropertyPath3D, node_type_3d, node_types_3d,
+};
 pub use raycast::{RayCast, RayHit, RayQuery};
 pub use render_list::{
     CanvasView, DrawItem, DrawList, DrawShape, LightNormal, LightShadow, Lighting, SceneTexture,
