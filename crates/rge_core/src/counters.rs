@@ -33,7 +33,8 @@ pub struct Counters {
     pub transforms_walked: u64,
     /// Pairs of shapes compared to find collisions, whether or not they touch:
     /// bodies, areas, ray casts and `move_and_slide`. Only shapes that may be
-    /// near each other, on layers that fit, are compared.
+    /// near each other, on layers that fit, are compared, and no two rigid
+    /// bodies that sleep.
     pub pairs_tested: u64,
     /// Boxes looked at to find what is near enough to be compared.
     pub boxes_tested: u64,

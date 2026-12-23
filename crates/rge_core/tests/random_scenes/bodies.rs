@@ -354,6 +354,11 @@ fn move_to(tree: &mut SceneTree, id: NodeId, at: Vec2) {
     }
 }
 
+/// The nodes that are not of the crowd.
+fn count(w: &World, tree: &SceneTree) -> usize {
+    tree.node_count().saturating_sub(w.crowd.borrow().len())
+}
+
 /// One random edit, then questions about the nodes it was about.
 fn edit(w: &Shared, tree: &mut SceneTree) {
     let mut id = w.node(tree);
@@ -363,9 +368,10 @@ fn edit(w: &Shared, tree: &mut SceneTree) {
     }
     let other = w.node(tree);
     let is_root = id == tree.root();
-    let is_full = tree.node_count() > 110;
+    let count = count(w, tree);
+    let is_full = count > 110;
     let mut what = w.below(40);
-    match tree.node_count() {
+    match count {
         _ if is_full && what < 4 => what = 4,
         n if n < 40 && what == 4 => what = 0,
         _ => {}
@@ -496,7 +502,7 @@ fn gets_children(w: &Shared, tree: &mut SceneTree, id: NodeId, other: NodeId) {
     if !w.one_in(3) {
         ask(w, tree, leaf);
     }
-    let child = if w.one_in(2) && tree.node_count() < 110 {
+    let child = if w.one_in(2) && count(w, tree) < 110 {
         add(w, tree, leaf, random_node(w, 0))
     } else {
         tree.reparent(other, leaf);
@@ -629,6 +635,60 @@ fn look(w: &World, tree: &SceneTree) {
     }
 }
 
+/// One of many small things that lie around, also outside of the walls.
+fn one_of_crowd(w: &World) -> Node {
+    let size = 4.0 + w.below(5) as f32;
+    let shape = match w.below(4) {
+        0 => Shape2D::Rect {
+            size: vec2(size * 3.0, size),
+        },
+        _ => Shape2D::Circle { radius: size * 0.5 },
+    };
+    let node = match w.below(8) {
+        0 | 1 => Node::area("Crowd", shape),
+        2 => Node::character_body("Crowd", shape),
+        3 => {
+            let sleeps = !w.one_in(3);
+            Node::rigid_body("Crowd", shape).with_rigid(|b| b.sleeping = sleeps)
+        }
+        _ => Node::static_body("Crowd", shape),
+    };
+    let mut kind = kind_of(w, node);
+    set_layers(w, &mut kind);
+    if let NodeKind::Area2D { monitoring, .. } = &mut kind {
+        *monitoring = w.one_in(8);
+    }
+    Node::new("Crowd", kind).with_position(place(w) * 3.0 - vec2(400.0, 300.0))
+}
+
+/// So many that their boxes are packed. Then some of them leave their boxes,
+/// change, or are freed and their slots used again.
+fn stir_crowd(w: &World, tree: &mut SceneTree) {
+    let len = w.crowd.borrow().len();
+    for _ in 0..if len == 0 { 0 } else { 14 } {
+        let i = w.below(len);
+        let id = w.crowd.borrow()[i];
+        let Some(at) = tree.node(id).map(|n| n.transform.position) else {
+            let parent = tree.node(tree.root()).unwrap().children().first().copied();
+            let node = one_of_crowd(w);
+            w.crowd.borrow_mut()[i] = tree.add_child(parent.unwrap_or(tree.root()), node);
+            continue;
+        };
+        match w.below(8) {
+            0 | 1 => tree.queue_free(id),
+            2 | 3 => move_to(tree, id, place(w) * 3.0 - vec2(400.0, 300.0)),
+            4 => {
+                let kind = kind_of(w, one_of_crowd(w));
+                tree.node_mut(id).unwrap().kind = kind;
+            }
+            _ => move_to(tree, id, at + vec2(w.below(9) as f32 - 4.0, 2.0)),
+        }
+        if w.one_in(3) {
+            ask(w, tree, id);
+        }
+    }
+}
+
 /// Plays one scene; the log of each frame. Without `every_kind`, nothing in it
 /// depends on how a system rounds sines, so that a recording holds on all: no
 /// shape is turned or mirrored, and rigid bodies keep their rotation.
@@ -684,8 +744,16 @@ pub fn play(mut tree: SceneTree, seed: u64, purpose: Purpose) -> Vec<String> {
     for _ in 0..12 {
         add(&w, &mut tree, world, random_node(&w, 2));
     }
+    // Other scenes have too few shapes to pack their boxes.
+    if w.purpose.every_kind && seed % 16 == 5 {
+        for _ in 0..300 {
+            let id = tree.add_child(world, one_of_crowd(&w));
+            w.crowd.borrow_mut().push(id);
+        }
+    }
     (0..FRAMES)
         .map(|frame| {
+            stir_crowd(&w, &mut tree);
             // Quiet for a while, so that some bodies fall asleep.
             if !(10..=45).contains(&frame) {
                 for _ in 0..w.below(3) {

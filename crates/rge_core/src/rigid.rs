@@ -830,6 +830,7 @@ impl SceneTree {
         // Pairs where nothing is awake wait; when a moving body hits a
         // sleeping one, that one wakes up and its own contacts are found in
         // the next pass (so it never falls through what it was resting on).
+        let mut tested = 0;
         loop {
             let first_new = touching.len();
             pairs.retain(|&(i, j)| {
@@ -837,6 +838,7 @@ impl SceneTree {
                 if !a.awake && !b.awake {
                     return true;
                 }
+                tested += 1;
                 let points = collide(&a.placed, &b.placed);
                 if !points.is_empty() {
                     touching.push((i, j));
@@ -884,6 +886,7 @@ impl SceneTree {
                 break;
             }
         }
+        self.totals.add_pairs(tested);
         // Sleeping bodies take part as immovable objects.
         let inv = |b: &SimBody| {
             if b.awake {
@@ -1136,7 +1139,6 @@ impl SceneTree {
         let aabbs: Vec<Bounds> = rigid.iter().map(bounds).collect();
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         let mut near: Vec<(Rank, Found, usize)> = Vec::new();
-        let mut tested = 0;
         for (i, a) in rigid.iter().enumerate() {
             let misses = |b: &Bounds| aabbs[i].is_apart(b);
             for (id, map, g) in &maps {
@@ -1157,11 +1159,9 @@ impl SceneTree {
                             return;
                         };
                         let b = &rigid[j];
-                        if a.mask & b.layer != 0 || b.mask & a.layer != 0 {
-                            tested += 1;
-                            if !aabbs[i].is_apart(&aabbs[j]) {
-                                pairs.push((i, j));
-                            }
+                        let fits = a.mask & b.layer != 0 || b.mask & a.layer != 0;
+                        if fits && !aabbs[i].is_apart(&aabbs[j]) {
+                            pairs.push((i, j));
                         }
                         return;
                     }
@@ -1208,14 +1208,12 @@ impl SceneTree {
             }
         }
         for (rank, _, i) in &near {
-            if let Ok(j) = ranks.binary_search(rank) {
-                tested += 1;
-                if !aabbs[*i].is_apart(&bounds(&solids[j])) {
-                    pairs.push((*i, rigid.len() + j));
-                }
+            if let Ok(j) = ranks.binary_search(rank)
+                && !aabbs[*i].is_apart(&bounds(&solids[j]))
+            {
+                pairs.push((*i, rigid.len() + j));
             }
         }
-        self.totals.add_pairs(tested);
         pairs.sort_unstable();
         (solids, pairs)
     }

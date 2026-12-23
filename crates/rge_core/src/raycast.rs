@@ -283,6 +283,7 @@ impl SceneTree {
 
     /// Bodies whose shapes contain `point` (Godot's `intersect_point`), in tree order.
     pub fn intersect_point(&self, point: Vec2, collision_mask: u32) -> Vec<NodeId> {
+        // The slack is a reserve: that of the shapes was always enough.
         let near = Bounds::around(&[point]);
         let near = near.grow(near.slack());
         let found = self.all_at(point, collision_mask, |b| near.is_apart(b));

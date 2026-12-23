@@ -1648,8 +1648,9 @@ impl SceneTree {
                 let Some(shape) = shape_of(part) else {
                     continue;
                 };
-                let reach = shape.reach();
+                let reach = shape.overlap_reach();
                 let misses = |b: &Bounds| !is_elsewhere && reach.is_apart(b);
+                let own_place = place(part);
                 for (id, map, g) in &maps {
                     if collision_mask & map.collision_layer != 0 {
                         self.tiles_near((*id, map, g), misses, |_, _, tile| {
@@ -1665,7 +1666,7 @@ impl SceneTree {
                     if a == b {
                         return;
                     }
-                    let is_first = place(part) < place(&found);
+                    let is_first = own_place < place(&found);
                     // Layer and mask; bodies look for nothing.
                     let (is_area, layer, mask) = match self.active(b) {
                         Some(&NodeKind::Area2D {

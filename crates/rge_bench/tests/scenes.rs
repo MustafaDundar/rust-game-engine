@@ -60,8 +60,10 @@ fn nodes_idle_or_move() {
 #[test]
 fn rigid_bodies_stay_in_the_pit() {
     let mut tree = scenes::rigid_bodies(150);
-    let (c, _) = play(&mut tree, 120);
+    let (c, _) = play(&mut tree, 60);
     assert!(c.pairs_tested > 0);
+    // Then all sleep, and none are compared.
+    play(&mut tree, 60);
     for p in positions(&tree) {
         assert!((40.0..1240.0).contains(&p.x) && p.y < 690.0, "{p}");
     }
@@ -129,7 +131,7 @@ fn work_grows_with_what_is_near() {
     let scenes = [
         (
             "bodies",
-            2.5,
+            2.2,
             [500, 2000].map(|n| most(&mut scenes::rigid_bodies(n), n)),
         ),
         (
