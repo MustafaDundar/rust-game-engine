@@ -69,7 +69,7 @@ impl Bounds {
         (self.max - self.min).max_element()
     }
 
-    fn center(&self) -> Vec2 {
+    pub fn center(&self) -> Vec2 {
         // Not the half of a sum, which may be endless.
         self.min * 0.5 + self.max * 0.5
     }

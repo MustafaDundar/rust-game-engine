@@ -437,6 +437,19 @@ impl WorldShape {
     }
 }
 
+/// The box around the reach of all tiles in a box of the map that `g` places.
+/// They round where they are in the map, too, which may be much farther from
+/// its origin than they are from that of the world.
+fn reach_in_map(b: &Bounds, g: &Affine2) -> Bounds {
+    let far = b.min.abs().max(b.max.abs());
+    let (x, y) = (g.matrix2.x_axis.abs(), g.matrix2.y_axis.abs());
+    let farthest = (x * far.x + y * far.y + g.translation.abs()).max_element();
+    let center = g.transform_point2(b.center());
+    let half = (b.max - b.min) * 0.5;
+    let half = x * half.x + y * half.y + 0.01 + 5e-6 * farthest;
+    Bounds::new(center - half, center + half)
+}
+
 /// Whether a polygon is clearly convex, with its middle clearly inside. The
 /// normals of others may point the wrong way, and then they contain points far
 /// away. Never true with a NaN in it.
@@ -499,10 +512,17 @@ impl SceneTree {
     pub(crate) fn tiles_near(
         &self,
         (id, map, g): (NodeId, &TileMapLayer, &Affine2),
-        _misses: impl Fn(&Bounds) -> bool,
+        misses: impl Fn(&Bounds) -> bool,
         mut visit: impl FnMut(Found, &TileCollider, WorldShape),
     ) {
-        for (i, c) in map.colliders().iter().enumerate() {
+        #[cfg(test)]
+        let is_everything = self.space.borrow().everything;
+        #[cfg(test)]
+        let misses = |b: &Bounds| !is_everything && misses(b);
+        let tiles = map.colliders();
+        let misses = |b: &Bounds| misses(&reach_in_map(b, g));
+        let looked = map.blocks().near(misses, |i| {
+            let c = &tiles[i];
             let (a, b) = (g.transform_point2(c.min), g.transform_point2(c.max));
             let (min, max) = (a.min(b), a.max(b));
             let found = Found {
@@ -511,7 +531,8 @@ impl SceneTree {
                 piece: i as u32,
             };
             visit(found, c, WorldShape::Rect { min, max });
-        }
+        });
+        self.totals.add_boxes(looked);
     }
 
     /// Where a shape comes in the order of comparing, until the tree changes.
@@ -1065,5 +1086,72 @@ mod tests {
         }
         println!("{hits:?} hits");
         assert!(hits.iter().all(|&n| n > 1000), "{hits:?} hits");
+    }
+
+    #[test]
+    fn boxes_of_tiles_have_room_for_rounding() {
+        for seed in range("RGE_ROUNDING_CASES", 0..100_000) {
+            let r = &mut Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let far = r.scaled(1.0, 1e8);
+            let min = (vec2(r.unit(), r.unit()) * 2.0 - 1.0) * far;
+            let tile = Bounds::new(min, min + vec2(r.scaled(1.0, 1e4), r.scaled(1.0, 1e3)));
+            let mut g = r.place();
+            g.matrix2 *= r.often_one();
+            if r.below(2) == 0 {
+                // Back to near the origin of the world.
+                g.translation = r.place().translation - g.transform_vector2(min);
+            }
+            let (a, b) = (g.transform_point2(tile.min), g.transform_point2(tile.max));
+            let (min, max) = (a.min(b), a.max(b));
+            let reach = WorldShape::Rect { min, max }.reach();
+            let near = reach_in_map(&tile, &g);
+            assert!(
+                near.contains(&reach),
+                "case {seed}: {reach:?} not in {near:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tiles_are_found_wherever_the_map_is() {
+        use crate::{TextureId, TileCollision, TileMapLayer, TileSet};
+        let tiles = TileSet::new(TextureId::WHITE, (16, 16), (1, 1))
+            .with_collision((0, 0), TileCollision::Solid);
+        // Far from the origin of the map; the node brings it back, smaller.
+        let corner = 100_000;
+        let mut map = TileMapLayer::new(tiles);
+        for i in 0..200 {
+            map.set_cell((corner + i % 20 * 2, corner + i / 20 * 2), (0, 0));
+        }
+        let scale = 0.25;
+        let origin = Vec2::splat(-(corner as f32) * 16.0 * scale);
+        let node = |map: &TileMapLayer| {
+            let node = Node::tilemap("Map", map.clone()).with_position(origin);
+            node.with_scale(Vec2::splat(scale))
+        };
+        let mut tree = checked_tree();
+        let root = tree.root();
+        let id = add(&mut tree, root, node(&map));
+        for (x, y) in [(0, 0), (19, 0), (7, 5), (19, 9)] {
+            let on = vec2(x as f32, y as f32) * 8.0 + 2.0;
+            let before = tree.counters();
+            assert_eq!(tree.intersect_point(on, 1), [id]);
+            assert_eq!(tree.intersect_point(on + 4.0, 1), []);
+            let work = tree.counters().since(before);
+            assert!(work.boxes_tested < 100, "{work:?}");
+            assert!(work.pairs_tested < 20, "{work:?}");
+        }
+        // No one builds the rectangles of a map that collides with nothing.
+        map.collision_enabled = false;
+        map.set_cell((0, 0), (0, 0));
+        tree.queue_free(id);
+        tree.flush_free();
+        let id = add(&mut tree, root, node(&map));
+        add(&mut tree, root, Node::rigid_body("Rigid", Shape2D::EMPTY));
+        add(&mut tree, root, Node::area("Area", Shape2D::EMPTY));
+        tree.physics_step(0.1);
+        assert_eq!(tree.intersect_point(Vec2::splat(2.0), 1), []);
+        let kind = &tree.node(id).unwrap().kind;
+        assert!(matches!(kind, NodeKind::TileMapLayer(t) if !t.has_built_colliders()));
     }
 }
