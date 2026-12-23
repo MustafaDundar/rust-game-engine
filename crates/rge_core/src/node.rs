@@ -1574,7 +1574,8 @@ impl Node {
         self
     }
 
-    /// Sets the font of a `Label` or another node with text.
+    /// Sets the font of a `Label` or another node with text (a `TabContainer`
+    /// uses it for its titles).
     pub fn with_font(mut self, font: FontId) -> Self {
         match &mut self.kind {
             NodeKind::Label { font: f, .. } => *f = font,
@@ -1585,6 +1586,7 @@ impl Node {
             NodeKind::ItemList(l) => l.font = font,
             NodeKind::ProgressBar(p) => p.font = font,
             NodeKind::TouchScreenButton(b) => b.font = font,
+            NodeKind::Container(c) => c.tab_font = font,
             _ => {}
         }
         self

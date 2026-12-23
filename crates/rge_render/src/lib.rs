@@ -1173,14 +1173,11 @@ impl Renderer {
             instances.push(Instance {
                 basis: [m.x_axis.x, m.x_axis.y, m.y_axis.x, m.y_axis.y],
                 translation: [t.x, t.y],
-                shape: item.shape as u32,
+                shape: item.shape.id(),
                 flags,
                 color: item.color.to_linear(),
                 uv: item.uv,
-                extra: match item.shape {
-                    rge_core::DrawShape::Msdf => [rge_core::MSDF_PIXEL_RANGE, 0.0, 0.0, 0.0],
-                    _ => [0.0; 4],
-                },
+                extra: item.shape.params(),
             });
             texture
         };

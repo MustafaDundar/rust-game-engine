@@ -307,12 +307,12 @@ fn every_text_path_draws_with_fields() {
     tree.queue_free(world);
     tree.process_step(1.0 / 60.0);
 
-    // Rich text: effects, a bold copy, 24 outline copies, a lean.
+    // Rich text: effects, a bold copy, an outline, a lean.
     let text = "[wave]a[/wave][b]b[/b][outline_size=2]c[/outline_size][i]d[/i] [u]e[/u]";
     let label = Node::rich_text("R", text, vec2(300.0, 60.0)).with_font(msdf);
     let id = tree.add_child(root, label);
     let items = msdf_items(&mut tree);
-    assert_eq!(items.len(), 1 + 2 + 25 + 1 + 1);
+    assert_eq!(items.len(), 1 + 2 + 1 + 1 + 1);
     assert!(items.iter().any(|i| i.transform.matrix2.y_axis.x < -1.0));
     let content = tree.rich_text(id).unwrap().content_height();
     let line = tree.fonts.line_height(FontId::DEFAULT, 16.0);
@@ -447,5 +447,134 @@ fn scene_files_can_ask_for_msdf() {
         assert!(tree.fonts.is_msdf(font));
         assert_eq!(tree.fonts.path_of(font).is_some(), own_font);
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Where the first MSDF glyph is drawn.
+fn glyph_top(tree: &mut SceneTree) -> f32 {
+    msdf_items(tree)[0].transform.translation.y
+}
+
+#[test]
+fn centered_text_is_not_snapped() {
+    let mut tree = SceneTree::new();
+    let msdf = tree.fonts.msdf(FontId::DEFAULT);
+    let root = tree.root();
+    let size = vec2(100.0, 40.0);
+    let id = tree.add_child(root, Node::button("B", "x", size).with_font(msdf));
+    let mut last: Option<f32> = None;
+    for step in 0..40 {
+        if let NodeKind::Button(b) = &mut tree.node_mut(id).unwrap().kind {
+            b.font_size = 16.0 + step as f32 * 0.1;
+        }
+        let top = glyph_top(&mut tree);
+        if let Some(last) = last {
+            assert!((top - last).abs() < 0.1, "a jump: {last} {top}");
+        }
+        last = Some(top);
+    }
+    // The normal font's glyphs still sit on whole pixels.
+    if let NodeKind::Button(b) = &mut tree.node_mut(id).unwrap().kind {
+        b.font = FontId::DEFAULT;
+    }
+    let y = tree.draw_list().items.last().unwrap().transform.translation;
+    assert_eq!(y, y.round());
+}
+
+#[test]
+fn outlines_are_drawn_once_from_the_field() {
+    let mut tree = SceneTree::new();
+    let msdf = tree.fonts.msdf(FontId::DEFAULT);
+    let root = tree.root();
+    for (outline, wide) in [(0.5, false), (2.0, true), (8.0, true), (99.0, true)] {
+        let text = format!("[outline_size={outline}][outline_color=#ff000080]i.[/outline_color]");
+        let label = Node::rich_text("R", &text, vec2(300.0, 60.0)).with_font(msdf);
+        let id = tree.add_child(root, label);
+        let items = tree.draw_list().items;
+        // One quad per glyph, so a translucent color stays translucent.
+        assert_eq!(items.len(), 4, "outline {outline}");
+        for (o, g) in items[..2].iter().zip(&items[2..]) {
+            let DrawShape::MsdfOutline { range, grow } = o.shape else {
+                panic!("{:?}", o.shape);
+            };
+            assert_eq!(g.shape, DrawShape::Msdf);
+            assert_eq!(f32::from(range) > MSDF_PIXEL_RANGE, wide);
+            // It fits into the distances the field has.
+            assert!(f32::from(grow) / 100.0 <= f32::from(range) * 0.5 - 1.0);
+            // The quad has room for the outline all around the glyph (whose
+            // own quad has half its range around it).
+            let margin = MSDF_PIXEL_RANGE * 0.5 * 16.0 / MSDF_SIZE;
+            let (a, b) = (o.transform.translation, g.transform.translation + margin);
+            let room = (b - a).min_element();
+            assert!(room >= f32::min(outline, 8.0) - 0.01, "{room} {outline}");
+        }
+        tree.queue_free(id);
+        tree.process_step(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn tab_titles_use_the_container_font() {
+    let mut tree = SceneTree::new();
+    let msdf = tree.fonts.msdf(FontId::DEFAULT);
+    let root = tree.root();
+    let tabs =
+        |name: &str| Node::tab_container(name, vec2(200.0, 90.0)).with_child(Node::vbox("Page"));
+    let own = tree.add_child(root, tabs("Own").with_font(msdf));
+    tree.process_step(1.0 / 60.0);
+    assert_eq!(msdf_items(&mut tree).len(), 4);
+    tree.queue_free(own);
+
+    let mut theme = Theme::new();
+    theme.set_font("font", "TabContainer", msdf);
+    let theme = tree.themes.add(theme);
+    let themed = tree.add_child(root, tabs("Themed").with_theme(theme));
+    tree.process_step(1.0 / 60.0);
+    assert_eq!(msdf_items(&mut tree).len(), 4);
+    // Without the theme, the built-in font is back.
+    tree.set_theme(themed, None);
+    tree.process_step(1.0 / 60.0);
+    assert_eq!(msdf_items(&mut tree).len(), 0);
+}
+
+/// Themes don't leak into saved scenes, and nothing of the node's own is lost.
+#[cfg(feature = "scene")]
+#[test]
+fn themed_nodes_are_saved_as_they_were() {
+    use rge_core::PackedScene;
+
+    let dir = std::env::temp_dir().join(format!("rge-test-msdf-theme-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ttf"), FONT).unwrap();
+    std::fs::write(
+        dir.join("t.ron"),
+        r#"(default_font: "f.ttf", default_font_size: 30)"#,
+    )
+    .unwrap();
+    let source = r#"(name: "V", type: "VBoxContainer", theme: "t.ron", children: [
+        (name: "A", type: "Label", text: "x", msdf: true),
+        (name: "B", type: "TouchScreenButton", shape: Circle(radius: 9), msdf: true),
+        (name: "C", type: "TabContainer", msdf: true),
+    ])"#;
+    let mut tree = SceneTree::new();
+    let scene = PackedScene::parse(source, &dir).unwrap();
+    let id = tree.instantiate_scene(tree.root(), &scene).unwrap();
+    tree.process_step(1.0 / 60.0);
+    let label = tree.get_node_from(id, "A").unwrap();
+    let themed = |tree: &SceneTree| match &tree.node(label).unwrap().kind {
+        NodeKind::Label {
+            font, font_size, ..
+        } => (tree.fonts.path_of(*font).is_some(), *font_size),
+        _ => unreachable!(),
+    };
+    assert_eq!(themed(&tree), (true, 30.0));
+    let text = PackedScene::pack(&tree, id, &dir)
+        .unwrap()
+        .to_ron()
+        .unwrap();
+    assert_eq!(text.matches("msdf: true").count(), 3, "{text}");
+    assert!(!text.contains("f.ttf") && !text.contains("30"), "{text}");
+    assert!(text.contains("t.ron"), "{text}");
+    assert_eq!(themed(&tree), (true, 30.0), "packing changes nothing");
     let _ = std::fs::remove_dir_all(&dir);
 }

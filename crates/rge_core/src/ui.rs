@@ -104,6 +104,7 @@ pub struct Container {
     pub(crate) current_tab: i32,
     /// Show the row of tabs (Godot's `tabs_visible`).
     pub tabs_visible: bool,
+    pub tab_font: crate::FontId,
     pub tab_font_size: f32,
     /// Titles that replace a page's node name (Godot's `set_tab_title`).
     pub tab_titles: std::collections::BTreeMap<usize, String>,
@@ -162,6 +163,7 @@ impl Container {
             fling: Vec2::ZERO,
             current_tab: -1,
             tabs_visible: true,
+            tab_font: crate::FontId::DEFAULT,
             tab_font_size: 18.0,
             tab_titles: std::collections::BTreeMap::new(),
             tab_color: Color::hex(0x2b2f45),
@@ -487,7 +489,7 @@ impl SceneTree {
         };
         if c.kind == ContainerKind::Tabs {
             // The row of tabs needs room for every title.
-            let (font, size) = (crate::FontId::DEFAULT, c.tab_font_size);
+            let (font, size) = (c.tab_font, c.tab_font_size);
             let titles = self.tab_titles(id);
             let mut rects = Vec::new();
             let mut x = 0.0;

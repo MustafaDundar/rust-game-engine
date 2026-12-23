@@ -792,7 +792,7 @@ and content margins (drawn with anti-aliased rounded shapes). Items by type: `Bu
 `hovered`, `selected`, `font_color`), `RichTextLabel` (`default_color`, `normal_font_size`,
 `normal_font`), `PanelContainer` / `ScrollContainer` (`panel`), `TabContainer` (`panel`,
 `tab_selected`, `tab_unselected`, `tab_hovered`, `font_selected_color`,
-`font_unselected_color`), box containers (`separation`) and `MarginContainer`
+`font_unselected_color`, `font`), box containers (`separation`) and `MarginContainer`
 (`margin_left`...). Theme files are RON (`examples/themes/paper.ron`); scene nodes take
 `theme: "theme.ron"`, `theme_type_variation` and `theme_overrides`. The `ui` example has a
 theme picker: Default, two themes made in code, and a light theme loaded from a file.
@@ -901,17 +901,19 @@ zooms in or its node is scaled. `Fonts::msdf` returns a variant of a font that d
 fields instead, like Godot's `multichannel_signed_distance_field` import option: edges and corners
 stay sharp at any zoom, rotation or stretch, and one small picture of each glyph serves every size.
 The variant works wherever a font does (`Label`, `Button`, `LineEdit`, `RichTextLabel` with its
-effects, themes, containers) and measures like the original, which stays available for the HUD:
-plain text at its own size is a little crisper there, as its glyphs sit on whole pixels. Any node
-with a `font` in a scene file, and theme files, can say `msdf: true`.
+effects, `TabContainer` titles, themes) and measures like the original, which stays available for
+the HUD: plain text at its own size is a little crisper there, as its glyphs sit on whole pixels.
+Any node with a `font` in a scene file, and theme files, can say `msdf: true`. A `[outline_size]`
+comes from the distances too, up to 0.6 times the font size: round, without gaps, and one quad per
+letter, so it can be translucent.
 
 The fields are generated on first use, on the CPU (about 2 ms a glyph in a debug build), at 48
 pixels per em with a distance range of 8 pixels; Godot's defaults are 48 and 16, and the smaller
-range keeps more precision and fits more glyphs in an atlas. A material sees the finished glyph in
-`f.color`, but sampling `tex` itself gives distances, as in Godot. Not supported yet: other sizes
-and ranges per font, outlines made from the field (they are copies of the glyph, as for normal
-fonts), and mipmaps, so text much smaller than 8 pixels gets rough. Hairlines and gaps thinner
-than about 1/40 of the font size come out uneven when enlarged. The `star_map` example zooms from
+range keeps more precision and fits more glyphs in an atlas (wide outlines get fields of their
+own). A material sees the finished glyph in `f.color`, but sampling `tex` itself gives distances,
+as in Godot. Not supported yet: other sizes and ranges per font, and mipmaps, so text much smaller
+than 8 pixels gets rough. Hairlines and gaps thinner than about 1/40 of the font size come out
+uneven when enlarged. The `star_map` example zooms from
 the whole sky to the small print of a star, and switches between both kinds of fonts.
 
 ### Tabs and item lists

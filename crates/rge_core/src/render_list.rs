@@ -5,24 +5,62 @@ use crate::{Color, TextureId};
 /// How a quad is filled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawShape {
-    Rect = 0,
-    Circle = 1,
+    Rect,
+    Circle,
     /// The triangle with corners at the unit square's (0,0), (1,0) and (1,1);
     /// see [`DrawItem::triangle_transform`].
-    Triangle = 2,
+    Triangle,
     /// A soft round light: brightest in the middle, fading to nothing at the
     /// edge (a `PointLight2D` without a texture).
-    Light = 3,
+    Light,
     /// A rectangle with rounded corners (a [`crate::StyleBox`]). `uv` holds
     /// `[half width, half height, corner radius, feather]` in the item's own
     /// pixels; a feather blurs the edge (shadows).
-    RoundRect = 7,
+    RoundRect,
     /// The outline of a rounded rectangle: `uv` is `[half width, half height,
     /// corner radius, border width]`.
-    RoundRing = 8,
+    RoundRing,
     /// A glyph of an MSDF font (see [`crate::Fonts::msdf`]): the texture holds
     /// distances to its outline.
-    Msdf = 9,
+    Msdf,
+    /// The same glyph made thicker, drawn below it as an outline (Godot's
+    /// `draw_msdf_texture_rect_region` with an outline).
+    MsdfOutline {
+        /// Width of the distance range of the texture, in texels.
+        range: u8,
+        /// How much thicker on each side, in hundredths of a texel.
+        grow: u16,
+    },
+}
+
+impl DrawShape {
+    /// The shader's number for this shape.
+    pub fn id(self) -> u32 {
+        match self {
+            Self::Rect => 0,
+            Self::Circle => 1,
+            Self::Triangle => 2,
+            Self::Light => 3,
+            // 4 to 6 are the renderer's own (shadowed lights).
+            Self::RoundRect => 7,
+            Self::RoundRing => 8,
+            Self::Msdf => 9,
+            Self::MsdfOutline { .. } => 10,
+        }
+    }
+
+    /// What else the shader needs to know: for glyphs of MSDF fonts the
+    /// distance range in texels, and how much of it an outline adds.
+    pub fn params(self) -> [f32; 4] {
+        match self {
+            Self::Msdf => [crate::MSDF_PIXEL_RANGE, 0.0, 0.0, 0.0],
+            Self::MsdfOutline { range, grow } => {
+                let range = f32::from(range).max(1.0);
+                [range, f32::from(grow) * 0.01 / range, 0.0, 0.0]
+            }
+            _ => [0.0; 4],
+        }
+    }
 }
 
 /// One quad to draw. `transform` maps the unit square `(0,0)..(1,1)` into world space.

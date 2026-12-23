@@ -61,7 +61,8 @@ struct VsOut {
     // World position (for lights shading normal maps).
     @location(6) world: vec2<f32>,
     // Lights: where the light comes from (see `light_factor`). MSDF glyphs:
-    // x is the width of the field's distance range, in texels.
+    // x is the width of the field's distance range, in texels, and y how much
+    // of it an outline adds.
     @location(7) @interpolate(flat) extra: vec4<f32>,
     // Normal-mapped items: the texture's x and y axes in world space.
     @location(8) @interpolate(flat) frame: vec4<f32>,
@@ -119,8 +120,9 @@ fn vs_main(
     return out;
 }
 
-// The item's texture color. For a glyph of an MSDF font (shape 9), whose
-// texture holds distances to its outline, white with the glyph's coverage.
+// The item's texture color. For a glyph of an MSDF font (shape 9) or its
+// outline (shape 10), whose texture holds distances to the glyph's edge,
+// white with the coverage.
 // Takes derivatives, so it must be called in uniform control flow.
 fn item_texel(in: VsOut) -> vec4<f32> {
     let texel = textureSample(tex, samp, in.uv);
@@ -142,8 +144,14 @@ fn item_texel(in: VsOut) -> vec4<f32> {
     // The distance range in screen pixels (Chlumsky's screenPxRange).
     let range = max(in.extra.x / max(texels, 1e-6), 1.0);
     let median = max(min(texel.r, texel.g), min(max(texel.r, texel.g), texel.b));
-    let coverage = clamp(range * (median - 0.5) + 0.5, 0.0, 1.0);
-    return select(texel, vec4(1.0, 1.0, 1.0, coverage), in.shape == 9u);
+    // An outline is round, so it follows the plain distance. Where that ends
+    // nothing is drawn, however small the text.
+    let glyph = clamp(range * (median - 0.5) + 0.5, 0.0, 1.0);
+    let grown = clamp(range * (texel.a - 0.5 + in.extra.y) + 0.5, 0.0, 1.0);
+    let outline = min(grown, texel.a * in.extra.x);
+    let coverage = select(glyph, outline, in.shape == 10u);
+    let field = in.shape == 9u || in.shape == 10u;
+    return select(texel, vec4(1.0, 1.0, 1.0, coverage), field);
 }
 
 // For a light drawn into the light map (flags bit 3): how much of it reaches

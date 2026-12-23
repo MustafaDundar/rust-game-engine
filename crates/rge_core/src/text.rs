@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use glam::Vec2;
 
-use crate::msdf::{self, MSDF_SIZE};
+use crate::msdf::{self, FieldKind};
 use crate::{DrawShape, TextureId, Textures};
 
 /// Handle to a loaded font. [`FontId::DEFAULT`] is the built-in Fira Sans.
@@ -37,7 +37,7 @@ pub enum HAlign {
 const DEFAULT_FONT: &[u8] = include_bytes!("../assets/fonts/FiraSans-Regular.ttf");
 const ATLAS_SIZE: u32 = 1024;
 const PADDING: u32 = 1;
-/// Distance field atlases to fill before starting over.
+/// Distance field atlases to fill before those not in use are used again.
 const MAX_MSDF_ATLASES: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
@@ -72,6 +72,8 @@ struct Atlas {
     cursor_y: u32,
     row_height: u32,
     dirty: bool,
+    /// The last frame that drew from it (distance fields).
+    used: u64,
 }
 
 impl Atlas {
@@ -84,6 +86,7 @@ impl Atlas {
             cursor_y: PADDING,
             row_height: 0,
             dirty: false,
+            used: 0,
         }
     }
 
@@ -185,11 +188,13 @@ pub struct Fonts {
     paths: HashMap<std::path::PathBuf, FontId>,
     glyphs: HashMap<(FontId, char, u32), Glyph>,
     atlas: Atlas,
-    /// Distance fields by font and glyph index, at [`MSDF_SIZE`].
-    fields: HashMap<(FontId, u16), Glyph>,
+    /// Distance fields by font and glyph index, at [`FieldKind::size`].
+    fields: HashMap<(FontId, u16, FieldKind), Glyph>,
     msdf_atlases: Vec<Atlas>,
     /// The one being filled.
     msdf_current: usize,
+    /// Counts the frames drawn.
+    frame: u64,
 }
 
 impl Default for Fonts {
@@ -205,6 +210,7 @@ impl Default for Fonts {
             fields: HashMap::new(),
             msdf_atlases: Vec::new(),
             msdf_current: 0,
+            frame: 0,
         }
     }
 }
@@ -392,25 +398,71 @@ impl Fonts {
         let f = self.font(base);
         let index = f.lookup_glyph_index(ch);
         let advance = f.metrics_indexed(index, px).advance_width;
-        let field = match self.fields.get(&(base, index)) {
+        Glyph {
+            advance,
+            ..self.field(base, index, px, FieldKind::Glyph)
+        }
+    }
+
+    /// A glyph's distance field scaled to `px`, made on first use.
+    fn field(&mut self, base: FontId, index: u16, px: f32, kind: FieldKind) -> Glyph {
+        let key = (base, index, kind);
+        let field = match self.fields.get(&key) {
             Some(g) => *g,
             None => {
-                let g = self.make_field(base, index);
-                self.fields.insert((base, index), g);
+                let g = self.make_field(base, index, kind);
+                self.fields.insert(key, g);
                 g
             }
         };
-        let k = px / MSDF_SIZE;
+        if let Some(i) = field.atlas.checked_sub(1) {
+            self.msdf_atlases[i as usize].used = self.frame;
+        }
+        let k = px / kind.size();
         Glyph {
             size: field.size * k,
             offset: field.offset * k,
-            advance,
             ..field
         }
     }
 
+    /// The outline of a character of an MSDF font, `width` wide on each side:
+    /// one quad like that of [`Self::char_glyph`] to draw below the character.
+    /// It gets at most 0.6 times as wide as the text is tall.
+    pub(crate) fn char_outline(
+        &mut self,
+        font: FontId,
+        ch: char,
+        size: f32,
+        width: f32,
+    ) -> Option<(PlacedGlyph, DrawShape)> {
+        let base = self.base(font);
+        let px = self.layout_size(font, size);
+        let index = self.font(base).lookup_glyph_index(ch);
+        // Within the range, less a texel to fade out in.
+        let reach = |kind: FieldKind| kind.range() * 0.5 - 1.0;
+        let grow = |kind: FieldKind| width * kind.size() / px;
+        let kind = if grow(FieldKind::Glyph) <= reach(FieldKind::Glyph) {
+            FieldKind::Glyph
+        } else {
+            FieldKind::Outline
+        };
+        let g = self.field(base, index, px, kind);
+        let quad = PlacedGlyph {
+            position: g.offset,
+            size: g.size,
+            uv: g.uv,
+            atlas: g.atlas,
+        };
+        let shape = DrawShape::MsdfOutline {
+            range: kind.range() as u8,
+            grow: (grow(kind).min(reach(kind)) * 100.0).round() as u16,
+        };
+        (g.size != Vec2::ZERO).then_some((quad, shape))
+    }
+
     /// Makes a glyph's distance field and puts it into an atlas.
-    fn make_field(&mut self, base: FontId, index: u16) -> Glyph {
+    fn make_field(&mut self, base: FontId, index: u16, kind: FieldKind) -> Glyph {
         let empty = Glyph {
             uv: [0.0; 4],
             size: Vec2::ZERO,
@@ -421,7 +473,7 @@ impl Fonts {
         let Some(Entry::Font { bytes, .. }) = self.fonts.get(base.0 as usize) else {
             return empty;
         };
-        let Some(field) = msdf::generate(bytes, index) else {
+        let Some(field) = msdf::generate(bytes, index, kind) else {
             return empty;
         };
         let (w, h) = (field.width, field.height);
@@ -430,17 +482,25 @@ impl Fonts {
         }
         let mut slot = self.msdf_atlases[self.msdf_current].allocate(w, h);
         if slot.is_none() {
-            // On to the next atlas.
-            self.msdf_current += 1;
-            if self.msdf_current == MAX_MSDF_ATLASES {
-                // Start over, like the ordinary atlas.
-                log::debug!("distance field atlases full, clearing");
-                self.msdf_atlases.iter_mut().for_each(Atlas::clear);
-                self.fields.clear();
-                self.msdf_current = 0;
-            } else if self.msdf_current == self.msdf_atlases.len() {
-                self.msdf_atlases.push(Atlas::new(true));
-            }
+            // On to another atlas: a new one, or when there are many the one
+            // not drawn from for longest. Never one of this frame's, whose
+            // glyphs are already placed.
+            let old = (0..self.msdf_atlases.len())
+                .filter(|&i| self.msdf_atlases[i].used < self.frame)
+                .min_by_key(|&i| self.msdf_atlases[i].used)
+                .filter(|_| self.msdf_atlases.len() >= MAX_MSDF_ATLASES);
+            self.msdf_current = match old {
+                Some(i) => {
+                    log::debug!("distance field atlas {i} is used again");
+                    self.msdf_atlases[i].clear();
+                    self.fields.retain(|_, g| g.atlas != i as u32 + 1);
+                    i
+                }
+                None => {
+                    self.msdf_atlases.push(Atlas::new(true));
+                    self.msdf_atlases.len() - 1
+                }
+            };
             slot = self.msdf_atlases[self.msdf_current].allocate(w, h);
         }
         let Some((x, y)) = slot else {
@@ -448,6 +508,7 @@ impl Fonts {
             return empty;
         };
         let atlas = &mut self.msdf_atlases[self.msdf_current];
+        atlas.used = self.frame;
         atlas.blit_rgba(x, y, w, h, &field.pixels);
         Glyph {
             uv: Atlas::uv(x, y, w, h),
@@ -604,6 +665,11 @@ impl Fonts {
         }
     }
 
+    /// Tells that glyphs placed so far have been drawn.
+    pub(crate) fn begin_frame(&mut self) {
+        self.frame += 1;
+    }
+
     /// Uploads the atlases if glyphs were added since the last frame.
     pub(crate) fn flush(&mut self, textures: &mut Textures) {
         self.atlas.flush(textures);
@@ -667,5 +733,57 @@ mod tests {
         assert_eq!(textures.take_pending().len(), 1);
         fonts.flush(&mut textures);
         assert!(textures.take_pending().is_empty());
+    }
+
+    /// With thousands of glyphs, distance field atlases are used again, but
+    /// none that the current frame draws from.
+    #[test]
+    fn a_frame_never_loses_its_distance_fields() {
+        let mut fonts = Fonts::default();
+        let font = fonts.msdf(FontId::DEFAULT);
+        // Stands in for many other glyphs.
+        let fill = |fonts: &mut Fonts| {
+            let atlas = &mut fonts.msdf_atlases[fonts.msdf_current];
+            while atlas.allocate(40, 40).is_some() {}
+        };
+        let picture = |fonts: &Fonts, g: &PlacedGlyph| {
+            let [x0, y0, x1, y1] = g.uv.map(|v| (v * ATLAS_SIZE as f32).round() as usize);
+            let row = ATLAS_SIZE as usize;
+            let pixels = &fonts.msdf_atlases[g.atlas as usize - 1].pixels;
+            (y0..y1)
+                .flat_map(|y| pixels[(y * row + x0) * 4..(y * row + x1) * 4].to_vec())
+                .collect::<Vec<u8>>()
+        };
+        // 'a' is on the screen all the time, the others in one frame each.
+        let place = |fonts: &mut Fonts, ch: char| fonts.char_glyph(font, ch, 20.0, 1.0).1.unwrap();
+        let a = place(&mut fonts, 'a');
+        let a_picture = picture(&fonts, &a);
+        for ch in 'b'..='z' {
+            fonts.begin_frame();
+            assert_eq!(place(&mut fonts, 'a'), a, "it stays where it is");
+            fill(&mut fonts);
+            let other = place(&mut fonts, ch);
+            assert_ne!(other.atlas, a.atlas);
+            assert!(picture(&fonts, &other).iter().any(|v| *v > 128));
+            assert!(picture(&fonts, &a) == a_picture, "lost while drawing {ch}");
+            assert!(fonts.msdf_atlases.len() <= MAX_MSDF_ATLASES);
+        }
+        // One frame with more than fits: every glyph is there at its end, and
+        // the next frame has nothing to make.
+        fonts.begin_frame();
+        let all: Vec<_> = ('A'..='P')
+            .map(|ch| {
+                let g = place(&mut fonts, ch);
+                fill(&mut fonts);
+                (ch, picture(&fonts, &g), g)
+            })
+            .collect();
+        for (ch, pixels, g) in &all {
+            assert!(picture(&fonts, g) == *pixels, "lost {ch}");
+        }
+        fonts.begin_frame();
+        for (ch, _, g) in &all {
+            assert_eq!(place(&mut fonts, *ch), *g);
+        }
     }
 }
