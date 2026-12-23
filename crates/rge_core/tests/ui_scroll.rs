@@ -291,6 +291,38 @@ fn option_buttons_pick_from_a_popup() {
     assert!(take(&log).is_empty(), "select() does not emit");
 }
 
+#[test]
+fn an_option_button_at_the_bottom_opens_upwards() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let bottom = tree.viewport_size().y;
+    let items = ["Low", "Medium", "High"];
+    let q = tree.add_child(
+        root,
+        Node::option_button("Quality", items, vec2(160.0, 30.0))
+            .with_position(vec2(20.0, bottom - 60.0)),
+    );
+    frame(&mut tree);
+    let click = |tree: &mut SceneTree, at: Vec2| {
+        tree.input.set_mouse_position(at);
+        tree.input.press(MouseButton::Left);
+        frame(tree);
+        tree.input.release(MouseButton::Left);
+        frame(tree);
+    };
+    click(&mut tree, vec2(60.0, bottom - 45.0));
+    assert!(tree.option_button(q).unwrap().is_open());
+    // The last item is just above the button.
+    click(&mut tree, vec2(60.0, bottom - 60.0 - 15.0));
+    let o = tree.option_button(q).unwrap();
+    assert_eq!((o.is_open(), o.selected()), (false, 2));
+    // With room below it opens there again.
+    tree.node_mut(q).unwrap().transform.position.y = 100.0;
+    click(&mut tree, vec2(60.0, 110.0));
+    click(&mut tree, vec2(60.0, 100.0 + 30.0 + 15.0));
+    assert_eq!(tree.option_button(q).unwrap().selected(), 0);
+}
+
 #[cfg(feature = "scene")]
 #[test]
 fn scroll_and_option_load_and_save() {

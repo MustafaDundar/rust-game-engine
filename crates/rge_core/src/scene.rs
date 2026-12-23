@@ -2319,15 +2319,10 @@ impl SceneTree {
                             clip: None,
                             material: crate::MaterialId::NONE,
                         };
-                        let count = o.items.len() as f32;
-                        let panel = Vec2::new(o.size.x, o.size.y * count + 4.0);
+                        let (at, panel) = o.popup_rect();
                         items.push((
                             pkey,
-                            popup_item(
-                                quad(panel, Vec2::new(0.0, o.size.y)),
-                                o.popup_color,
-                                DrawShape::Rect,
-                            ),
+                            popup_item(quad(panel, at), o.popup_color, DrawShape::Rect),
                         ));
                         for (i, (pos, size)) in o.item_rects().enumerate() {
                             if i as i32 == o.highlighted {
