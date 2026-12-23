@@ -314,6 +314,13 @@ impl Textures {
         self.sizes.get(id.0 as usize).copied()
     }
 
+    /// Notes the size of a texture that something else than an upload fills.
+    pub(crate) fn set_size(&mut self, id: TextureId, width: u32, height: u32) {
+        if let Some(size) = self.sizes.get_mut(id.0 as usize) {
+            *size = (width, height);
+        }
+    }
+
     /// Hands pending uploads to the renderer.
     pub fn take_pending(&mut self) -> Vec<TextureUpload> {
         std::mem::take(&mut self.pending)

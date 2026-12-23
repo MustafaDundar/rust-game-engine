@@ -111,6 +111,48 @@ pub struct DrawList {
     pub materials: crate::RenderMaterials,
     /// Seconds since the game started (shaders' `time`).
     pub time: f32,
+    /// Other scenes, to draw into textures before this one (see
+    /// [`crate::SceneTree::draw_scene`]).
+    pub scene_textures: Vec<SceneTexture>,
+}
+
+/// A picture of another scene tree, for a texture of this one.
+#[derive(Clone, Debug)]
+pub struct SceneTexture {
+    pub texture: TextureId,
+    /// Size of the picture in pixels.
+    pub size: (u32, u32),
+    /// Which scene tree `list` and `uploads` come from: their ids of textures
+    /// and materials belong to it.
+    pub source: u64,
+    pub list: DrawList,
+    pub uploads: Vec<crate::TextureUpload>,
+}
+
+/// The part of a scene to draw, instead of what its `Camera2D` shows.
+///
+/// Positions are those of the canvas: the world and, moved along with it, what
+/// is in `CanvasLayer`s, which covers the game's window from the origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasView {
+    /// Size of the picture, in units of the scene that shows it.
+    pub size: Vec2,
+    /// Pixels for each of those units (the window's scale factor).
+    pub scale: f32,
+    /// The canvas position shown in the middle.
+    pub center: Vec2,
+    pub zoom: f32,
+}
+
+impl CanvasView {
+    /// Maps canvas positions to positions in the picture.
+    pub fn transform(&self) -> Affine2 {
+        Affine2::from_scale_angle_translation(
+            Vec2::splat(self.zoom),
+            0.0,
+            self.size * 0.5 - self.center * self.zoom,
+        )
+    }
 }
 
 /// What lights the world: each world pixel is its color times

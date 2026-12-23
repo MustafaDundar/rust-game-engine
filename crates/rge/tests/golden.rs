@@ -217,6 +217,16 @@ const LIGHT_MODES: Golden = Golden {
     input: |_, _| {},
 };
 
+/// A lit scene with a HUD, zoomed, in a texture beside this scene's controls.
+const SCENE_IN_TEXTURE: Golden = Golden {
+    name: "scene_in_texture",
+    config: scenes::plain,
+    setup: scenes::scene_in_texture,
+    size: (480, 320),
+    frames: 1,
+    input: |_, _| {},
+};
+
 #[test]
 fn shapes() {
     check(&SHAPES);
@@ -230,6 +240,11 @@ fn bars() {
 #[test]
 fn light_modes() {
     check(&LIGHT_MODES);
+}
+
+#[test]
+fn scene_in_texture() {
+    check(&SCENE_IN_TEXTURE);
 }
 
 #[test]
@@ -277,7 +292,7 @@ fn small_changes_are_noticed() {
             change(m);
         }
     }
-    let changes: [(&Golden, &str, Change); 18] = [
+    let changes: [(&Golden, &str, Change); 19] = [
         (&UI, "text one pixel to the right", |list| {
             for i in &mut list.items {
                 // Glyphs: textured quads of the font atlas.
@@ -354,6 +369,10 @@ fn small_changes_are_noticed() {
                 clip[0] -= 50.0 / 2.25;
                 clip[2] -= 50.0 / 2.25;
             }
+        }),
+        (&SCENE_IN_TEXTURE, "the scene's lamp is out", |list| {
+            let scene = &mut list.scene_textures[0].list;
+            scene.lighting.as_mut().expect("has lights").lights.clear();
         }),
         (&LIGHT_MODES, "nothing is Unshaded", |list| {
             materials(list, |m| {

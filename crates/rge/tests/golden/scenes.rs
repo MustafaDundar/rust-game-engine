@@ -3,7 +3,7 @@
 
 use rge::prelude::*;
 use rge::rge_core::{
-    BlendMode, Image, LightMode, LineCap, LineJoint, Material, StretchAspect, StyleBox,
+    BlendMode, CanvasView, Image, LightMode, LineCap, LineJoint, Material, StretchAspect, StyleBox,
 };
 use rge::{AppConfig, ContentScale};
 
@@ -155,6 +155,40 @@ pub fn bars(tree: &mut SceneTree) {
             list.with_position(vec2(14.0, 12.0)),
             Node::label("Title", "Letterbox", 18.0, Color::WHITE).with_position(vec2(120.0, 24.0)),
         ]),
+    ] {
+        tree.add_child(root, node);
+    }
+}
+
+/// The scene of [`bars`] as a picture in this one, whose controls keep their
+/// own colors, font and size.
+pub fn scene_in_texture(tree: &mut SceneTree) {
+    tree.clear_color = Color::hex(0x2e3440);
+    let mut scene = SceneTree::new();
+    bars(&mut scene);
+    scene.set_window_size(vec2(240.0, 160.0), 1.0);
+    scene.refresh();
+    let size = vec2(330.0, 270.0);
+    let texture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
+    tree.draw_scene(
+        texture,
+        &mut scene,
+        CanvasView {
+            size,
+            scale: 1.0,
+            center: vec2(110.0, 80.0),
+            zoom: 1.7,
+        },
+    );
+    let root = tree.root();
+    for node in [
+        Node::sprite("View", texture, size).with_position(vec2(175.0, 160.0)),
+        Node::label("Caption", "Around the view", 16.0, Color::WHITE)
+            .with_position(vec2(350.0, 40.0)),
+        Node::button("Button", "Button", vec2(110.0, 32.0)).with_position(vec2(355.0, 80.0)),
+        // Over a corner of the picture.
+        Node::rect("Handle", vec2(24.0, 24.0), Color::hex(0xbf616a))
+            .with_position(vec2(328.0, 283.0)),
     ] {
         tree.add_child(root, node);
     }

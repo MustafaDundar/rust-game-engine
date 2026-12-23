@@ -268,6 +268,78 @@ struct Readback {
     bgra: bool,
 }
 
+/// What the renderer keeps for one scene tree: ids of textures, shaders and
+/// materials only mean something within it.
+struct Canvas {
+    /// The scene tree (0 for the one in the window).
+    source: u64,
+    /// Material shaders by id (`None`: it failed to compile; drawn plainly).
+    shader_modules: HashMap<rge_core::ShaderId, Option<wgpu::ShaderModule>>,
+    /// Pipelines by (shader, blend mode).
+    material_pipelines:
+        HashMap<(Option<rge_core::ShaderId>, rge_core::BlendMode), wgpu::RenderPipeline>,
+    /// Uniform blocks by material.
+    material_groups: HashMap<rge_core::MaterialId, (wgpu::Buffer, wgpu::BindGroup)>,
+    /// Lighting targets: the lit world and the light map.
+    light_targets: Option<LightTargets>,
+    /// Camera projection for world items.
+    world_globals: (wgpu::Buffer, wgpu::BindGroup),
+    /// Window-pixel projection for `CanvasLayer` items.
+    screen_globals: (wgpu::Buffer, wgpu::BindGroup),
+    /// Projection for copying the offscreen image to the window (viewport stretch mode).
+    blit_globals: (wgpu::Buffer, wgpu::BindGroup),
+    /// Viewport stretch mode: the game is drawn here, then scaled to the window.
+    offscreen: Option<Offscreen>,
+    textures: HashMap<TextureId, GpuTexture>,
+    instance_buffer: wgpu::Buffer,
+    instance_capacity: usize,
+    instances: Vec<Instance>,
+}
+
+impl Canvas {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, source: u64) -> Self {
+        let make_globals = |label: &str| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size_of::<Globals>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            (buffer, bind_group)
+        };
+        let instance_capacity = 1024;
+        Self {
+            source,
+            shader_modules: HashMap::new(),
+            material_pipelines: HashMap::new(),
+            material_groups: HashMap::new(),
+            light_targets: None,
+            world_globals: make_globals("rge world globals"),
+            screen_globals: make_globals("rge screen globals"),
+            blit_globals: make_globals("rge blit globals"),
+            offscreen: None,
+            textures: HashMap::new(),
+            instance_buffer: Renderer::create_instance_buffer(device, instance_capacity),
+            instance_capacity,
+            instances: Vec::new(),
+        }
+    }
+}
+
+/// A texture another scene is drawn into.
+struct View {
+    canvas: Canvas,
+    texture: wgpu::Texture,
+}
+
 pub struct Renderer {
     instance: wgpu::Instance,
     /// `None` while the app is suspended (Android destroys the window surface).
@@ -294,33 +366,17 @@ pub struct Renderer {
     normal_pipeline: wgpu::RenderPipeline,
     pipeline_layout: wgpu::PipelineLayout,
     base_shader: wgpu::ShaderModule,
-    /// Material shaders by id (`None`: it failed to compile; drawn plainly).
-    shader_modules: HashMap<rge_core::ShaderId, Option<wgpu::ShaderModule>>,
-    /// Pipelines by (shader, blend mode).
-    material_pipelines:
-        HashMap<(Option<rge_core::ShaderId>, rge_core::BlendMode), wgpu::RenderPipeline>,
     material_layout: wgpu::BindGroupLayout,
-    /// Uniform blocks by material.
-    material_groups: HashMap<rge_core::MaterialId, (wgpu::Buffer, wgpu::BindGroup)>,
     /// Bound for items without a material.
     no_material: wgpu::BindGroup,
-    /// Lighting targets: the lit world and the light map.
-    light_targets: Option<LightTargets>,
-    /// Camera projection for world items.
-    world_globals: (wgpu::Buffer, wgpu::BindGroup),
-    /// Window-pixel projection for `CanvasLayer` items.
-    screen_globals: (wgpu::Buffer, wgpu::BindGroup),
-    /// Projection for copying the offscreen image to the window (viewport stretch mode).
-    blit_globals: (wgpu::Buffer, wgpu::BindGroup),
-    /// Viewport stretch mode: the game is drawn here, then scaled to the window.
-    offscreen: Option<Offscreen>,
+    globals_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
-    textures: HashMap<TextureId, GpuTexture>,
-    instance_buffer: wgpu::Buffer,
-    instance_capacity: usize,
-    instances: Vec<Instance>,
+    /// What the list being drawn uses.
+    canvas: Canvas,
+    /// The same for the scenes drawn into textures.
+    views: HashMap<TextureId, View>,
 }
 
 impl Renderer {
@@ -517,27 +573,6 @@ impl Renderer {
             ],
         });
 
-        let make_globals = |label: &str| {
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: size_of::<Globals>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &globals_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
-            });
-            (buffer, bind_group)
-        };
-        let world_globals = make_globals("rge world globals");
-        let screen_globals = make_globals("rge screen globals");
-        let blit_globals = make_globals("rge blit globals");
-
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rge material layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -671,9 +706,7 @@ impl Renderer {
         let linear_sampler = make_sampler(wgpu::FilterMode::Linear, "rge linear sampler");
         let nearest_sampler = make_sampler(wgpu::FilterMode::Nearest, "rge nearest sampler");
 
-        let instance_capacity = 1024;
-        let instance_buffer = Self::create_instance_buffer(&device, instance_capacity);
-
+        let canvas = Canvas::new(&device, &globals_layout, 0);
         let mut renderer = Self {
             instance,
             surface,
@@ -692,25 +725,21 @@ impl Renderer {
             normal_pipeline,
             pipeline_layout,
             base_shader: shader,
-            shader_modules: HashMap::new(),
-            material_pipelines: HashMap::new(),
             material_layout,
-            material_groups: HashMap::new(),
             no_material,
-            light_targets: None,
-            world_globals,
-            screen_globals,
-            blit_globals,
-            offscreen: None,
             texture_layout,
             linear_sampler,
             nearest_sampler,
-            textures: HashMap::new(),
-            instance_buffer,
-            instance_capacity,
-            instances: Vec::new(),
+            canvas,
+            views: HashMap::new(),
+            globals_layout,
         };
-        renderer.upload_texture(&TextureUpload {
+        renderer.upload_white();
+        renderer
+    }
+
+    fn upload_white(&mut self) {
+        self.upload_texture(&TextureUpload {
             id: TextureId::WHITE,
             width: 1,
             height: 1,
@@ -718,7 +747,78 @@ impl Renderer {
             pixelated: false,
             linear: false,
         });
-        renderer
+    }
+
+    /// Draws another scene into a texture that this frame's items can show.
+    fn render_view(&mut self, v: &rge_core::SceneTexture) {
+        let most = self.device.limits().max_texture_dimension_2d;
+        let (width, height) = (v.size.0.clamp(1, most), v.size.1.clamp(1, most));
+        let old = self.views.remove(&v.texture);
+        let mut view = match old {
+            Some(old) if old.canvas.source == v.source => old,
+            _ => {
+                let canvas = Canvas::new(&self.device, &self.globals_layout, v.source);
+                let texture = self.create_view_texture(v.texture, width, height);
+                let mut view = View { canvas, texture };
+                std::mem::swap(&mut self.canvas, &mut view.canvas);
+                self.upload_white();
+                std::mem::swap(&mut self.canvas, &mut view.canvas);
+                view
+            }
+        };
+        if (view.texture.width(), view.texture.height()) != (width, height) {
+            view.texture = self.create_view_texture(v.texture, width, height);
+        }
+        std::mem::swap(&mut self.canvas, &mut view.canvas);
+        for u in &v.uploads {
+            self.upload_texture(u);
+        }
+        let capture = std::mem::take(&mut self.capture);
+        let texture = view.texture.clone();
+        self.draw_frame(&v.list, &texture, true);
+        self.capture = capture;
+        std::mem::swap(&mut self.canvas, &mut view.canvas);
+        self.views.insert(v.texture, view);
+    }
+
+    fn create_view_texture(&mut self, id: TextureId, width: u32, height: u32) -> wgpu::Texture {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rge scene texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rge scene texture"),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
+                },
+            ],
+        });
+        self.canvas.textures.insert(
+            id,
+            GpuTexture {
+                _texture: texture.clone(),
+                bind_group,
+            },
+        );
+        texture
     }
 
     /// The graphics adapter in use, such as `llvmpipe (LLVM 20.1.2, 256 bits)
@@ -783,7 +883,7 @@ impl Renderer {
         blend: rge_core::BlendMode,
     ) {
         let shader = shader.filter(|id| {
-            if !self.shader_modules.contains_key(id) {
+            if !self.canvas.shader_modules.contains_key(id) {
                 let module = materials.shaders.get(id.0 as usize).and_then(|s| {
                     let source = material_wgsl(s);
                     match validate_wgsl(&source) {
@@ -803,15 +903,19 @@ impl Renderer {
                         }
                     }
                 });
-                self.shader_modules.insert(*id, module);
+                self.canvas.shader_modules.insert(*id, module);
             }
-            self.shader_modules[id].is_some()
+            self.canvas.shader_modules[id].is_some()
         });
-        if self.material_pipelines.contains_key(&(shader, blend)) {
+        if self
+            .canvas
+            .material_pipelines
+            .contains_key(&(shader, blend))
+        {
             return;
         }
         let module = match shader {
-            Some(id) => self.shader_modules[&id].as_ref().expect("filtered"),
+            Some(id) => self.canvas.shader_modules[&id].as_ref().expect("filtered"),
             None => &self.base_shader,
         };
         let pipeline = self
@@ -841,7 +945,9 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             });
-        self.material_pipelines.insert((shader, blend), pipeline);
+        self.canvas
+            .material_pipelines
+            .insert((shader, blend), pipeline);
     }
 
     /// The (shader, blend) key a material draws with; shaders that failed
@@ -853,8 +959,12 @@ impl Renderer {
     ) -> (Option<rge_core::ShaderId>, rge_core::BlendMode) {
         match materials.get(id) {
             Some(m) => (
-                m.shader
-                    .filter(|s| self.shader_modules.get(s).is_some_and(Option::is_some)),
+                m.shader.filter(|s| {
+                    self.canvas
+                        .shader_modules
+                        .get(s)
+                        .is_some_and(Option::is_some)
+                }),
                 m.blend_mode,
             ),
             None => (None, rge_core::BlendMode::Mix),
@@ -872,7 +982,7 @@ impl Renderer {
         }
         let device = &self.device;
         let layout = &self.material_layout;
-        let (buffer, _) = self.material_groups.entry(id).or_insert_with(|| {
+        let (buffer, _) = self.canvas.material_groups.entry(id).or_insert_with(|| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("rge material uniforms"),
                 size: MATERIAL_BLOCK,
@@ -942,7 +1052,7 @@ impl Renderer {
         if batches.is_empty() {
             return draw_calls;
         }
-        pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+        pass.set_vertex_buffer(0, self.canvas.instance_buffer.slice(..));
         pass.set_bind_group(2, light, &[]);
         for &((texture, screen_space, clip, material), start, end) in batches {
             let [x, y, w, h] =
@@ -951,17 +1061,22 @@ impl Renderer {
                 continue;
             }
             let key = self.pipeline_key(materials, material);
-            let pipeline = self.material_pipelines.get(&key).unwrap_or(&self.pipeline);
+            let pipeline = self
+                .canvas
+                .material_pipelines
+                .get(&key)
+                .unwrap_or(&self.pipeline);
             pass.set_pipeline(pipeline);
             pass.set_scissor_rect(x, y, w, h);
             let globals = if screen_space {
-                &self.screen_globals.1
+                &self.canvas.screen_globals.1
             } else {
-                &self.world_globals.1
+                &self.canvas.world_globals.1
             };
             pass.set_bind_group(0, globals, &[]);
-            pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
+            pass.set_bind_group(1, &self.canvas.textures[&texture].bind_group, &[]);
             let group = self
+                .canvas
                 .material_groups
                 .get(&material)
                 .map_or(&self.no_material, |(_, g)| g);
@@ -974,13 +1089,18 @@ impl Renderer {
 
     /// Binds the groups the sprite shader needs but a light pass does not use.
     fn bind_unused(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_bind_group(2, &self.textures[&TextureId::WHITE].bind_group, &[]);
+        pass.set_bind_group(2, &self.canvas.textures[&TextureId::WHITE].bind_group, &[]);
         pass.set_bind_group(3, &self.no_material, &[]);
     }
 
     /// (Re)creates the offscreen target used by the viewport stretch mode.
     fn ensure_offscreen(&mut self, size: (u32, u32)) {
-        if self.offscreen.as_ref().is_some_and(|o| o.size == size) {
+        if self
+            .canvas
+            .offscreen
+            .as_ref()
+            .is_some_and(|o| o.size == size)
+        {
             return;
         }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -1013,7 +1133,7 @@ impl Renderer {
                 },
             ],
         });
-        self.offscreen = Some(Offscreen {
+        self.canvas.offscreen = Some(Offscreen {
             size,
             view,
             bind_group,
@@ -1063,10 +1183,15 @@ impl Renderer {
     }
 
     fn ensure_light_targets(&mut self, size: (u32, u32)) {
-        if self.light_targets.as_ref().is_some_and(|t| t.size == size) {
+        if self
+            .canvas
+            .light_targets
+            .as_ref()
+            .is_some_and(|t| t.size == size)
+        {
             return;
         }
-        self.light_targets = Some(LightTargets {
+        self.canvas.light_targets = Some(LightTargets {
             size,
             light: self.create_target(size, "rge light map"),
             scratch: self.create_target(size, "rge shadowed light"),
@@ -1187,7 +1312,7 @@ impl Renderer {
                 },
             ],
         });
-        self.textures.insert(
+        self.canvas.textures.insert(
             upload.id,
             GpuTexture {
                 _texture: texture,
@@ -1199,11 +1324,26 @@ impl Renderer {
     /// Draws one frame. `textures` are uploaded first.
     pub fn render(&mut self, list: &DrawList, textures: Vec<TextureUpload>) {
         for upload in &textures {
+            self.views.remove(&upload.id);
             self.upload_texture(upload);
         }
+        // Before looking for a frame: there is none while the window is
+        // hidden, and these scenes are not drawn again for the next one.
+        let mut view_draw_calls = 0;
+        for v in &list.scene_textures {
+            self.render_view(v);
+            view_draw_calls += self.draw_calls;
+        }
+        self.draw_window(list);
+        self.draw_calls += view_draw_calls;
+    }
+
+    /// Draws `list` into the window or the headless texture.
+    fn draw_window(&mut self, list: &DrawList) {
+        self.draw_calls = 0;
 
         if let Some(texture) = self.headless.clone() {
-            if let Some(readback) = self.draw_frame(list, &texture) {
+            if let Some(readback) = self.draw_frame(list, &texture, false) {
                 self.captured = self.read_frame(readback);
             }
             return;
@@ -1227,7 +1367,7 @@ impl Renderer {
                 return;
             }
         };
-        let readback = self.draw_frame(list, &frame.texture);
+        let readback = self.draw_frame(list, &frame.texture, false);
         self.queue.present(frame);
         if let Some(readback) = readback {
             self.captured = self.read_frame(readback);
@@ -1249,8 +1389,15 @@ impl Renderer {
     }
 
     /// Records and submits the passes that draw `list` into `target`: the
-    /// window's next frame or the headless texture.
-    fn draw_frame(&mut self, list: &DrawList, target: &wgpu::Texture) -> Option<Readback> {
+    /// window's next frame, the headless texture or, for a scene shown by
+    /// others, its texture. That one has to be `opaque` afterwards: some blend
+    /// modes leave holes in its alpha, which a window ignores.
+    fn draw_frame(
+        &mut self,
+        list: &DrawList,
+        target: &wgpu::Texture,
+        opaque: bool,
+    ) -> Option<Readback> {
         let mut draw_calls = 0;
         let view = target.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.target_format),
@@ -1263,7 +1410,7 @@ impl Renderer {
         let render_size = stretch.render_size.map(|s| (s.x.max(1), s.y.max(1)));
         let blit_size = render_size.map_or(Vec2::ONE, |(w, h)| Vec2::new(w as f32, h as f32));
         // Where the game lands in the window, in surface pixels.
-        let surface_px = Vec2::new(self.config.width as f32, self.config.height as f32);
+        let surface_px = Vec2::new(target.width() as f32, target.height() as f32);
         let to_surface = surface_px / stretch.window.max(Vec2::ONE);
         let rect_min = (stretch.screen_offset * to_surface).clamp(Vec2::ZERO, surface_px - 1.0);
         let rect_size = (stretch.screen_size * to_surface).clamp(Vec2::ONE, surface_px - rect_min);
@@ -1302,9 +1449,9 @@ impl Renderer {
             .as_ref()
             .map_or([1.0; 4], |l| l.ambient.to_linear());
         for (globals, (min, max)) in [
-            (&self.world_globals.0, (min, max)),
-            (&self.screen_globals.0, (Vec2::ZERO, list.viewport)),
-            (&self.blit_globals.0, (Vec2::ZERO, blit_size)),
+            (&self.canvas.world_globals.0, (min, max)),
+            (&self.canvas.screen_globals.0, (Vec2::ZERO, list.viewport)),
+            (&self.canvas.blit_globals.0, (Vec2::ZERO, blit_size)),
         ] {
             self.queue.write_buffer(
                 globals,
@@ -1320,7 +1467,7 @@ impl Renderer {
 
         // Build instances and batches of consecutive items that share a texture,
         // a coordinate space, a clip rectangle and a material.
-        self.instances.clear();
+        self.canvas.instances.clear();
         let mut batches: Vec<Batch> = Vec::new();
         let lighting = list.lighting.as_ref();
         let push = |instances: &mut Vec<Instance>,
@@ -1366,8 +1513,13 @@ impl Renderer {
                 flags |= 4;
                 any_normals = true;
             }
-            let texture = push(&mut self.instances, item, &self.textures, flags);
-            let index = (self.instances.len() - 1) as u32;
+            let texture = push(
+                &mut self.canvas.instances,
+                item,
+                &self.canvas.textures,
+                flags,
+            );
+            let index = (self.canvas.instances.len() - 1) as u32;
             let key = (
                 texture,
                 item.screen_space,
@@ -1415,9 +1567,9 @@ impl Renderer {
                 if l.shadows.iter().any(|s| s.light == i) {
                     continue;
                 }
-                let texture = push(&mut self.instances, item, &self.textures, 8);
-                let index = (self.instances.len() - 1) as u32;
-                self.instances[index as usize].extra = light_extra(l, i);
+                let texture = push(&mut self.canvas.instances, item, &self.canvas.textures, 8);
+                let index = (self.canvas.instances.len() - 1) as u32;
+                self.canvas.instances[index as usize].extra = light_extra(l, i);
                 light_batches.push((
                     (texture, false, None, rge_core::MaterialId::NONE),
                     index,
@@ -1428,13 +1580,13 @@ impl Renderer {
                 let Some(item) = l.lights.get(shadow.light) else {
                     continue;
                 };
-                let texture = push(&mut self.instances, item, &self.textures, 8);
-                let light = (self.instances.len() - 1) as u32;
-                self.instances[light as usize].extra = light_extra(l, shadow.light);
+                let texture = push(&mut self.canvas.instances, item, &self.canvas.textures, 8);
+                let light = (self.canvas.instances.len() - 1) as u32;
+                self.canvas.instances[light as usize].extra = light_extra(l, shadow.light);
                 for t in &shadow.triangles {
-                    push(&mut self.instances, t, &self.textures, 0);
+                    push(&mut self.canvas.instances, t, &self.canvas.textures, 0);
                 }
-                let triangles = light + 1..self.instances.len() as u32;
+                let triangles = light + 1..self.canvas.instances.len() as u32;
                 // Shadowed pixels keep this fraction of the light (per channel):
                 // shadow_color (its alpha the strength) over the light's color.
                 let lc = item.color.to_linear();
@@ -1462,8 +1614,8 @@ impl Renderer {
                 let at =
                     (shadow.origin - list.camera_center) * list.camera_zoom + list.viewport * 0.5;
                 let at = at / list.viewport.max(Vec2::ONE);
-                let compose = self.instances.len() as u32;
-                self.instances.push(Instance {
+                let compose = self.canvas.instances.len() as u32;
+                self.canvas.instances.push(Instance {
                     basis: [list.viewport.x, 0.0, 0.0, list.viewport.y],
                     translation: [0.0, 0.0],
                     shape,
@@ -1476,13 +1628,14 @@ impl Renderer {
             }
         }
         // One extra quad: the background behind black bars (canvas_items mode)
-        // or the scaled offscreen image (viewport mode).
-        let extra = self.instances.len() as u32;
+        // or the scaled offscreen image (viewport mode), or alpha 1 everywhere.
+        let extra = self.canvas.instances.len() as u32;
         let (extra_size, extra_color) = match render_size {
             Some(_) => (blit_size, [1.0; 4]),
+            None if opaque => (list.viewport, [1.0; 4]),
             None => (list.viewport, list.clear_color.to_linear()),
         };
-        self.instances.push(Instance {
+        self.canvas.instances.push(Instance {
             basis: [extra_size.x, 0.0, 0.0, extra_size.y],
             translation: [0.0, 0.0],
             shape: 0,
@@ -1492,15 +1645,15 @@ impl Renderer {
             extra: [0.0; 4],
         });
 
-        if self.instances.len() > self.instance_capacity {
-            self.instance_capacity = self.instances.len().next_power_of_two();
-            self.instance_buffer =
-                Self::create_instance_buffer(&self.device, self.instance_capacity);
+        if self.canvas.instances.len() > self.canvas.instance_capacity {
+            self.canvas.instance_capacity = self.canvas.instances.len().next_power_of_two();
+            self.canvas.instance_buffer =
+                Self::create_instance_buffer(&self.device, self.canvas.instance_capacity);
         }
         self.queue.write_buffer(
-            &self.instance_buffer,
+            &self.canvas.instance_buffer,
             0,
-            bytemuck::cast_slice(&self.instances),
+            bytemuck::cast_slice(&self.canvas.instances),
         );
 
         let clear = |c: [f32; 4]| wgpu::Color {
@@ -1519,7 +1672,7 @@ impl Renderer {
         // ---- lighting: the light map, then the world multiplied by it ----
         if let Some(l) = lighting {
             self.ensure_light_targets(game_size);
-            let targets = self.light_targets.as_ref().expect("created above");
+            let targets = self.canvas.light_targets.as_ref().expect("created above");
             // The normal buffer: "no normal map" everywhere, then the normals
             // of normal-mapped items (and what covers them), in draw order.
             let flat = wgpu::Color {
@@ -1531,8 +1684,8 @@ impl Renderer {
             let mut pass = Self::begin_pass(&mut encoder, &targets.normal.view, flat);
             if any_normals {
                 pass.set_pipeline(&self.normal_pipeline);
-                pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-                pass.set_bind_group(0, &self.world_globals.1, &[]);
+                pass.set_vertex_buffer(0, self.canvas.instance_buffer.slice(..));
+                pass.set_bind_group(0, &self.canvas.world_globals.1, &[]);
                 pass.set_bind_group(3, &self.no_material, &[]);
                 for &((texture, screen_space, clip, _), start, end) in &batches {
                     if screen_space {
@@ -1545,10 +1698,10 @@ impl Renderer {
                     pass.set_scissor_rect(x, y, w, h);
                     let normal = normal_maps.get(&texture).copied();
                     let normal = normal
-                        .filter(|n| self.textures.contains_key(n))
+                        .filter(|n| self.canvas.textures.contains_key(n))
                         .unwrap_or(TextureId::WHITE);
-                    pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
-                    pass.set_bind_group(2, &self.textures[&normal].bind_group, &[]);
+                    pass.set_bind_group(1, &self.canvas.textures[&texture].bind_group, &[]);
+                    pass.set_bind_group(2, &self.canvas.textures[&normal].bind_group, &[]);
                     pass.draw(0..6, start..end);
                     draw_calls += 1;
                 }
@@ -1559,12 +1712,12 @@ impl Renderer {
             let half = [ambient[0] * 0.5, ambient[1] * 0.5, ambient[2] * 0.5, 1.0];
             let mut pass = Self::begin_pass(&mut encoder, &targets.light.view, clear(half));
             pass.set_pipeline(&self.add_pipeline);
-            pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+            pass.set_vertex_buffer(0, self.canvas.instance_buffer.slice(..));
             self.bind_unused(&mut pass);
             pass.set_bind_group(2, &targets.normal.bind_group, &[]);
-            pass.set_bind_group(0, &self.world_globals.1, &[]);
+            pass.set_bind_group(0, &self.canvas.world_globals.1, &[]);
             for &((texture, _, _, _), start, end) in &light_batches {
-                pass.set_bind_group(1, &self.textures[&texture].bind_group, &[]);
+                pass.set_bind_group(1, &self.canvas.textures[&texture].bind_group, &[]);
                 pass.draw(0..6, start..end);
                 draw_calls += 1;
             }
@@ -1575,17 +1728,21 @@ impl Renderer {
             for (texture, light, triangles, compose) in &shadowed {
                 let transparent = wgpu::Color::TRANSPARENT;
                 let mut pass = Self::begin_pass(&mut encoder, &targets.scratch.view, transparent);
-                pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                pass.set_vertex_buffer(0, self.canvas.instance_buffer.slice(..));
                 self.bind_unused(&mut pass);
                 pass.set_bind_group(2, &targets.normal.bind_group, &[]);
-                pass.set_bind_group(0, &self.world_globals.1, &[]);
+                pass.set_bind_group(0, &self.canvas.world_globals.1, &[]);
                 pass.set_pipeline(&self.add_pipeline);
-                pass.set_bind_group(1, &self.textures[texture].bind_group, &[]);
+                pass.set_bind_group(1, &self.canvas.textures[texture].bind_group, &[]);
                 pass.draw(0..6, *light..light + 1);
                 draw_calls += 1;
                 if !triangles.is_empty() {
                     pass.set_pipeline(&self.shadow_pipeline);
-                    pass.set_bind_group(1, &self.textures[&TextureId::WHITE].bind_group, &[]);
+                    pass.set_bind_group(
+                        1,
+                        &self.canvas.textures[&TextureId::WHITE].bind_group,
+                        &[],
+                    );
                     pass.draw(0..6, triangles.clone());
                     draw_calls += 1;
                 }
@@ -1594,9 +1751,9 @@ impl Renderer {
                 let mut pass =
                     Self::begin_pass_with(&mut encoder, &targets.light.view, wgpu::LoadOp::Load);
                 pass.set_pipeline(&self.add_pipeline);
-                pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                pass.set_vertex_buffer(0, self.canvas.instance_buffer.slice(..));
                 self.bind_unused(&mut pass);
-                pass.set_bind_group(0, &self.screen_globals.1, &[]);
+                pass.set_bind_group(0, &self.canvas.screen_globals.1, &[]);
                 pass.set_bind_group(1, &targets.scratch.bind_group, &[]);
                 pass.draw(0..6, *compose..compose + 1);
                 draw_calls += 1;
@@ -1606,16 +1763,16 @@ impl Renderer {
             self.ensure_offscreen(size);
         }
         // Every item; lit ones read the light map.
-        let light_group = match (lighting, self.light_targets.as_ref()) {
+        let light_group = match (lighting, self.canvas.light_targets.as_ref()) {
             (Some(_), Some(t)) => &t.light.bind_group,
-            _ => &self.textures[&TextureId::WHITE].bind_group,
+            _ => &self.canvas.textures[&TextureId::WHITE].bind_group,
         };
         let draw_all = |pass: &mut wgpu::RenderPass<'_>, full: [u32; 4], offset: [u32; 2]| {
             self.draw_batches(pass, &batches, full, offset, &list.materials, light_group)
         };
 
         if render_size.is_some() {
-            let offscreen = self.offscreen.as_ref().expect("created above");
+            let offscreen = self.canvas.offscreen.as_ref().expect("created above");
             let mut pass = Self::begin_pass(
                 &mut encoder,
                 &offscreen.view,
@@ -1627,9 +1784,9 @@ impl Renderer {
             let mut pass = Self::begin_pass(&mut encoder, &view, black);
             pass.set_viewport(rect_min.x, rect_min.y, rect_size.x, rect_size.y, 0.0, 1.0);
             pass.set_pipeline(&self.pipeline);
-            pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+            pass.set_vertex_buffer(0, self.canvas.instance_buffer.slice(..));
             self.bind_unused(&mut pass);
-            pass.set_bind_group(0, &self.blit_globals.1, &[]);
+            pass.set_bind_group(0, &self.canvas.blit_globals.1, &[]);
             pass.set_bind_group(1, &offscreen.bind_group, &[]);
             pass.draw(0..6, extra..extra + 1);
             draw_calls += 1;
@@ -1643,16 +1800,26 @@ impl Renderer {
             pass.set_viewport(rect_min.x, rect_min.y, rect_size.x, rect_size.y, 0.0, 1.0);
             if bars {
                 pass.set_pipeline(&self.pipeline);
-                pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                pass.set_vertex_buffer(0, self.canvas.instance_buffer.slice(..));
                 self.bind_unused(&mut pass);
-                pass.set_bind_group(0, &self.screen_globals.1, &[]);
-                pass.set_bind_group(1, &self.textures[&TextureId::WHITE].bind_group, &[]);
+                pass.set_bind_group(0, &self.canvas.screen_globals.1, &[]);
+                pass.set_bind_group(1, &self.canvas.textures[&TextureId::WHITE].bind_group, &[]);
                 pass.draw(0..6, extra..extra + 1);
                 draw_calls += 1;
             }
             let origin = [rect_min.x.round() as u32, rect_min.y.round() as u32];
             let full = [origin[0], origin[1], game_size.0, game_size.1];
             draw_calls += draw_all(&mut pass, full, origin);
+        }
+        if opaque {
+            let mut pass = Self::begin_pass_with(&mut encoder, &view, wgpu::LoadOp::Load);
+            pass.set_pipeline(&self.shadow_pipeline);
+            pass.set_vertex_buffer(0, self.canvas.instance_buffer.slice(..));
+            self.bind_unused(&mut pass);
+            pass.set_bind_group(0, &self.canvas.screen_globals.1, &[]);
+            pass.set_bind_group(1, &self.canvas.textures[&TextureId::WHITE].bind_group, &[]);
+            pass.draw(0..6, extra..extra + 1);
+            draw_calls += 1;
         }
         let readback = self
             .capture

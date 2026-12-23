@@ -152,6 +152,12 @@ pub struct SceneTree {
     quit_requested: bool,
     auto_accept_quit: bool,
     close_requested: bool,
+    /// Tells scene trees apart (see [`crate::SceneTexture::source`]).
+    source: u64,
+    /// What to draw instead of the current camera's view, during `draw_list_in`.
+    canvas_view: Option<crate::CanvasView>,
+    /// Pictures of other scenes for the next frame.
+    scene_textures: Vec<crate::SceneTexture>,
     window_title: Option<String>,
     screenshot_requests: Vec<std::path::PathBuf>,
     /// Work done so far (see [`crate::Counters`]).
@@ -186,7 +192,11 @@ impl SceneTree {
             is_ready: true,
             queued_for_free: false,
         };
+        static TREES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            source: TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            canvas_view: None,
+            scene_textures: Vec::new(),
             slots: vec![Slot {
                 generation: 0,
                 node: Some(root_data),
@@ -1306,6 +1316,9 @@ impl SceneTree {
     }
 
     fn camera_view(&self) -> (Vec2, Vec2) {
+        if let Some(view) = self.canvas_view {
+            return (view.center, Vec2::splat(view.zoom));
+        }
         let cam = self.current_camera().and_then(|id| self.node(id));
         match cam.map(|n| (&n.kind, n.global.translation)) {
             Some((NodeKind::Camera2D(c), pos)) => (
@@ -1326,6 +1339,84 @@ impl SceneTree {
     /// The mouse position in world coordinates.
     pub fn global_mouse_position(&self) -> Vec2 {
         self.screen_to_world(self.input.mouse_position())
+    }
+
+    /// Applies themes, lays out containers, places path followers and updates
+    /// transforms, and removes nodes queued for it, without running anything:
+    /// no scripts, timers, animations or physics. For scenes that are only
+    /// shown, with [`Self::draw_scene`].
+    pub fn refresh(&mut self) {
+        self.flush_free();
+        self.update_themes();
+        self.update_layout();
+        self.update_path_follows();
+        self.update_transforms();
+    }
+
+    /// Draws another scene into `texture`, for example of a `Sprite2D`, which
+    /// keeps the picture until it is drawn again. Nothing of the scene runs or
+    /// acts here, and this one's camera and lights do not affect the picture.
+    /// The texture (one of `self.textures`) takes the picture's size.
+    ///
+    /// Pictures of still other scenes in that scene are not drawn.
+    pub fn draw_scene(
+        &mut self,
+        texture: crate::TextureId,
+        scene: &mut SceneTree,
+        view: crate::CanvasView,
+    ) {
+        let list = scene.draw_list_in(view);
+        let mut uploads = scene.textures.take_pending();
+        // This tree changes only from here on, so a panic above does it no harm.
+        let source = scene.source;
+        if let Some(i) = self
+            .scene_textures
+            .iter()
+            .position(|s| s.texture == texture)
+        {
+            // Never drawn, but what it would have uploaded is still needed.
+            let old = self.scene_textures.remove(i);
+            if old.source == source {
+                let superseded = |id| uploads.iter().any(|u| u.id == id);
+                let mut all = old.uploads;
+                all.retain(|u| !superseded(u.id));
+                all.append(&mut uploads);
+                uploads = all;
+            }
+        }
+        let size = (view.size * view.scale).round().max(Vec2::ONE);
+        let size = (size.x as u32, size.y as u32);
+        self.textures.set_size(texture, size.0, size.1);
+        self.scene_textures.push(crate::SceneTexture {
+            texture,
+            size,
+            source,
+            list,
+            uploads,
+        });
+    }
+
+    /// Like [`Self::draw_list`], for a chosen part of the scene rather than
+    /// what its camera shows in the window. Canvas layers move and zoom with
+    /// the world.
+    pub fn draw_list_in(&mut self, view: crate::CanvasView) -> DrawList {
+        let window = (self.viewport_size, self.stretch);
+        self.viewport_size = view.size;
+        self.stretch = crate::ContentScale::default().compute(view.size * view.scale, view.scale);
+        self.canvas_view = Some(view);
+        let mut list = self.draw_list();
+        self.canvas_view = None;
+        (self.viewport_size, self.stretch) = window;
+        let to_picture = view.transform();
+        for item in list.items.iter_mut().filter(|i| i.screen_space) {
+            item.transform = to_picture * item.transform;
+            if let Some([left, top, right, bottom]) = item.clip {
+                let a = to_picture.transform_point2(Vec2::new(left, top));
+                let b = to_picture.transform_point2(Vec2::new(right, bottom));
+                item.clip = Some([a.x, a.y, b.x, b.y]);
+            }
+        }
+        list
     }
 
     /// Builds the list of quads to draw this frame, sorted back to front.
@@ -1584,7 +1675,7 @@ impl SceneTree {
                     let ts = &t.tile_set;
                     let size = t.tile_size();
                     // Only draw cells inside the visible rectangle.
-                    let (vmin, vmax) = if ctx.screen {
+                    let (vmin, vmax) = if ctx.screen && self.canvas_view.is_none() {
                         (Vec2::ZERO, self.viewport_size)
                     } else {
                         let half = self.viewport_size * 0.5 / camera_zoom;
@@ -2682,6 +2773,7 @@ impl SceneTree {
             }),
             materials: self.materials.snapshot(),
             time: self.time as f32,
+            scene_textures: std::mem::take(&mut self.scene_textures),
         }
     }
 
@@ -3143,7 +3235,14 @@ impl SceneTree {
             return 1.0; // viewport mode renders at the base size
         }
         let scale = self.stretch.screen_size / self.stretch.viewport.max(Vec2::ONE);
-        ((scale.x.min(scale.y) * 4.0).round() / 4.0).clamp(0.5, 4.0)
+        let scale = scale.x.min(scale.y);
+        if let Some(view) = self.canvas_view {
+            // Zooming has more steps to go through: each is half as many
+            // pixels more, and glyphs are drawn a little larger or smaller.
+            let steps = ((scale * view.zoom).max(1e-3).log2() * 2.0).round();
+            return (steps * 0.5).exp2().clamp(0.25, 4.0);
+        }
+        ((scale * 4.0).round() / 4.0).clamp(0.5, 4.0)
     }
 
     /// Called by the platform layer with the mouse position in physical window
