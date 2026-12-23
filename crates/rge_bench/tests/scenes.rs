@@ -45,14 +45,16 @@ fn nodes_idle_or_move() {
     assert_eq!(before.len(), 250);
     let (c, _) = play(&mut tree, 3);
     assert_eq!(positions(&tree), before);
-    // Whole walks over the root, three groups and 250 nodes.
-    assert_eq!(c.nodes_visited % 254, 0);
+    // Only the draw list walks over the root, three groups and 250 nodes.
+    assert_eq!(c.nodes_visited, 254);
+    assert_eq!((c.transforms_updated, c.transforms_walked), (0, 0));
     assert_eq!((c.pairs_tested, c.draw_items), (0, 0));
 
     let mut tree = scenes::moving_nodes(250);
     let before = positions(&tree);
-    play(&mut tree, 3);
+    let (c, _) = play(&mut tree, 3);
     assert!(positions(&tree).iter().zip(&before).all(|(a, b)| a != b));
+    assert_eq!((c.transforms_updated, c.transforms_walked), (250, 0));
 }
 
 #[test]
