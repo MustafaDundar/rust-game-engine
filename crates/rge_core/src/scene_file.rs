@@ -1698,6 +1698,7 @@ impl PackedScene {
                 }
             };
             add(&d.texture);
+            add(&d.normal_map);
             add(&d.font);
             add(&d.title_font);
             let mut items: Vec<&TreeItemDesc> = d.tree_items.iter().collect();
@@ -1735,7 +1736,21 @@ impl PackedScene {
 
     /// Builds a [`Node`] tree ready for `SceneTree::add_child`, loading assets and creating scripts.
     pub fn instantiate(&self, tree: &mut SceneTree) -> Result<Node, SceneError> {
-        build(&self.root, tree, &self.base_dir, &mut Vec::new())
+        build(&self.root, tree, &self.base_dir, &mut Building::default())
+    }
+
+    /// Like [`Self::instantiate`], but builds what it can and returns the
+    /// problems beside it, for tools that show unfinished scenes. A node whose
+    /// type is unknown or whose files are missing keeps its name, transform and
+    /// children (as a `Node2D` if nothing else is possible).
+    pub fn instantiate_lenient(&self, tree: &mut SceneTree) -> (Node, Vec<SceneProblem>) {
+        let mut state = Building {
+            problems: Some(Vec::new()),
+            ..Building::default()
+        };
+        let node = build(&self.root, tree, &self.base_dir, &mut state)
+            .expect("problems are noted, not returned");
+        (node, state.problems.unwrap_or_default())
     }
 
     /// Captures the live subtree at `id` as a scene. Asset paths are written relative to `base_dir`.
@@ -1791,11 +1806,46 @@ impl SceneTree {
 // File -> Node
 // ---------------------------------------------------------------------------
 
+/// What went wrong with one node of a scene
+/// (see [`PackedScene::instantiate_lenient`]).
+#[derive(Debug)]
+pub struct SceneProblem {
+    /// Child indexes leading from the scene's root to the node, in the scene
+    /// file. For a node inside an instanced scene, those of the instance.
+    pub path: Vec<usize>,
+    pub error: SceneError,
+}
+
+/// The state of building one scene.
+#[derive(Default)]
+struct Building {
+    /// The instanced files being built, to notice a scene inside itself.
+    files: Vec<PathBuf>,
+    /// Problems so far. `None`: the first one ends the building.
+    problems: Option<Vec<SceneProblem>>,
+    /// Child indexes of the node being built.
+    path: Vec<usize>,
+}
+
+impl Building {
+    /// Notes the problem, or returns it if problems are not accepted.
+    fn report(&mut self, error: SceneError) -> Result<(), SceneError> {
+        let Some(problems) = &mut self.problems else {
+            return Err(error);
+        };
+        problems.push(SceneProblem {
+            path: self.path.clone(),
+            error,
+        });
+        Ok(())
+    }
+}
+
 fn build(
     desc: &NodeDesc,
     tree: &mut SceneTree,
     base: &Path,
-    stack: &mut Vec<PathBuf>,
+    state: &mut Building,
 ) -> Result<Node, SceneError> {
     let name = if desc.name.is_empty() {
         "Node"
@@ -1803,21 +1853,26 @@ fn build(
         &desc.name
     };
     let mut node = match &desc.instance {
-        Some(file) => {
-            let path = base.join(file);
-            if stack.contains(&path) {
-                return Err(SceneError::Recursive(path));
+        Some(file) => match instance(base.join(file), tree, state) {
+            Ok(mut inner) => {
+                if !desc.name.is_empty() {
+                    inner.name = desc.name.clone();
+                }
+                inner
             }
-            let sub = PackedScene::load(&path)?;
-            stack.push(path);
-            let mut inner = build(&sub.root, tree, &sub.base_dir, stack)?;
-            stack.pop();
-            if !desc.name.is_empty() {
-                inner.name = desc.name.clone();
+            Err(e) => {
+                state.report(e)?;
+                Node::new(name, NodeKind::Node2D)
             }
-            inner
-        }
-        None => Node::new(name, kind(desc, tree, base)?),
+        },
+        None => match kind(desc, tree, base) {
+            Ok(kind) => Node::new(name, kind),
+            Err(e) => {
+                state.report(e)?;
+                let kind = kind(&without_files(desc), tree, base);
+                Node::new(name, kind.unwrap_or(NodeKind::Node2D))
+            }
+        },
     };
 
     if let Some(p) = desc.position {
@@ -1842,14 +1897,10 @@ fn build(
         );
         if let Some(file) = &m.shader {
             let path = base.join(file);
-            let id = tree
-                .materials
-                .load_shader(&path)
-                .map_err(|message| SceneError::Asset {
-                    path: path.clone(),
-                    message,
-                })?;
-            material.shader = Some(id);
+            match tree.materials.load_shader(&path) {
+                Ok(id) => material.shader = Some(id),
+                Err(message) => state.report(SceneError::Asset { path, message })?,
+            }
         }
         for (k, v) in &m.params {
             let mut value = [0.0; 4];
@@ -1864,14 +1915,19 @@ fn build(
         node.use_parent_material = u;
     }
     if let Some(file) = &desc.theme {
-        let id = tree.load_theme(base.join(file))?;
-        node = node.with_theme(id);
+        match tree.load_theme(base.join(file)) {
+            Ok(id) => node = node.with_theme(id),
+            Err(e) => state.report(e)?,
+        }
     }
     if let Some(v) = &desc.theme_type_variation {
         node = node.with_theme_type_variation(v);
     }
     for (name, item) in &desc.theme_overrides {
-        node = node.with_theme_override(name, item.to_value(name, &desc.name)?);
+        match item.to_value(name, &desc.name) {
+            Ok(value) => node = node.with_theme_override(name, value),
+            Err(e) => state.report(e)?,
+        }
     }
     if let Some(a) = desc.anchor {
         node.anchor = Some(v2(a));
@@ -1881,23 +1937,64 @@ fn build(
         node.meta.insert(k.clone(), v.into());
     }
     if let Some(script) = &desc.script {
-        let s = tree
-            .scripts
-            .create(script)
-            .ok_or_else(|| SceneError::UnknownScript {
+        match tree.scripts.create(script) {
+            Some(s) => node.script = Some(s),
+            None => state.report(SceneError::UnknownScript {
                 node: name.to_owned(),
                 script: script.clone(),
-            })?;
-        node.script = Some(s);
+            })?,
+        }
     }
     for c in &desc.connections {
         node.connections
             .push((c.from.clone(), c.signal.clone(), c.method.clone()));
     }
-    for child in &desc.children {
-        node.children.push(build(child, tree, base, stack)?);
+    // Problems inside an instance are reported as the instance's.
+    let inside = !state.files.is_empty();
+    for (i, child) in desc.children.iter().enumerate() {
+        if !inside {
+            state.path.push(i);
+        }
+        node.children.push(build(child, tree, base, state)?);
+        if !inside {
+            state.path.pop();
+        }
     }
     Ok(node)
+}
+
+/// Builds the root of an instanced scene file.
+fn instance(path: PathBuf, tree: &mut SceneTree, state: &mut Building) -> Result<Node, SceneError> {
+    if state.files.contains(&path) {
+        return Err(SceneError::Recursive(path));
+    }
+    let sub = PackedScene::load(&path)?;
+    state.files.push(path);
+    let inner = build(&sub.root, tree, &sub.base_dir, state);
+    state.files.pop();
+    inner
+}
+
+/// The node alone, reading no textures, fonts or sounds.
+fn without_files(desc: &NodeDesc) -> NodeDesc {
+    fn no_icons(item: &mut TreeItemDesc) {
+        item.cells.values_mut().for_each(|c| c.icon = None);
+        item.children.iter_mut().for_each(no_icons);
+    }
+    let mut desc = NodeDesc {
+        children: Vec::new(),
+        texture: None,
+        normal_map: None,
+        font: None,
+        title_font: None,
+        stream: None,
+        ..desc.clone()
+    };
+    desc.tree_items.iter_mut().for_each(no_icons);
+    if let Some(item) = &mut desc.tree_root_item {
+        no_icons(item);
+    }
+    desc
 }
 
 fn parse_visibility(node: &str, v: Option<&str>) -> Result<crate::TouchVisibility, SceneError> {

@@ -115,7 +115,7 @@ pub use rich_text::{RichText, RichTextLabel, TextFx, TextStyle};
 pub use rigid::{PhysicsSettings, RigidBody};
 pub use scene::{NodeId, SceneTree};
 #[cfg(feature = "scene")]
-pub use scene_file::{PackedScene, SceneError};
+pub use scene_file::{PackedScene, SceneError, SceneProblem};
 pub use script::{Ctx, Script, ScriptRegistry};
 pub use stretch::{ContentScale, ScaleMode, Stretch, StretchAspect, StretchMode};
 pub use text::{FontId, Fonts, HAlign, PlacedGlyph};
