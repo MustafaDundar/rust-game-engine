@@ -3,7 +3,7 @@
 #![cfg(all(feature = "scene", feature = "image"))]
 
 use rge_core::prelude::*;
-use rge_core::{PackedScene, Rect2};
+use rge_core::{PackedScene, Rect2, TextEvent};
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Option<Rect2> {
     Some(Rect2::new(vec2(x, y), vec2(w, h)))
@@ -172,4 +172,34 @@ fn closing_the_window_can_wait() {
     tree.set_auto_accept_quit(true);
     tree.request_close();
     assert!(tree.is_quit_requested());
+}
+
+#[test]
+fn text_fields_ignore_shortcuts() {
+    let mut tree = SceneTree::new();
+    let scene = PackedScene::parse(
+        r#"(name: "Ui", children: [
+            (name: "Line", type: "LineEdit", text: "abc"),
+            (name: "Text", type: "TextEdit", text: "abc"),
+        ])"#,
+        ".",
+    )
+    .unwrap();
+    tree.instantiate_scene(tree.root(), &scene).unwrap();
+    let line = tree.get_node("Ui/Line").unwrap();
+    let text = tree.get_node("Ui/Text").unwrap();
+    let shortcut = TextEvent::Shortcut {
+        key: 's',
+        shift: false,
+    };
+    tree.edit_line(line);
+    tree.input.push_text_event(shortcut.clone());
+    tree.process_step(0.016);
+    tree.input.end_frame();
+    tree.edit_text(text);
+    tree.input.push_text_event(shortcut.clone());
+    tree.process_step(0.016);
+    assert_eq!(tree.line_edit_text(line), Some("abc"));
+    assert_eq!(tree.text_edit_text(text).as_deref(), Some("abc"));
+    assert_eq!(tree.input.text_events(), [shortcut]);
 }

@@ -68,6 +68,14 @@ pub enum TextEvent {
     Cut,
     /// Ctrl+V with the clipboard's text (the platform reads the clipboard).
     Paste(String),
+    /// Ctrl (Cmd on macOS) with another letter or digit, for shortcuts of the
+    /// app such as Ctrl+S; text fields ignore it. Unlike [`Key`], `key` is what
+    /// the keyboard layout has there (in lower case), except where that is no
+    /// Latin letter. Key repeats are left out.
+    Shortcut {
+        key: char,
+        shift: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
