@@ -370,15 +370,19 @@ picture: no physics, animations, sounds or scripts run while you edit.
   empty place to select what is inside a rectangle. The wheel zooms, the middle button or Space
   and a drag pans. *Lights* off shows night scenes in full color, *Shapes* shows collision shapes.
 - **Properties** (right): values in the file are bright, defaults are dimmed, × goes back to the
-  default. Enter or leaving a field takes the value over; one that cannot be used turns red and
-  leaves the scene as it is. Lists, shapes and everything without a field of its own are edited as
-  RON text.
+  default. Enter or leaving a field takes the value over (Shift+Enter starts a new line); one that
+  cannot be used turns red, leaves the scene as it is and waits until you select the node again.
+  Lists, shapes and everything without a field of its own are edited as RON text.
 - **Files stay yours**: only the text of what you change is replaced. Comments, layout, unknown
   scripts, metadata and missing files stay as they are, and undoing everything gives the same
-  bytes again. A failed save leaves the old file alone, changes by other programs are noticed, and
-  unsaved work is offered again after a crash.
+  bytes again. A failed save leaves the old file alone, write-protected files are not replaced,
+  changes by other programs are noticed, and the editor asks before it drops anything, also a value
+  that is still being typed. Unsaved work is offered again after a crash. Nodes that are pasted into
+  a scene in another folder still find their files.
+- **Problems**: missing files, paths to nodes that are not there, and pictures and shaders that the
+  GPU refuses are listed; the rest of the scene is shown all the same.
 - **Run** (F5) saves the scene and starts it in a process of its own; what it prints is shown
-  below the view. Scripts are in your game's program, so tell the editor in *Setup* how to start
+  below the view, the last 2000 lines of it. Scripts are in your game's program, so tell the editor in *Setup* how to start
   it, once per project (the nearest folder with a `Cargo.toml`). The path of the scene replaces
   `{scene}` in the command and is in the variable `RGE_SCENE`:
 
@@ -408,7 +412,9 @@ picture: no physics, animations, sounds or scripts run while you edit.
 Not there yet: handles to turn, scale and resize; changing several nodes' properties at once;
 editing the inside of an instance in place (*Open scene* opens its file); a color picker; signals
 other than as text; painting tile maps; editing animations and scripts. Copies of joints and
-other nodes with paths still point to the original nodes.
+other nodes with paths still point to the original nodes. Setting a property of thousands of nodes
+one after another gets slow, and on a Mac *Quit* in the Dock closes the editor without a question
+(Cmd+Q and the window's button ask).
 
 ### Stretch modes (multiple resolutions)
 
