@@ -385,6 +385,7 @@ fn add(total: &mut Counters, more: Counters) {
     total.transforms_updated += more.transforms_updated;
     total.transforms_walked += more.transforms_walked;
     total.pairs_tested += more.pairs_tested;
+    total.boxes_tested += more.boxes_tested;
     total.draw_items += more.draw_items;
 }
 

@@ -41,10 +41,6 @@ impl Kinds {
     /// Nodes that were given a script, whatever their kind.
     pub const SCRIPTED: Kinds = Kinds(1 << 127);
 
-    pub fn with(self, more: impl Into<Kinds>) -> Kinds {
-        Kinds(self.0 | more.into().0)
-    }
-
     fn meets(self, other: Kinds) -> bool {
         self.0 & other.0 != 0
     }

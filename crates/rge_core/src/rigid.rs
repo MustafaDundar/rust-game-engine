@@ -603,6 +603,18 @@ fn geom(shape: Shape2D, scale: Vec2) -> Geom {
     }
 }
 
+/// A body's shape in the solver. Characters are not turned.
+pub(crate) fn placed(shape: Shape2D, g: &Affine2, is_upright: bool) -> Placed {
+    Placed {
+        geom: geom(shape, scale_of(g)),
+        pos: g.translation,
+        rot: match is_upright {
+            true => Mat2::IDENTITY,
+            false => Mat2::from_angle(rotation_of(g)),
+        },
+    }
+}
+
 impl SceneTree {
     /// The physics settings (gravity, damping, solver).
     pub fn physics_settings(&self) -> &PhysicsSettings {
@@ -709,11 +721,7 @@ impl SceneTree {
             bodies.push(SimBody {
                 key: (id, 0),
                 rigid: Some(i),
-                placed: Placed {
-                    geom: geom(rb.shape, scale),
-                    pos: g.translation,
-                    rot: Mat2::from_angle(angle),
-                },
+                placed: placed(rb.shape, &g, false),
                 angle,
                 v: if dynamic {
                     rb.linear_velocity
@@ -778,16 +786,7 @@ impl SceneTree {
                     one_way: false,
                 } => {
                     if !shape.is_empty() {
-                        push(
-                            (id, 0),
-                            Placed {
-                                geom: geom(*shape, scale_of(&g)),
-                                pos: g.translation,
-                                rot: Mat2::from_angle(rotation_of(&g)),
-                            },
-                            pv,
-                            *collision_layer,
-                        );
+                        push((id, 0), placed(*shape, &g, false), pv, *collision_layer);
                     }
                     // CollisionPolygon2D children, already in world space.
                     for (k, piece) in self.polygon_pieces(id).into_iter().enumerate() {
@@ -808,11 +807,7 @@ impl SceneTree {
                 }
                 NodeKind::CharacterBody2D(c) => push(
                     (id, 0),
-                    Placed {
-                        geom: geom(c.shape, scale_of(&g)),
-                        pos: g.translation,
-                        rot: Mat2::IDENTITY,
-                    },
+                    placed(c.shape, &g, true),
                     c.velocity,
                     c.collision_layer,
                 ),

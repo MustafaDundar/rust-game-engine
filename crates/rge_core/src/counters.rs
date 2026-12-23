@@ -34,6 +34,8 @@ pub struct Counters {
     /// Pairs of shapes looked at to find collisions, whether or not they touch:
     /// bodies, areas, ray casts and `move_and_slide`.
     pub pairs_tested: u64,
+    /// Boxes looked at to find what is near enough to be compared.
+    pub boxes_tested: u64,
     /// Items put into draw lists.
     pub draw_items: u64,
 }
@@ -50,6 +52,7 @@ impl Counters {
                 .transforms_walked
                 .wrapping_sub(earlier.transforms_walked),
             pairs_tested: self.pairs_tested.wrapping_sub(earlier.pairs_tested),
+            boxes_tested: self.boxes_tested.wrapping_sub(earlier.boxes_tested),
             draw_items: self.draw_items.wrapping_sub(earlier.draw_items),
         }
     }
@@ -64,10 +67,23 @@ pub(crate) struct Totals {
     transforms_updated: AtomicU64,
     transforms_walked: AtomicU64,
     pairs_tested: AtomicU64,
+    boxes_tested: AtomicU64,
     draw_items: AtomicU64,
 }
 
 impl Totals {
+    /// For checks, which must not count.
+    #[cfg(test)]
+    pub(crate) fn set(&self, to: Counters) {
+        self.nodes_visited.store(to.nodes_visited, Relaxed);
+        self.transforms_updated
+            .store(to.transforms_updated, Relaxed);
+        self.transforms_walked.store(to.transforms_walked, Relaxed);
+        self.pairs_tested.store(to.pairs_tested, Relaxed);
+        self.boxes_tested.store(to.boxes_tested, Relaxed);
+        self.draw_items.store(to.draw_items, Relaxed);
+    }
+
     pub(crate) fn add_nodes(&self, n: usize) {
         self.nodes_visited.fetch_add(n as u64, Relaxed);
     }
@@ -84,6 +100,10 @@ impl Totals {
         self.pairs_tested.fetch_add(n as u64, Relaxed);
     }
 
+    pub(crate) fn add_boxes(&self, n: usize) {
+        self.boxes_tested.fetch_add(n as u64, Relaxed);
+    }
+
     pub(crate) fn add_draw_items(&self, n: usize) {
         self.draw_items.fetch_add(n as u64, Relaxed);
     }
@@ -97,6 +117,7 @@ impl crate::SceneTree {
             transforms_updated: self.totals.transforms_updated.load(Relaxed),
             transforms_walked: self.totals.transforms_walked.load(Relaxed),
             pairs_tested: self.totals.pairs_tested.load(Relaxed),
+            boxes_tested: self.totals.boxes_tested.load(Relaxed),
             draw_items: self.totals.draw_items.load(Relaxed),
         }
     }

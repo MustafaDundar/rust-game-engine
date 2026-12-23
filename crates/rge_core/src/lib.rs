@@ -23,6 +23,7 @@ mod animation_tree;
 mod astar;
 mod audio;
 mod body;
+mod boxes;
 mod camera;
 mod config;
 mod connections;
@@ -58,6 +59,7 @@ mod scene;
 #[cfg(feature = "scene")]
 pub mod scene_file;
 mod script;
+mod space2d;
 mod stretch;
 mod text;
 mod text_edit;

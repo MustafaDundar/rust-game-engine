@@ -349,21 +349,33 @@ impl crate::SceneTree {
         };
         let mut out = Vec::new();
         for &c in n.children() {
-            let Some(child) = self.node(c) else { continue };
-            if let crate::NodeKind::CollisionPolygon2D(cp) = &child.kind
-                && !cp.disabled
-                && !child.queued_for_free
-            {
+            if let Some(cp) = self.enabled_polygon(c) {
                 let g = self.global_transform(c);
-                for piece in cp.pieces() {
-                    out.push(WorldShape::poly(
-                        piece.iter().map(|&p| g.transform_point2(p)),
-                    ));
-                }
+                out.extend(cp.pieces().iter().map(|piece| world_piece(piece, &g)));
             }
         }
         out
     }
+
+    /// One of the pieces of the `CollisionPolygon2D` `id`, if it is enabled.
+    pub(crate) fn polygon_piece(&self, id: crate::NodeId, piece: u32) -> Option<WorldShape> {
+        let piece = self.enabled_polygon(id)?.pieces().get(piece as usize)?;
+        Some(world_piece(piece, &self.global_transform(id)))
+    }
+
+    pub(crate) fn enabled_polygon(&self, id: crate::NodeId) -> Option<&CollisionPolygon> {
+        let n = self.node(id)?;
+        match &n.kind {
+            crate::NodeKind::CollisionPolygon2D(cp) if !cp.disabled && !n.queued_for_free => {
+                Some(cp)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn world_piece(piece: &[Vec2], g: &Affine2) -> WorldShape {
+    WorldShape::poly(piece.iter().map(|&p| g.transform_point2(p)))
 }
 
 /// What a ray segment `from .. from + dir` does against one shape.

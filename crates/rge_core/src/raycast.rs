@@ -3,9 +3,11 @@
 
 use glam::Vec2;
 
-use crate::lists::{Kinds, Tag};
+use crate::boxes::{Bounds, Segment};
+use crate::lists::Tag;
 use crate::physics::{RayTest, WorldShape};
-use crate::{NodeId, NodeKind, SceneTree};
+use crate::space2d::Found;
+use crate::{NodeData, NodeId, NodeKind, SceneTree};
 
 /// Parameters of [`SceneTree::intersect_ray`] (Godot's `PhysicsRayQueryParameters2D`).
 #[derive(Clone, Debug, PartialEq)]
@@ -161,27 +163,30 @@ impl RayCast {
 }
 
 impl SceneTree {
-    /// Every shape a query can see, with its node.
-    fn query_shapes(&self, mask: u32, bodies: bool, areas: bool) -> Vec<(NodeId, WorldShape)> {
-        let mut out = Vec::new();
-        let mut kinds = Kinds::default();
-        if bodies {
-            kinds = kinds.with([
-                Tag::StaticBody2D,
-                Tag::CharacterBody2D,
-                Tag::RigidBody2D,
-                Tag::TileMapLayer,
-            ]);
-        }
-        if areas {
-            kinds = kinds.with(Tag::Area2D);
-        }
-        for &id in self.nodes_of(kinds).iter() {
-            let Some(n) = self.node(id) else { continue };
-            if !n.is_ready || n.queued_for_free {
-                continue;
+    /// Every shape a query can see, in any order, but not those whose box
+    /// `misses` leaves out.
+    fn query_shapes(
+        &self,
+        (mask, bodies, areas): (u32, bool, bool),
+        misses: impl Fn(&Bounds) -> bool,
+        mut visit: impl FnMut(Found, WorldShape),
+    ) {
+        let is_active = |n: &NodeData| n.is_ready && !n.queued_for_free;
+        let maps = bodies.then(|| self.nodes_of(Tag::TileMapLayer));
+        for &id in maps.iter().flat_map(|ids| ids.iter()) {
+            if let Some(n) = self.node(id).filter(|n| is_active(n))
+                && let NodeKind::TileMapLayer(t) = &n.kind
+                && t.collision_enabled
+                && t.collision_layer & mask != 0
+            {
+                let g = self.global_transform(id);
+                self.tiles_near((id, t, &g), &misses, |found, _, shape| visit(found, shape));
             }
-            let g = self.global_transform(id);
+        }
+        self.near(&misses, |found| {
+            let Some(n) = self.node(found.collider).filter(|n| is_active(n)) else {
+                return;
+            };
             let (shape, layer) = match &n.kind {
                 NodeKind::StaticBody2D {
                     shape,
@@ -195,37 +200,23 @@ impl SceneTree {
                     collision_layer,
                     ..
                 } if areas => (*shape, *collision_layer),
-                NodeKind::TileMapLayer(t)
-                    if bodies && t.collision_enabled && t.collision_layer & mask != 0 =>
-                {
-                    for c in t.colliders() {
-                        let (a, b) = (g.transform_point2(c.min), g.transform_point2(c.max));
-                        out.push((
-                            id,
-                            WorldShape::Rect {
-                                min: a.min(b),
-                                max: a.max(b),
-                            },
-                        ));
-                    }
-                    continue;
-                }
-                _ => continue,
+                _ => return,
             };
-            if layer & mask != 0 {
-                if !shape.is_empty() {
-                    out.push((id, WorldShape::new(shape, &g)));
-                }
-                // CollisionPolygon2D children of static bodies and areas.
-                if matches!(
-                    n.kind,
-                    NodeKind::StaticBody2D { .. } | NodeKind::Area2D { .. }
-                ) {
-                    out.extend(self.polygon_pieces(id).into_iter().map(|s| (id, s)));
-                }
+            if layer & mask == 0 {
+                return;
             }
-        }
-        out
+            let shape = match found.polygon {
+                Some(polygon) => self.polygon_piece(polygon, found.piece),
+                None if shape.is_empty() => None,
+                None => {
+                    let g = self.global_transform(found.collider);
+                    Some(WorldShape::new(shape, &g))
+                }
+            };
+            if let Some(shape) = shape {
+                visit(found, shape);
+            }
+        });
     }
 
     /// The first body (or area, if asked) along a ray, like Godot's
@@ -244,49 +235,73 @@ impl SceneTree {
     /// assert_eq!(hit.normal, vec2(0.0, -1.0));
     /// ```
     pub fn intersect_ray(&self, query: &RayQuery) -> Option<RayHit> {
+        let line = Segment::new(query.from, query.to);
+        let hit = self.first_hit(query, |b| line.misses(b));
+        #[cfg(test)]
+        self.compare_unless_everything(&hit, || self.first_hit(query, |_| false));
+        hit
+    }
+
+    fn first_hit(&self, query: &RayQuery, misses: impl Fn(&Bounds) -> bool) -> Option<RayHit> {
         let dir = query.to - query.from;
-        let mut best: Option<(f32, RayHit)> = None;
-        let shapes = self.query_shapes(
+        let mut best: Option<(f32, Vec2, Found)> = None;
+        let mut tested = 0;
+        let wanted = (
             query.collision_mask,
             query.collide_with_bodies,
             query.collide_with_areas,
         );
-        self.totals.add_pairs(shapes.len());
-        for (id, shape) in shapes {
-            if query.exclude.contains(&id) {
-                continue;
+        self.query_shapes(wanted, misses, |found, shape| {
+            if query.exclude.contains(&found.collider) {
+                return;
             }
+            tested += 1;
             let (t, normal) = match shape.ray(query.from, dir) {
-                RayTest::Miss => continue,
-                RayTest::Inside if !query.hit_from_inside => continue,
+                RayTest::Miss => return,
+                RayTest::Inside if !query.hit_from_inside => return,
                 RayTest::Inside => (0.0, Vec2::ZERO),
                 RayTest::Hit(t, n) => (t, n),
             };
-            if best.is_none_or(|(bt, _)| t < bt) {
-                best = Some((
-                    t,
-                    RayHit {
-                        collider: id,
-                        position: query.from + dir * t,
-                        normal,
-                    },
-                ));
+            // Of equal ones, the first in the tree.
+            let is_first = best.as_ref().is_none_or(|(best_t, _, best)| {
+                t < *best_t || t == *best_t && self.rank_of(&found) < self.rank_of(best)
+            });
+            if is_first {
+                best = Some((t, normal, found));
             }
-        }
-        best.map(|(_, hit)| hit)
+        });
+        self.totals.add_pairs(tested);
+        best.map(|(t, normal, found)| RayHit {
+            collider: found.collider,
+            position: query.from + dir * t,
+            normal,
+        })
     }
 
     /// Bodies whose shapes contain `point` (Godot's `intersect_point`), in tree order.
     pub fn intersect_point(&self, point: Vec2, collision_mask: u32) -> Vec<NodeId> {
-        let mut out: Vec<NodeId> = Vec::new();
-        let shapes = self.query_shapes(collision_mask, true, false);
-        self.totals.add_pairs(shapes.len());
-        for (id, shape) in shapes {
-            if shape.contains(point) && !out.contains(&id) {
-                out.push(id);
+        let near = Bounds::around(&[point]);
+        let near = near.grow(near.slack());
+        let found = self.all_at(point, collision_mask, |b| near.is_apart(b));
+        #[cfg(test)]
+        self.compare_unless_everything(&found, || self.all_at(point, collision_mask, |_| false));
+        found
+    }
+
+    fn all_at(&self, point: Vec2, mask: u32, misses: impl Fn(&Bounds) -> bool) -> Vec<NodeId> {
+        let mut all = Vec::new();
+        let mut tested = 0;
+        self.query_shapes((mask, true, false), misses, |found, shape| {
+            tested += 1;
+            if shape.contains(point) {
+                all.push((self.rank_of(&found), found.collider));
             }
-        }
-        out
+        });
+        self.totals.add_pairs(tested);
+        all.sort_unstable_by_key(|&(rank, _)| rank);
+        let mut ids: Vec<NodeId> = all.into_iter().map(|(_, id)| id).collect();
+        ids.dedup();
+        ids
     }
 
     pub fn raycast(&self, id: NodeId) -> Option<&RayCast> {

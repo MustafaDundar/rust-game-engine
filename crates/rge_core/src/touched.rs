@@ -6,6 +6,10 @@ use std::cell::Cell;
 pub(crate) const LISTS: u8 = 1;
 pub(crate) const NAMES: u8 = 2;
 pub(crate) const TRANSFORMS: u8 = 4;
+pub(crate) const SPACE: u8 = 8;
+/// Not a list: what `Space2D` knows below this node may come from another place
+/// of it than the stored one, or than the one before.
+pub(crate) const MOVED: u8 = 16;
 
 /// By slot: those that have the node on their list. All in one place, since
 /// `SceneTree::node_mut` asks each time.
@@ -23,6 +27,13 @@ impl Touched {
         let new = who & !*by;
         *by |= who;
         new
+    }
+
+    /// Sets bits of a slot that was added before.
+    pub fn put(&self, slot: u32, who: u8) {
+        if let Some(by) = self.0.get(slot as usize) {
+            by.set(by.get() | who);
+        }
     }
 
     /// The node is off that list. Returns whether it was on it.
