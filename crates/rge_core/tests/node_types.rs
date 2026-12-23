@@ -151,6 +151,21 @@ fn templates_make_nodes() {
 }
 
 #[test]
+fn controls_are_pages_of_a_tab_container() {
+    for t in node_types() {
+        let text = format!(
+            "(type: \"TabContainer\", children: [(type: \"{}\", {})])",
+            t.name, t.template
+        );
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let scene = PackedScene::parse(&text, "").expect("parses");
+        let id = tree.instantiate_scene(root, &scene).expect("builds");
+        assert_eq!(tree.tab_count(id) == 1, t.is_control(), "{}", t.name);
+    }
+}
+
+#[test]
 fn defaults_change_nothing() {
     for t in node_types() {
         let needed = needed(t);

@@ -25,6 +25,38 @@ impl NodeTypeInfo {
             .flat_map(|s| s.properties)
             .find(|p| p.name == name)
     }
+
+    /// Whether containers lay such a node out, and tab containers show it as a
+    /// page (see [`SceneTree::tab_pages`](crate::SceneTree::tab_pages)).
+    pub fn is_control(&self) -> bool {
+        matches!(
+            self.name,
+            "Button"
+                | "CheckBox"
+                | "CheckButton"
+                | "ColorRect"
+                | "Sprite2D"
+                | "Label"
+                | "HSlider"
+                | "VSlider"
+                | "LineEdit"
+                | "TextEdit"
+                | "ProgressBar"
+                | "OptionButton"
+                | "ItemList"
+                | "Tree"
+                | "RichTextLabel"
+                | "TouchScreenButton"
+                | "HBoxContainer"
+                | "VBoxContainer"
+                | "GridContainer"
+                | "MarginContainer"
+                | "CenterContainer"
+                | "PanelContainer"
+                | "ScrollContainer"
+                | "TabContainer"
+        )
+    }
 }
 
 /// Properties that belong together. Types share many of them.
