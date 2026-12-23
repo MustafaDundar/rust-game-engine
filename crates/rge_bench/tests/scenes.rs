@@ -104,10 +104,58 @@ fn rays_are_cast_once_per_step() {
     let (few, _) = play(&mut tree, 2);
     let mut tree = scenes::ray_casts(1000, 100);
     let (many, _) = play(&mut tree, 2);
-    // The first half of the rays is the same: 500 more look at 100 bodies each,
-    // or at fewer once something sorts them out.
+    // The first half of the rays is the same. Of 100 bodies, few are near.
     let more = many.pairs_tested - few.pairs_tested;
-    assert!((1..=500 * 100).contains(&more), "{more}");
+    assert!((1..=500 * 10).contains(&more), "{more}");
+}
+
+/// Only shapes that are near each other are compared, and a search looks at few
+/// boxes, also when there are more elsewhere. The limits are what was measured,
+/// and a quarter more.
+#[test]
+fn work_grows_with_what_is_near() {
+    /// The most pairs and boxes of any frame, for each of `count`.
+    fn most(tree: &mut SceneTree, count: usize) -> (f64, f64) {
+        let (mut pairs, mut boxes) = (0, 0);
+        for _ in 0..40 {
+            let (c, _) = play(tree, 1);
+            pairs = pairs.max(c.pairs_tested);
+            boxes = boxes.max(c.boxes_tested);
+        }
+        (pairs as f64 / count as f64, boxes as f64 / count as f64)
+    }
+    // Four times as many each: bodies, characters, and bodies that rays look for.
+    // Rays are cast near the first 500 bodies only.
+    let scenes = [
+        (
+            "bodies",
+            2.5,
+            [500, 2000].map(|n| most(&mut scenes::rigid_bodies(n), n)),
+        ),
+        (
+            "characters",
+            7.4,
+            [250, 1000].map(|n| most(&mut scenes::characters(n), n)),
+        ),
+        (
+            "rays",
+            3.1,
+            [500, 2000].map(|n| most(&mut scenes::ray_casts(1000, n), 1000)),
+        ),
+        (
+            "tiles",
+            3.8,
+            [100, 200].map(|n| most(&mut scenes::tile_map_characters(n, 100), 100)),
+        ),
+    ];
+    for (name, limit, [few, many]) in scenes {
+        println!("{name}: {few:?}, then {many:?}");
+        assert!(few.0 > 0.0 && few.0 <= limit, "{name}: {few:?}");
+        assert!(many.0 <= few.0 * 1.5, "{name}: {few:?}, then {many:?}");
+        assert!(many.1 <= few.1 * 2.0, "{name}: {few:?}, then {many:?}");
+    }
+    let idle = most(&mut scenes::idle_nodes(250), 1);
+    assert_eq!(idle, (0.0, 0.0));
 }
 
 #[test]
