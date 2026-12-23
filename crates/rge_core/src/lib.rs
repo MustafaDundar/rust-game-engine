@@ -106,7 +106,7 @@ pub use curve::{Curve2D, CurvePoint, PathFollow};
 pub use debug::DebugOverlay;
 pub use draw2d::{Line2D, LineCap, LineJoint, Polygon2D};
 pub use geometry::{area_centroid_inertia, convex_decompose, is_convex, signed_area2, triangulate};
-pub use glam::{Affine2, IVec2, Vec2, ivec2, vec2};
+pub use glam::{Affine2, IVec2, Quat, Vec2, Vec3, ivec2, vec2, vec3};
 pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
 };
