@@ -4,6 +4,8 @@ use rge_core::prelude::*;
 use rge_core::{Counters, RayQuery};
 
 const DT: f32 = 1.0 / 60.0;
+/// How often a frame visits every node: for the transforms, and to draw.
+const WALKS: u64 = 5;
 
 fn count(tree: &mut SceneTree, f: impl FnOnce(&mut SceneTree)) -> Counters {
     let before = tree.counters();
@@ -16,7 +18,8 @@ fn with_nodes(n: usize) -> SceneTree {
     let root = tree.root();
     let nodes = (0..n).map(|i| Node::node2d(format!("N{i}")));
     tree.add_child(root, Node::node2d("Group").with_children(nodes));
-    tree.physics_step(DT);
+    // The first frame walks the tree for each list of nodes it needs.
+    frame(&mut tree);
     tree
 }
 
@@ -30,17 +33,61 @@ fn walks_count_every_node() {
     assert_eq!(walk.nodes_visited, 12);
     assert_eq!((walk.pairs_tested, walk.draw_items), (0, 0));
 
-    // A frame walks the tree some number of times, whatever the tree's size.
+    // A frame walks the whole tree some number of times, whatever its size.
     let frame = |n: usize| {
-        let mut tree = with_nodes(n);
-        let c = count(&mut tree, |t| {
-            t.physics_step(DT);
-            t.process_step(DT);
-        });
+        let c = frame(&mut with_nodes(n));
         assert_eq!(c.nodes_visited % (n as u64 + 2), 0, "whole walks only");
         c.nodes_visited / (n as u64 + 2)
     };
     assert_eq!(frame(10), frame(200));
+}
+
+/// One frame, with its draw list.
+fn frame(tree: &mut SceneTree) -> Counters {
+    count(tree, |t| {
+        t.physics_step(DT);
+        t.process_step(DT);
+        t.draw_list();
+        t.input.end_frame();
+    })
+}
+
+#[test]
+fn idle_nodes_are_only_visited_for_transforms_and_drawing() {
+    let idle = 1000;
+    let mut tree = with_nodes(idle);
+    let whole = idle as u64 + 2;
+    assert_eq!(frame(&mut tree).nodes_visited, WALKS * whole);
+
+    // Something of everything, which takes the walks that look for it.
+    struct Asks;
+    impl Script for Asks {
+        fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
+            assert_eq!(ctx.tree.get_nodes_in_group("few").len(), 1);
+            assert!(ctx.tree.current_camera().is_some());
+        }
+    }
+    let circle = Shape2D::Circle { radius: 4.0 };
+    let nodes = [
+        Node::camera("Camera"),
+        Node::timer("Timer", 1.0, false, true),
+        Node::button("Button", "Text", vec2(50.0, 20.0)),
+        Node::label("Label", "Text", 16.0, Color::WHITE),
+        Node::static_body("Static", circle),
+        Node::area("Area", circle),
+        Node::rigid_body("Rigid", circle).with_position(vec2(100.0, 0.0)),
+        Node::node2d("Script").with_script(Asks).with_group("few"),
+    ];
+    let few = nodes.len() as u64;
+    let root = tree.root();
+    for node in nodes {
+        tree.add_child(root, node);
+    }
+    frame(&mut tree);
+    let with_few = frame(&mut tree).nodes_visited;
+    let walks = WALKS * (whole + few);
+    assert!(with_few > walks, "{with_few}");
+    assert!(with_few < walks + 40 * few, "{with_few}");
 }
 
 #[test]
@@ -57,6 +104,34 @@ fn adding_and_removing_count_siblings() {
     });
     // "N0" is taken by the first child, "N02" by none of the eleven.
     assert_eq!(taken.nodes_visited, 1 + 11 + 1);
+}
+
+#[test]
+fn many_siblings_cost_no_more_than_a_few() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let group = tree.add_child(root, Node::node2d("Group"));
+    frame(&mut tree);
+    let add = count(&mut tree, |t| {
+        for i in 0..3000 {
+            t.add_child(group, Node::node2d("Coin"));
+            t.add_child(group, Node::node2d(format!("N{i}")));
+        }
+    });
+    assert!(add.nodes_visited < 6000 * 5, "{add:?}");
+    let find = count(&mut tree, |t| {
+        assert!(t.get_node("Group/Coin3000").is_some());
+    });
+    assert!(find.nodes_visited < 10, "{find:?}");
+    let free = count(&mut tree, |t| {
+        for id in t.node(group).unwrap().children().to_vec() {
+            t.queue_free(id);
+        }
+        t.physics_step(DT);
+    });
+    assert_eq!(tree.node_count(), 2);
+    // Queueing, freeing, and the walks of the step before that.
+    assert!(free.nodes_visited < 6000 * 8, "{free:?}");
 }
 
 #[test]

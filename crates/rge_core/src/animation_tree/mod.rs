@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use glam::Vec2;
 
 use crate::animation::{Animation, AnimationProcess, LoopMode, TrackKind, UpdateMode};
+use crate::lists::Tag;
 use crate::tween::{TweenProperty, TweenValue};
 use crate::{NodeId, NodeKind, SceneTree, Variant};
 
@@ -2406,8 +2407,9 @@ impl SceneTree {
 
     pub(crate) fn update_animation_trees(&mut self, mode: AnimationProcess, delta: f32) {
         let ids: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
+            .nodes_of(Tag::AnimationTree)
+            .iter()
+            .copied()
             .filter(|&id| {
                 self.node(id).is_some_and(|n| {
                     n.is_ready

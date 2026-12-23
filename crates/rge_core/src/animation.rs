@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::lists::Tag;
 use crate::tween::{TweenProperty, TweenValue};
 use crate::{NodeId, NodeKind, SceneTree, Variant};
 
@@ -657,8 +658,9 @@ impl SceneTree {
 
     pub(crate) fn update_animation_players(&mut self, mode: AnimationProcess, delta: f32) {
         let ids: Vec<NodeId> = self
-            .tree_order()
-            .into_iter()
+            .nodes_of(Tag::AnimationPlayer)
+            .iter()
+            .copied()
             .filter(|&id| {
                 self.node(id).is_some_and(|n| {
                     n.is_ready
