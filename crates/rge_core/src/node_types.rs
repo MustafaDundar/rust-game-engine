@@ -1,5 +1,6 @@
 //! What tools need to know about node types and their properties in scene
-//! files: names, groups, kinds of values, ranges and defaults.
+//! files: names, groups, kinds of values, ranges and defaults. What is in the
+//! `properties` of 3D nodes is in [`node_types_3d`](crate::node_types_3d).
 //!
 //! Loading a scene does not use this table, so a type that is missing here
 //! works all the same; tools only know less about it.
@@ -132,6 +133,8 @@ pub const INSTANCE_OVERRIDES: &[&str] = &[
     "meta",
     "script",
     "connections",
+    // Only if the root is a 3D node, which does not take the first four.
+    "properties",
 ];
 
 /// Every node type, group by group.
@@ -381,6 +384,10 @@ const fn info(
         sections,
     }
 }
+
+/// All that 3D nodes have in common with others. The rest is in
+/// [`node_types_3d`](crate::node_types_3d).
+const VISIBILITY_3D: &PropertySection = &section("Visibility", &[p("visible", Bool, "true")]);
 
 const TYPES: &[NodeTypeInfo] = &[
     // ------------------------------------------------------------------ 2D
@@ -1571,5 +1578,20 @@ const TYPES: &[NodeTypeInfo] = &[
             &section("Listener", &[p("current_listener", Bool, "true")]),
             NODE,
         ],
+    ),
+    // ------------------------------------------------------------------ 3D
+    info(
+        "3D",
+        "Node3D",
+        "A place in the 3D world that other 3D nodes move along with",
+        "",
+        &[VISIBILITY_3D, NODE],
+    ),
+    info(
+        "3D",
+        "Camera3D",
+        "The eye in the 3D world",
+        "",
+        &[VISIBILITY_3D, NODE],
     ),
 ];

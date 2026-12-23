@@ -1,0 +1,63 @@
+// 2D and 3D nodes in each other. The tests of rge_core and rge_editor use it.
+(
+    format: 2,
+    name: "World",
+    type: "Node3D",
+    children: [
+        // The player looks to the left.
+        (
+            name: "Player",
+            type: "Node3D",
+            groups: ["players"],
+            meta: {"spawn": (0, 1, -4), "facing": (0, 0.6, 0, 0.8)}, // where it starts
+            properties: {
+                "position": (0, 1, -4), // on the ground
+                /* degrees */ "rotation_degrees": (0, 270, 0),
+            },
+            children: [
+                (name: "Eyes", type: "Camera3D", properties: {
+                    "current": true,
+                    "fov": 60,
+                    "near": 0.1,
+                    "position": (0, 1.6, 0),
+                }),
+                // A 2D node below a 3D one is where it would be without it.
+                (
+                    name: "Bar",
+                    type: "ColorRect",
+                    position: (20, 30),
+                    size: (200, 16),
+                    color: "#40c060",
+                    children: [
+                        (name: "Marker", type: "Node3D", properties: {"position": (1, 2, 3)}),
+                    ],
+                ),
+            ],
+        ),
+        (
+            name: "Map",
+            type: "Camera3D",
+            visible: false,
+            properties: {
+                "projection": "orthogonal",
+                "size": 40,
+                "far": 200,
+                "keep_aspect": "keep_width",
+                "quaternion": (-0.70710677, 0, 0, 0.70710677),
+                "position": (0, 50, 0),
+            },
+        ),
+        // Its root is a 3D node.
+        (name: "Crate", instance: "crate_3d.ron", properties: {"position": (3, 0, 0)}),
+        (name: "Hud", type: "CanvasLayer", children: [
+            (name: "Score", type: "Label", text: "0", position: (1200, 20)),
+        ]),
+        (name: "Player2", type: "AnimationPlayer", autoplay: "turn", library: {
+            "turn": (length: 2, loop_mode: Linear, tracks: [
+                (path: "Crate:rotation_degrees:y", keys: [(0, 0), (2, 360)]),
+                (path: "Crate:position", keys: [(0, (3, 0, 0)), (1, (3, 1, 0)), (2, (3, 0, 0))]),
+                (path: "Player/Bar:color", keys: [(0, (1, 0, 0)), (1, (0, 1, 0, 0.5))]),
+            ]),
+        }),
+    ],
+)

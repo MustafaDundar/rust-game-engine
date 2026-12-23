@@ -5,6 +5,8 @@ use glam::{Quat, Vec3};
 
 use crate::transforms_3d::Local3D;
 use crate::{Camera3D, KeepAspect, NodeId, NodeKind, Projection, SceneTree, Variant};
+#[cfg(feature = "scene")]
+use crate::{Node, transforms_3d::turn};
 
 /// A type of 3D node, as in a scene file's `type`.
 #[derive(Debug)]
@@ -14,6 +16,9 @@ pub struct NodeType3D {
     /// The first scene format that has it (see
     /// [`NodeDesc::format`](crate::scene_file::NodeDesc::format)).
     pub since: u32,
+    /// The kind of a new node.
+    #[cfg(feature = "scene")]
+    new: fn() -> NodeKind,
 }
 
 impl NodeType3D {
@@ -208,6 +213,8 @@ const TYPES: &[NodeType3D] = &[
         name: "Node3D",
         properties: &[POSITION, ROTATION_DEGREES, ROTATION, QUATERNION, SCALE],
         since: 2,
+        #[cfg(feature = "scene")]
+        new: || NodeKind::Node3D,
     },
     NodeType3D {
         name: "Camera3D",
@@ -284,6 +291,8 @@ const TYPES: &[NodeType3D] = &[
             ),
         ],
         since: 2,
+        #[cfg(feature = "scene")]
+        new: || NodeKind::Camera3D(Camera3D::default()),
     },
 ];
 
@@ -362,6 +371,56 @@ impl Property3D {
             format!("'{}' takes {expected}, not {value:?}{hint}", self.name)
         })
     }
+}
+
+/// Sets a property as a scene file has it, of a node that is not in a tree yet.
+#[cfg(feature = "scene")]
+pub(crate) fn set_from_file(node: &mut Node, name: &str, value: &Variant) -> Result<(), String> {
+    let type_name = node.kind.class_name();
+    let property = node_type_3d(type_name).and_then(|t| t.property(name));
+    let property = property.filter(|p| p.in_files);
+    let property = property.ok_or_else(|| format!("a {type_name} has no property '{name}'"))?;
+    let value = property.accept(value)?;
+    match (property.access, &mut node.kind) {
+        (Access::Place { set, .. }, _) => {
+            set(node.transform_3d.get_or_insert_default(), &value);
+        }
+        (Access::Camera { set, .. }, NodeKind::Camera3D(c)) => set(c, &value),
+        (Access::Camera { .. }, _) => {}
+    }
+    Ok(())
+}
+
+/// The properties of a node that a scene file has: those that a new node of its
+/// type does not have already.
+#[cfg(feature = "scene")]
+pub(crate) fn properties_for_file(
+    place: &Local3D,
+    kind: &NodeKind,
+) -> Vec<(&'static str, Variant)> {
+    let Some(node_type) = node_type_3d(kind.class_name()) else {
+        return Vec::new();
+    };
+    // One of them is enough to say how it is turned: the angles if they can.
+    let again = turn(place.rotation_degrees());
+    let left_out = if is_near(again, place.transform.rotation) {
+        "quaternion"
+    } else {
+        "rotation_degrees"
+    };
+    let (new_place, new_kind) = (Local3D::default(), (node_type.new)());
+    let in_files = |p: &&Property3D| p.in_files && p.name != left_out;
+    let values = node_type.properties.iter().filter(in_files).map(|p| {
+        let value = p.get(place, kind);
+        (value != p.get(&new_place, &new_kind)).then_some((p.name, value))
+    });
+    values.flatten().collect()
+}
+
+/// Whether two quaternions turn the same way. Each does so with either sign.
+#[cfg(feature = "scene")]
+fn is_near(a: Quat, b: Quat) -> bool {
+    a.abs_diff_eq(b, 1e-6) || a.abs_diff_eq(-b, 1e-6)
 }
 
 impl SceneTree {

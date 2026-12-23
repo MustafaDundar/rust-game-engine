@@ -19,6 +19,22 @@
 //! Field names follow Godot's property names. Paths (`texture`, `stream`,
 //! `font`, `instance`) are relative to the file. Scripts are looked up by name
 //! in [`SceneTree::scripts`].
+//!
+//! 3D nodes have their own transform and settings in `properties`, by the names
+//! in [`node_types_3d`](crate::node_types_3d). A scene with 3D nodes starts with
+//! the version of the format that it needs:
+//!
+//! ```ron
+//! (
+//!     format: 2,
+//!     name: "World",
+//!     type: "Node3D",
+//!     children: [
+//!         (name: "Eyes", type: "Camera3D", properties: {"fov": 60, "position": (0, 1.6, 4)}),
+//!         (name: "Crate", instance: "crate.ron", properties: {"rotation_degrees": (0, 45, 0)}),
+//!     ],
+//! )
+//! ```
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,10 +42,11 @@ use std::path::{Path, PathBuf};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::properties_3d::{properties_for_file, set_from_file};
 use crate::{
     AnimatedSprite, Button, CharacterBody, Color, EmissionShape, FontId, HAlign, Node, NodeId,
-    NodeKind, Particles, SceneTree, Shape2D, TextureId, TileChoice, TileCollision, TileMapLayer,
-    TileSet, Variant,
+    NodeKind, NodeType3D, Particles, SceneTree, Shape2D, TextureId, TileChoice, TileCollision,
+    TileMapLayer, TileSet, Variant, node_type_3d, node_types_3d,
 };
 
 /// Everything that can go wrong loading or saving a scene.
@@ -794,6 +811,53 @@ impl MetaValue {
     }
 }
 
+/// A value in a node's `properties`: `true`, `3`, `2.5`, `"text"`, `(x, y)`,
+/// `(x, y, z)` or a quaternion `(x, y, z, w)`.
+///
+/// More will come, so a `match` on it needs a `_` arm.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum PropertyValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Vec2((f32, f32)),
+    Vec3((f32, f32, f32)),
+    Quat((f32, f32, f32, f32)),
+}
+
+impl From<&PropertyValue> for Variant {
+    fn from(v: &PropertyValue) -> Self {
+        match v {
+            PropertyValue::Bool(b) => Variant::Bool(*b),
+            PropertyValue::Int(i) => Variant::Int(*i),
+            PropertyValue::Float(f) => Variant::Float(*f),
+            PropertyValue::Str(s) => Variant::Str(s.clone()),
+            PropertyValue::Vec2(v) => Variant::Vec2(v2(*v)),
+            PropertyValue::Vec3((x, y, z)) => Variant::Vec3(Vec3::new(*x, *y, *z)),
+            PropertyValue::Quat((x, y, z, w)) => Variant::Quat(Quat::from_xyzw(*x, *y, *z, *w)),
+        }
+    }
+}
+
+impl PropertyValue {
+    fn from_variant(v: &Variant) -> Option<Self> {
+        Some(match v {
+            Variant::Bool(b) => Self::Bool(*b),
+            Variant::Int(i) => Self::Int(*i),
+            // Properties are `f32`: 0.05, not 0.05000000074505806.
+            Variant::Float(f) => Self::Float((*f as f32).to_string().parse().unwrap_or(*f)),
+            Variant::Str(s) => Self::Str(s.clone()),
+            Variant::Vec2(v) => Self::Vec2(t2(*v)),
+            Variant::Vec3(v) => Self::Vec3((*v).into()),
+            Variant::Quat(q) => Self::Quat((*q).into()),
+            Variant::Nil | Variant::Node(_) | Variant::Array(_) => return None,
+        })
+    }
+}
+
 /// `select_mode` of an `ItemList` (`Single`, `Multi` or `Toggle`) or a `Tree`
 /// (`Single`, `Row` or `Multi`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1034,6 +1098,11 @@ fn align_name(align: HAlign) -> Option<String> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NodeDesc {
+    /// In the root node: the version of the file format that the scene needs.
+    /// `None` is 1. Scenes with 3D nodes need 2, and get it when they are
+    /// written. Other nodes may have it too, where it means nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<u32>,
     pub name: String,
     /// Node type such as `"Node2D"`, `"Sprite2D"`, `"CharacterBody2D"`. Defaults to `Node2D`.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
@@ -1044,6 +1113,10 @@ pub struct NodeDesc {
     /// Name of a script registered in `SceneTree::scripts`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
+    /// The transform and the settings of a 3D node, or of an instanced scene
+    /// whose root is one: see [`node_types_3d`](crate::node_types_3d).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, PropertyValue>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<(f32, f32)>,
@@ -1640,6 +1713,54 @@ pub struct NodeDesc {
     pub children: Vec<NodeDesc>,
 }
 
+impl NodeDesc {
+    /// The version of the file format that this node and those below it need, if
+    /// that is not the first one: the newest of their 3D types and properties.
+    pub fn needed_format(&self) -> Option<u32> {
+        let types = node_types_3d();
+        let own = types
+            .iter()
+            .filter(|t| Some(t.name) == self.type_name.as_deref())
+            .map(|t| t.since);
+        let properties = self.properties.keys().map(|name| {
+            // Of an instance, the type is not known here.
+            let of_type = |t: &&NodeType3D| match self.type_name.as_deref() {
+                Some(name) if self.instance.is_none() => t.name == name,
+                _ => true,
+            };
+            let known = types.iter().filter(of_type);
+            let since = known.filter_map(|t| t.property(name)).map(|p| p.since);
+            since.min().unwrap_or(2)
+        });
+        let below = self.children.iter().filter_map(Self::needed_format);
+        own.chain(properties).chain(below).max()
+    }
+}
+
+/// The newest version of the file format that can be read.
+fn newest_format() -> u32 {
+    let of_type = |t: &NodeType3D| t.properties.iter().map(|p| p.since).chain([t.since]).max();
+    node_types_3d()
+        .iter()
+        .filter_map(of_type)
+        .max()
+        .unwrap_or(1)
+}
+
+/// An error if a scene is of a newer format than can be read.
+fn check_format(format: Option<u32>, path: &Path) -> Result<(), SceneError> {
+    let newest = newest_format();
+    match format {
+        Some(format) if format > newest => Err(SceneError::Parse {
+            path: path.to_path_buf(),
+            message: format!(
+                "this scene has format {format}; this version of RGE reads up to {newest}"
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
 fn v2(t: (f32, f32)) -> Vec2 {
     Vec2::new(t.0, t.1)
 }
@@ -1695,25 +1816,45 @@ impl PackedScene {
 
     /// Parses scene text. Relative paths in it resolve against `base_dir`.
     pub fn parse(text: &str, base_dir: impl Into<PathBuf>) -> Result<Self, SceneError> {
+        /// What a newer format has cannot be known, but this stays.
+        #[derive(Default, Deserialize)]
+        #[serde(default, rename = "NodeDesc")]
+        struct OnlyFormat {
+            format: Option<u32>,
+        }
         let base_dir = base_dir.into();
-        let root = ron_options()
-            .from_str::<NodeDesc>(text)
-            .map_err(|e| SceneError::Parse {
-                path: base_dir.clone(),
-                message: e.to_string(),
-            })?;
+        let root = match ron_options().from_str::<NodeDesc>(text) {
+            Ok(root) => root,
+            Err(e) => {
+                let only: OnlyFormat = ron_options().from_str(text).unwrap_or_default();
+                check_format(only.format, &base_dir)?;
+                return Err(SceneError::Parse {
+                    path: base_dir,
+                    message: e.to_string(),
+                });
+            }
+        };
+        check_format(root.format, &base_dir)?;
         Ok(Self { root, base_dir })
     }
 
     /// Serializes to pretty RON. An error if nodes or `Tree` items are nested
     /// too deeply for the file to be read again (about 30 levels).
+    ///
+    /// The root gets the version of the format that the scene needs, unless it
+    /// has a higher one (see [`NodeDesc::format`]).
     pub fn to_ron(&self) -> Result<String, SceneError> {
+        let needed = self.root.needed_format();
+        let mut root = std::borrow::Cow::Borrowed(&self.root);
+        if needed > root.format {
+            root.to_mut().format = needed;
+        }
         let pretty = ron::ser::PrettyConfig::new()
             .indentor("    ")
             .struct_names(false)
             .compact_arrays(true);
         let text = ron_options()
-            .to_string_pretty(&self.root, pretty)
+            .to_string_pretty(&*root, pretty)
             .map_err(|e| SceneError::Serialize(e.to_string()))?;
         // Reading hits RON's recursion limit long before writing does. Raising
         // it could overflow the stack instead, so a deep scene is tried here.
@@ -1794,16 +1935,22 @@ impl PackedScene {
 
     /// Builds a [`Node`] tree ready for `SceneTree::add_child`, loading assets and creating scripts.
     pub fn instantiate(&self, tree: &mut SceneTree) -> Result<Node, SceneError> {
-        build(&self.root, tree, &self.base_dir, &mut Building::default())
+        let mut state = Building {
+            has_format: self.root.format.is_some(),
+            ..Building::default()
+        };
+        build(&self.root, tree, &self.base_dir, &mut state)
     }
 
     /// Like [`Self::instantiate`], but builds what it can and returns the
     /// problems beside it, for tools that show unfinished scenes. A node whose
     /// type is unknown or whose files are missing keeps its name, transform and
-    /// children (as a `Node2D` if nothing else is possible).
+    /// children (as a `Node2D` if nothing else is possible, or as a `Node3D` if
+    /// it has `properties`).
     pub fn instantiate_lenient(&self, tree: &mut SceneTree) -> (Node, Vec<SceneProblem>) {
         let mut state = Building {
             problems: Some(Vec::new()),
+            has_format: self.root.format.is_some(),
             ..Building::default()
         };
         let node = build(&self.root, tree, &self.base_dir, &mut state)
@@ -1814,7 +1961,8 @@ impl PackedScene {
     /// Captures the live subtree at `id` as a scene. Asset paths are written relative to `base_dir`.
     pub fn pack(tree: &SceneTree, id: NodeId, base_dir: impl Into<PathBuf>) -> Option<Self> {
         let base_dir = base_dir.into();
-        let root = describe(tree, id, id, &base_dir)?;
+        let mut root = describe(tree, id, id, &base_dir)?;
+        root.format = root.needed_format();
         Some(Self { root, base_dir })
     }
 }
@@ -1883,6 +2031,9 @@ struct Building {
     problems: Option<Vec<SceneProblem>>,
     /// Child indexes of the node being built.
     path: Vec<usize>,
+    /// Whether the file being built says which format it has. Then it may be
+    /// from an engine that knows more.
+    has_format: bool,
 }
 
 impl Building {
@@ -1910,6 +2061,8 @@ fn build(
     } else {
         &desc.name
     };
+    // Whether it is in place of one that cannot be built.
+    let mut is_stand_in = false;
     let mut node = match &desc.instance {
         Some(file) => match instance(base.join(file), tree, state) {
             Ok(mut inner) => {
@@ -1920,18 +2073,16 @@ fn build(
             }
             Err(e) => {
                 state.report(e)?;
-                Node::new(name, NodeKind::Node2D)
+                is_stand_in = true;
+                Node::new(name, stand_in(desc))
             }
         },
-        None => match kind(desc, tree, base) {
-            Ok(kind) => Node::new(name, kind),
-            Err(e) => {
-                state.report(e)?;
-                let kind = kind(&without_files(desc), tree, base);
-                Node::new(name, kind.unwrap_or(NodeKind::Node2D))
-            }
-        },
+        None => own_node(name, desc, tree, base, state, &mut is_stand_in)?,
     };
+    let is_3d = node.kind.is_3d();
+    if is_3d || !desc.properties.is_empty() {
+        apply_properties(desc, &mut node, state, is_stand_in)?;
+    }
 
     if let Some(p) = desc.position {
         node.transform.position = v2(p);
@@ -1987,7 +2138,7 @@ fn build(
             Err(e) => state.report(e)?,
         }
     }
-    if let Some(a) = desc.anchor {
+    if let Some(a) = desc.anchor.filter(|_| !is_3d) {
         node.anchor = Some(v2(a));
     }
     node.groups.extend(desc.groups.iter().cloned());
@@ -2021,6 +2172,100 @@ fn build(
     Ok(node)
 }
 
+/// What a node becomes when nothing else is possible.
+fn stand_in(desc: &NodeDesc) -> NodeKind {
+    match desc.properties.is_empty() {
+        true => NodeKind::Node2D,
+        false => NodeKind::Node3D,
+    }
+}
+
+/// A node of the type that `desc` names, with nothing but its kind.
+///
+/// This is not in [`build`] because what is there takes room on the stack for
+/// each scene inside of a scene.
+fn own_node(
+    name: &str,
+    desc: &NodeDesc,
+    tree: &mut SceneTree,
+    base: &Path,
+    state: &mut Building,
+    is_stand_in: &mut bool,
+) -> Result<Node, SceneError> {
+    let e = match kind(desc, tree, base) {
+        Ok(kind) => return Ok(Node::new(name, kind)),
+        Err(e) => e,
+    };
+    state.report(match e {
+        SceneError::UnknownType { type_name, .. } if state.has_format => SceneError::Parse {
+            path: PathBuf::from(name),
+            message: format!("unknown type '{type_name}'{NEWER}"),
+        },
+        e => e,
+    })?;
+    let kind = kind(&without_files(desc), tree, base);
+    *is_stand_in = kind.is_err();
+    Ok(Node::new(name, kind.unwrap_or_else(|_| stand_in(desc))))
+}
+
+/// What else can be wrong if a file with a `format` has something unknown.
+const NEWER: &str = ", or the scene was made with a newer RGE";
+
+/// Gives a 3D node its `properties`, and says what is wrong with them.
+fn apply_properties(
+    desc: &NodeDesc,
+    node: &mut Node,
+    state: &mut Building,
+    is_stand_in: bool,
+) -> Result<(), SceneError> {
+    let type_name = node.kind.class_name();
+    let bad = |message: String| SceneError::Parse {
+        path: PathBuf::from(&desc.name),
+        message,
+    };
+    if !node.kind.is_3d() {
+        return state.report(bad(format!(
+            "'properties' are for 3D nodes, and this is a {type_name}: write its fields without \
+             them"
+        )));
+    }
+    let has = |name: &str| desc.properties.contains_key(name);
+    if has("quaternion") && has("rotation_degrees") {
+        state.report(bad(
+            "it has both 'quaternion' and 'rotation_degrees': one of them is enough".to_owned(),
+        ))?;
+    }
+    for (name, value) in &desc.properties {
+        let Err(mut message) = set_from_file(node, name, &value.into()) else {
+            continue;
+        };
+        let is_known = node_type_3d(type_name).is_some_and(|t| t.property(name).is_some());
+        if state.has_format && !is_known {
+            message.push_str(NEWER);
+        }
+        // Of what is only a stand-in, the properties are not known.
+        if !is_stand_in {
+            state.report(bad(message))?;
+        }
+    }
+    let of_2d = [
+        ("position", desc.position.is_some()),
+        ("rotation_degrees", desc.rotation_degrees.is_some()),
+        ("scale", desc.scale.is_some()),
+        ("anchor", desc.anchor.is_some()),
+    ];
+    for (field, _) in of_2d.into_iter().filter(|(_, is_set)| *is_set) {
+        let instead = match field {
+            "anchor" => "a 3D node has none".to_owned(),
+            _ => format!("write it into its 'properties': {{\"{field}\": ...}}"),
+        };
+        state.report(bad(format!(
+            "a {type_name} cannot use '{field}': {instead}"
+        )))?;
+    }
+    Ok(())
+}
+
 /// Scenes inside of scenes go no deeper than this.
 const MAX_INSTANCE_DEPTH: usize = 48;
 
@@ -2034,7 +2279,9 @@ fn instance(path: PathBuf, tree: &mut SceneTree, state: &mut Building) -> Result
     }
     let sub = PackedScene::load(&path)?;
     state.files.push(file);
+    let has_format = std::mem::replace(&mut state.has_format, sub.root.format.is_some());
     let inner = build(&sub.root, tree, &sub.base_dir, state);
+    state.has_format = has_format;
     state.files.pop();
     inner
 }
@@ -2124,6 +2371,9 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
     Ok(match type_name {
         "Node" => NodeKind::Node,
         "Node2D" => NodeKind::Node2D,
+        // Their settings are in `properties`.
+        "Node3D" => NodeKind::Node3D,
+        "Camera3D" => NodeKind::Camera3D(crate::Camera3D::default()),
         "Sprite2D" => {
             let tex = texture(&d.texture)?.unwrap_or(TextureId::WHITE);
             if let Some(normal) = texture(&d.normal_map)? {
@@ -3083,7 +3333,12 @@ fn relative_path(tree: &SceneTree, root: NodeId, from: NodeId, to: NodeId) -> Op
 
 fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<NodeDesc> {
     let n = tree.node(id)?;
-    let t = &n.transform;
+    // A 3D node may have a 2D transform left, which means nothing.
+    let local_3d = tree.local_3d(id);
+    let t = match local_3d {
+        Some(_) => &crate::Transform2D::IDENTITY,
+        None => &n.transform,
+    };
     let mut d = NodeDesc {
         name: n.name.clone(),
         type_name: Some(n.kind.class_name().to_owned()),
@@ -3091,6 +3346,11 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             .script(id)
             .and_then(|s| tree.scripts.name_of(s))
             .map(str::to_owned),
+        properties: local_3d
+            .iter()
+            .flat_map(|local| properties_for_file(local, &n.kind))
+            .filter_map(|(k, v)| Some((k.to_owned(), PropertyValue::from_variant(&v)?)))
+            .collect(),
         position: (t.position != Vec2::ZERO).then(|| t2(t.position)),
         rotation_degrees: (t.rotation != 0.0).then(|| t.rotation.to_degrees()),
         scale: (t.scale != Vec2::ONE).then(|| t2(t.scale)),
@@ -3141,7 +3401,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                     .collect()
             })
             .unwrap_or_default(),
-        anchor: n.anchor.map(t2),
+        anchor: n.anchor.filter(|_| local_3d.is_none()).map(t2),
         groups: n.groups.clone(),
         meta: n
             .meta
@@ -3178,7 +3438,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
     // As the node was before themes: they are applied again after loading.
     match &*crate::theme::unthemed(n) {
         NodeKind::Node | NodeKind::Node2D => {}
-        // What is 3D is not saved yet.
+        // What they have is in `properties`.
         NodeKind::Node3D | NodeKind::Camera3D(_) => {}
         NodeKind::Sprite2D {
             texture,
