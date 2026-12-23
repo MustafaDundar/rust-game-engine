@@ -227,12 +227,15 @@ fn draw_items_are_counted() {
 fn transforms_are_counted() {
     let mut tree = with_nodes(10);
     let node = tree.get_node("Group/N3").unwrap();
+    let sibling = tree.get_node("Group/N4").unwrap();
     let c = count(&mut tree, |t| {
+        t.global_transform(node);
         t.node_mut(node).unwrap().transform.position.x = 5.0;
+        t.global_transform(sibling);
         t.global_transform(node);
         t.global_transform(node);
     });
-    // One walk each, however far up.
+    // One walk for each that found a change, however far up.
     assert_eq!((c.transforms_updated, c.transforms_walked), (0, 2));
     let update = count(&mut tree, |t| t.update_transforms());
     // Looked at and placed.
@@ -246,7 +249,9 @@ fn only_what_moved_is_updated() {
         tree.set_viewport_size(window);
         // Once, if the window is another.
         frame(&mut tree);
-        assert_eq!(frame(&mut tree).transforms_updated, 0);
+        let idle = frame(&mut tree);
+        assert_eq!((idle.transforms_updated, idle.transforms_walked), (0, 0));
+        assert_eq!(idle.nodes_visited, WALKS * 1002);
         let moves = |tree: &mut SceneTree, path: &str| {
             let id = tree.get_node(path).unwrap();
             tree.node_mut(id).unwrap().transform.position.x += 1.0;
@@ -282,4 +287,94 @@ fn every_node_is_updated_once() {
     assert_eq!(update.transforms_updated, 100);
     let at = tree.node(chain[100]).unwrap().global_position();
     assert_eq!(at, vec2(101.0, 0.0));
+}
+
+/// Things that look at where they are all the time, but stay there.
+#[test]
+fn what_stays_in_place_updates_nothing() {
+    let circle = Shape2D::Circle { radius: 4.0 };
+    let buttons = |n: usize| {
+        let button = |i| Node::button(format!("B{i}"), "Ok", vec2(50.0, 20.0));
+        (0..n).map(button)
+    };
+    let nod = Animation::new(1.0).value_track("..:position", [(0.0, Vec2::ZERO)]);
+    let player = rge_core::AnimationPlayer::new().with_animation("nod", nod);
+    let build = |tree: &mut SceneTree| {
+        let root = tree.root();
+        let list = Node::vbox("List").with_children(buttons(20));
+        let rows = Node::scroll_container("Scroll", vec2(80.0, 90.0)).with_child(list);
+        let hud = Node::canvas_layer("Hud", 1).with_follow_safe_area(true);
+        let floor = Shape2D::Rect {
+            size: vec2(900.0, 20.0),
+        };
+        let bodies = (0..20).map(|i| {
+            let at = vec2(i as f32 * 20.0 - 200.0, -14.0);
+            Node::rigid_body(format!("R{i}"), circle).with_position(at)
+        });
+        let still = [
+            hud.with_child(rows).with_children(buttons(5)),
+            Node::static_body("Floor", floor).with_children(bodies),
+            Node::timer("Timer", 0.1, false, true),
+            Node::node2d("Animated").with_child(Node::animation_player("P", player.clone())),
+            Node::raycast("Ray", vec2(0.0, 50.0)),
+            Node::path_follow("Follow"),
+            Node::camera("Camera"),
+        ];
+        for node in still {
+            tree.add_child(root, node);
+        }
+    };
+    for window in WINDOWS {
+        let mut tree = SceneTree::new();
+        tree.set_viewport_size(window);
+        let safe = Rect2::new(vec2(20.0, 0.0), window - vec2(40.0, 10.0));
+        tree.set_window_safe_area(Some(safe));
+        build(&mut tree);
+        // Until the bodies sleep.
+        for _ in 0..120 {
+            frame(&mut tree);
+        }
+        let c = frame(&mut tree);
+        assert_eq!((c.transforms_updated, c.transforms_walked), (0, 0));
+        assert!(c.nodes_visited > tree.node_count() as u64);
+    }
+}
+
+#[test]
+fn slides_and_rays_do_not_walk_up_for_each_body() {
+    struct Walks;
+    impl Script for Walks {
+        fn physics_process(&mut self, ctx: &mut Ctx, delta: f32) {
+            ctx.body().velocity = vec2(30.0, 60.0);
+            ctx.move_and_slide(delta);
+        }
+    }
+    let circle = Shape2D::Circle { radius: 4.0 };
+    let at = |i: usize, y: f32| vec2(i as f32 * 20.0, y);
+    let characters = 30;
+    for window in WINDOWS {
+        let mut tree = SceneTree::new();
+        tree.set_viewport_size(window);
+        let root = tree.root();
+        let bodies =
+            (0..50).map(|i| Node::static_body(format!("S{i}"), circle).with_position(at(i, 40.0)));
+        tree.add_child(root, Node::node2d("Bodies").with_children(bodies));
+        let rays = (0..50)
+            .map(|i| Node::raycast(format!("R{i}"), vec2(0.0, 60.0)).with_position(at(i, 0.0)));
+        tree.add_child(root, Node::node2d("Rays").with_children(rays));
+        frame(&mut tree);
+        let c = frame(&mut tree);
+        assert_eq!((c.transforms_updated, c.transforms_walked), (0, 0));
+        let walkers = (0..characters).map(|i| {
+            let body = Node::character_body(format!("C{i}"), circle);
+            body.with_position(at(i, 0.0)).with_script(Walks)
+        });
+        tree.add_child(root, Node::node2d("Characters").with_children(walkers));
+        frame(&mut tree);
+        let c = frame(&mut tree);
+        assert_eq!(
+            (c.transforms_updated, c.transforms_walked),
+            (characters as u64, 0)
+        );
+    }
 }

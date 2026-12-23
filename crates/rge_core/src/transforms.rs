@@ -132,12 +132,10 @@ fn bits(r: Rect2) -> [u32; 4] {
 }
 
 /// Whether two transforms have the same bits; NaN is NaN.
-#[cfg(debug_assertions)]
 pub(crate) fn is_same(a: crate::Affine2, b: crate::Affine2) -> bool {
     let numbers = a.to_cols_array().into_iter().zip(b.to_cols_array());
-    numbers
-        .into_iter()
-        .all(|(a, b)| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan())
+    let mut numbers = numbers.into_iter();
+    numbers.all(|(a, b)| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan())
 }
 
 #[derive(Default)]
@@ -251,5 +249,13 @@ mod tests {
     fn an_update_notices_a_missed_change() {
         let (mut tree, _) = missed_change();
         tree.update_transforms();
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic = "/root/Parent/Child"]
+    fn a_read_notices_a_missed_change() {
+        let (tree, child) = missed_change();
+        tree.global_transform(child);
     }
 }
