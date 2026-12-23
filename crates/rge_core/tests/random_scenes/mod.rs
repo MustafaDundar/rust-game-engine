@@ -1,6 +1,7 @@
 //! Random scenes whose scripts edit the tree from inside their callbacks, and
 //! a log of everything that happens. The unit tests use them too (see `lib.rs`).
 
+pub mod bodies;
 pub mod reference;
 
 use std::cell::{Cell, RefCell};
@@ -45,6 +46,20 @@ struct World {
 type Shared = Rc<World>;
 
 impl World {
+    fn new(seed: u64, purpose: Purpose) -> Self {
+        let random = 0x9e37_79b9_7f4a_7c15 ^ (seed + 1).wrapping_mul(0xd134_2543_de82_ef95);
+        Self {
+            log: RefCell::default(),
+            random: Cell::new(random),
+            ids: RefCell::default(),
+            purpose,
+            nested: Cell::new(false),
+            next_color: Cell::new(0),
+            themes: RefCell::default(),
+            workshop: RefCell::default(),
+        }
+    }
+
     /// A random number below `n`.
     fn below(&self, n: usize) -> usize {
         let mut x = self.random.get();
@@ -690,16 +705,7 @@ fn drawn(w: &World, tree: &mut SceneTree) {
 
 /// Plays one scene; the log of each frame.
 pub fn play(mut tree: SceneTree, seed: u64, purpose: Purpose) -> Vec<String> {
-    let w: Shared = Rc::new(World {
-        log: RefCell::default(),
-        random: Cell::new(0x9e37_79b9_7f4a_7c15 ^ (seed + 1).wrapping_mul(0xd134_2543_de82_ef95)),
-        ids: RefCell::default(),
-        purpose,
-        nested: Cell::new(false),
-        next_color: Cell::new(0),
-        themes: RefCell::default(),
-        workshop: RefCell::default(),
-    });
+    let w: Shared = Rc::new(World::new(seed, purpose));
     for color in [0x11_2233, 0x99_8877] {
         let color = Color::hex(color);
         let mut theme = Theme::new();
