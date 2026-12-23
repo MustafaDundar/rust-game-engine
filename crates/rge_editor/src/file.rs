@@ -396,7 +396,7 @@ fn real(path: &Path) -> PathBuf {
 }
 
 /// The way from a folder to a file, with `/`. `None` on another drive.
-fn relative(folder: &Path, file: &Path) -> Option<String> {
+pub(crate) fn relative(folder: &Path, file: &Path) -> Option<String> {
     let (folder, file) = (real(folder), real(file));
     let (a, b): (Vec<_>, Vec<_>) = (folder.components().collect(), file.components().collect());
     let common = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
@@ -478,6 +478,8 @@ pub struct Recovery {
     folder: String,
     /// The copy, and the scene in it.
     written: Option<(String, Rc<NodeText>)>,
+    /// The file that the copy is for.
+    original: Option<PathBuf>,
     at: f64,
 }
 
@@ -487,6 +489,7 @@ impl Recovery {
         Self {
             folder: format!("{prefix}recovery/"),
             written: None,
+            original: None,
             at: f64::NEG_INFINITY,
         }
     }
@@ -503,20 +506,21 @@ impl Recovery {
             .written
             .as_ref()
             .is_some_and(|w| Rc::ptr_eq(&w.1, root));
-        if same || (0.0..1.0).contains(&(now - self.at)) {
+        // Another document does not wait.
+        let other = self.original.as_deref() != document.path();
+        if same || (!other && (0.0..1.0).contains(&(now - self.at))) {
             return Ok(());
+        }
+        if other {
+            self.clear()?;
+            self.original = document.path().map(Path::to_path_buf);
         }
         self.at = now;
         let original = document.path().map(|p| p.to_string_lossy().into_owned());
-        let mut hash = DefaultHasher::new();
-        original.hash(&mut hash);
-        if original.is_none() {
-            std::process::id().hash(&mut hash);
-        }
-        let file = format!("{}{:016x}.ron", self.folder, hash.finish());
-        if self.written.as_ref().is_some_and(|w| w.0 != file) {
-            self.clear()?;
-        }
+        let file = match &self.written {
+            Some((file, _)) => file.clone(),
+            None => self.new_file(&original),
+        };
         let original = quote(&original.unwrap_or_default());
         let text = format!("{RECOVERY_NOTE}{original}\n{}", document.scene().print());
         fs::write(&file, text)?;
@@ -524,8 +528,18 @@ impl Recovery {
         Ok(())
     }
 
+    /// A name for a copy. Those that were left behind stay as they are.
+    fn new_file(&self, original: &Option<String>) -> String {
+        let mut hash = DefaultHasher::new();
+        (original, std::process::id()).hash(&mut hash);
+        let name = |n: u64| format!("{}{:016x}.ron", self.folder, hash.finish().wrapping_add(n));
+        let mut free = (0..).map(name).filter(|f| !fs::exists(f));
+        free.next().unwrap_or_default()
+    }
+
     /// Deletes the copy: the work is saved, or the user does not want it.
     pub fn clear(&mut self) -> io::Result<()> {
+        self.at = f64::NEG_INFINITY;
         match self.written.take() {
             Some((file, _)) => fs::remove(file),
             None => Ok(()),

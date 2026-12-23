@@ -1,0 +1,1137 @@
+//! The properties of the selected node at the right.
+//!
+//! A row shows a field of the scene file in fields to type in, a check box or
+//! a list. What is typed is taken over when a field is left or with Enter;
+//! what cannot be used stays in its field, marked red, and the scene is as it
+//! was.
+
+use std::collections::HashSet;
+
+use rge::rge_core::{INSTANCE_OVERRIDES, PropertyInfo, PropertyKind, TextEvent, node_types};
+use rge::{Ctx, HAlign, Key, MouseButton, Node, NodeId, NodeKind, Rect2, SceneTree};
+use rge::{Variant, Vec2};
+
+use crate::dialogs::{Kind, Purpose};
+use crate::document::{Edit, FieldChange};
+use crate::editor::{Command, Editor};
+use crate::layout::HEADER;
+use crate::literal::{indent, numbers, outdent, quote, to_color, unquote};
+use crate::refs::type_name;
+use crate::scene_panel::shown_name;
+use crate::text::{NodeText, NodeUid};
+use crate::ui::{self, FIELD, button, label, place, set_text, show};
+
+const ROW: f32 = 30.0;
+/// Room for the button that resets a field.
+const RESET: f32 = 26.0;
+
+/// What a row shows its value in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Widget {
+    /// The name of the node, which is no field like the others.
+    Name,
+    Check,
+    Options {
+        names: &'static [&'static str],
+        quoted: bool,
+    },
+    /// Numbers with these names before them.
+    Numbers {
+        parts: &'static [&'static str],
+        whole: bool,
+    },
+    Color,
+    File(&'static [&'static str]),
+    Text,
+    LongText,
+    Ron,
+}
+
+/// A row as the scene has it.
+#[derive(Clone, Debug, PartialEq)]
+struct Spec {
+    section: String,
+    name: String,
+    widget: Widget,
+    /// The text in the file.
+    value: Option<String>,
+    default: Option<&'static str>,
+    /// Writes values that are the default, too: an instance has others.
+    explicit: bool,
+}
+
+/// A row in the window.
+struct Row {
+    spec: Spec,
+    /// What the fields show if nothing was typed.
+    texts: Vec<String>,
+    label: NodeId,
+    /// The controls with the value.
+    parts: Vec<NodeId>,
+    /// The names of the parts.
+    names: Vec<NodeId>,
+    /// The swatch of a color, the button of a file, or the one that applies a
+    /// text.
+    extra: Option<NodeId>,
+    reset: NodeId,
+    message: NodeId,
+    error: Option<String>,
+}
+
+/// The panel.
+pub struct Inspector {
+    icon: NodeId,
+    title: NodeId,
+    subtitle: NodeId,
+    scroll: NodeId,
+    content: NodeId,
+    problems: NodeId,
+    open: NodeId,
+    rect: Rect2,
+    node: Option<NodeUid>,
+    /// Titles with their buttons and the texts on them.
+    sections: Vec<(String, NodeId, NodeId)>,
+    folded: HashSet<String>,
+    rows: Vec<Row>,
+    /// Goes up when the rows are made anew: signals of older ones mean nothing.
+    generation: u32,
+    /// The row and part with the text cursor.
+    editing: Option<(usize, usize)>,
+    popup: bool,
+    popup_before: bool,
+    /// Escape ended the typing in this frame, and does nothing else.
+    pub(crate) escaped: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Values and texts
+// ---------------------------------------------------------------------------
+
+/// How to show a property with this value.
+fn widget(kind: PropertyKind, value: Option<&str>) -> Widget {
+    let numbered = |parts, whole| Widget::Numbers { parts, whole };
+    let widget = match kind {
+        PropertyKind::Bool => Widget::Check,
+        PropertyKind::Int { .. } | PropertyKind::Layers => numbered(&[""], true),
+        PropertyKind::Float { .. } => numbered(&[""], false),
+        PropertyKind::Vec2 => numbered(&["x", "y"], false),
+        PropertyKind::Range => numbered(&["min", "max"], false),
+        PropertyKind::Sides => numbered(&["l", "t", "r", "b"], false),
+        PropertyKind::Color => Widget::Color,
+        PropertyKind::Enum(names) => Widget::Options {
+            names,
+            quoted: false,
+        },
+        PropertyKind::Choice(names) => Widget::Options {
+            names,
+            quoted: true,
+        },
+        PropertyKind::Text | PropertyKind::NodePath => Widget::Text,
+        PropertyKind::MultilineText => Widget::LongText,
+        PropertyKind::File(extensions) => Widget::File(extensions),
+        PropertyKind::Ron => Widget::Ron,
+    };
+    match value {
+        Some(value) if texts(&widget, Some(value)).is_none() => Widget::Ron,
+        _ => widget,
+    }
+}
+
+/// What the fields of a widget show for a value in RON. `None` if it cannot
+/// show it.
+fn texts(widget: &Widget, value: Option<&str>) -> Option<Vec<String>> {
+    let Some(value) = value else {
+        let parts = match widget {
+            Widget::Numbers { parts, .. } => parts.len(),
+            _ => 1,
+        };
+        return Some(vec![String::new(); parts]);
+    };
+    let one = |text: String| Some(vec![text]);
+    match widget {
+        Widget::Name => one(value.to_owned()),
+        Widget::Check => matches!(value, "true" | "false").then(|| vec![value.to_owned()]),
+        Widget::Options { names, quoted } => {
+            let name = match quoted {
+                true => unquote(value)?,
+                false => value.to_owned(),
+            };
+            names.contains(&&*name).then(|| vec![name])
+        }
+        Widget::Numbers { parts, .. } => {
+            let numbers = numbers(value)?;
+            let fits = numbers.len() == parts.len() && numbers.iter().all(|n| n.is_finite());
+            fits.then(|| numbers.iter().map(|n| (n + 0.0).to_string()).collect())
+        }
+        Widget::Color => {
+            to_color(value)?;
+            one(unquote(value).unwrap_or_else(|| value.to_owned()))
+        }
+        Widget::File(_) | Widget::Text => {
+            let text = unquote(value)?;
+            // Fields have one line.
+            (!text.contains(['\n', '\r'])).then_some(vec![text])
+        }
+        Widget::LongText => one(unquote(value)?),
+        Widget::Ron => one(outdent(value).0),
+    }
+}
+
+/// A number the way people type it.
+fn read_number(text: &str, whole: bool) -> Result<String, String> {
+    let mut text = text.trim().to_owned();
+    if !text.contains('.') && text.matches(',').count() == 1 {
+        text = text.replace(',', ".");
+    }
+    let number = match numbers(&text).as_deref() {
+        Some([n]) => Some(*n),
+        _ => text.parse().ok(),
+    };
+    match number.filter(|n| n.is_finite()) {
+        Some(n) if whole && n.fract() != 0.0 => Err(format!("{text} is not a whole number")),
+        Some(n) => Ok((n + 0.0).to_string()),
+        None => Err(format!("\"{text}\" is not a number")),
+    }
+}
+
+/// The value in RON for what was typed. `None` takes the field out of the file.
+fn read(spec: &Spec, typed: &[String]) -> Result<Option<String>, String> {
+    let first = typed.first().map_or("", |t| &**t);
+    let empty = typed.iter().all(|t| t.trim().is_empty());
+    match &spec.widget {
+        Widget::Name => Ok(Some(first.to_owned())),
+        Widget::Check => Ok(Some(first.to_owned())),
+        Widget::Options { quoted: true, .. } => Ok(Some(quote(first))),
+        Widget::Options { .. } => Ok(Some(first.to_owned())),
+        Widget::Numbers { .. } | Widget::Color | Widget::File(_) | Widget::Ron if empty => Ok(None),
+        Widget::Numbers { parts, whole } => {
+            // Parts that were not given are as they are without the field.
+            let default = spec.default.and_then(numbers).unwrap_or_default();
+            let mut all = Vec::new();
+            for (i, text) in typed.iter().enumerate() {
+                all.push(match text.trim().is_empty() {
+                    true => default.get(i).copied().unwrap_or(0.0).to_string(),
+                    false => read_number(text, *whole)?,
+                });
+            }
+            Ok(Some(match parts.len() {
+                1 => all.remove(0),
+                _ => format!("({})", all.join(", ")),
+            }))
+        }
+        Widget::Color => {
+            let text = first.trim();
+            let value = match text.starts_with('(') {
+                true => text.to_owned(),
+                false => quote(&format!("#{}", text.trim_start_matches('#'))),
+            };
+            match to_color(&value) {
+                Some(_) => Ok(Some(value)),
+                None => Err("A color looks like #ff8800, or #ff880080 if it is clear".to_owned()),
+            }
+        }
+        Widget::File(_) => Ok(Some(quote(first.trim()))),
+        Widget::Text | Widget::LongText => {
+            let plain = matches!(spec.default, None | Some("\"\""));
+            Ok((!(first.is_empty() && plain)).then(|| quote(first)))
+        }
+        Widget::Ron => {
+            let old = spec.value.as_deref().unwrap_or_default();
+            let (_, by) = outdent(old);
+            let by = if old.contains('\n') { &*by } else { "        " };
+            Ok(Some(indent(first.trim(), by)))
+        }
+    }
+}
+
+/// A property that instances can have, as the type that has it knows it.
+fn override_info(name: &str) -> Option<&'static PropertyInfo> {
+    node_types().iter().find_map(|t| t.property(name))
+}
+
+/// The rows for a node.
+fn specs(node: &NodeText) -> Vec<Spec> {
+    let desc = node.desc();
+    let own = |name: &str| node.field(name).map(str::to_owned);
+    let mut out = vec![Spec {
+        section: String::new(),
+        name: "name".to_owned(),
+        widget: Widget::Name,
+        value: Some(shown_name(node)),
+        default: None,
+        explicit: true,
+    }];
+    let explicit = desc.instance.is_some();
+    let mut add = |section: &str, info: &PropertyInfo| {
+        let value = own(info.name);
+        let flag = matches!(info.kind, PropertyKind::Bool);
+        out.push(Spec {
+            section: section.to_owned(),
+            name: info.name.to_owned(),
+            widget: widget(info.kind, value.as_deref()),
+            value,
+            // What an instance has without the field is in its own file.
+            default: info.default.filter(|_| !explicit || flag),
+            explicit,
+        });
+    };
+    if explicit {
+        let file = PropertyInfo {
+            name: "instance",
+            kind: PropertyKind::File(&["ron"]),
+            default: None,
+        };
+        add("Instance", &file);
+        for name in INSTANCE_OVERRIDES {
+            if let Some(info) = override_info(name) {
+                add("Changes to the instance", info);
+            }
+        }
+    } else if let Some(info) = rge::rge_core::node_type(type_name(node)) {
+        for section in info.sections {
+            for property in section.properties {
+                add(section.title, property);
+            }
+        }
+    }
+    // Everything else in the file, so that nothing is hidden.
+    let known: HashSet<String> = out.iter().map(|s| s.name.clone()).collect();
+    for name in node.field_names() {
+        if !known.contains(name) && !matches!(name, "type" | "children" | "instance") {
+            out.push(Spec {
+                section: "Other fields in the file".to_owned(),
+                name: name.to_owned(),
+                widget: Widget::Ron,
+                value: own(name),
+                default: None,
+                explicit: true,
+            });
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The panel
+// ---------------------------------------------------------------------------
+
+impl Inspector {
+    pub fn new(tree: &mut SceneTree, me: NodeId) -> Self {
+        let texture = tree.textures.create_rgba(1, 1, vec![0; 4], false);
+        let icon = Node::sprite("TypeIcon", texture, Vec2::splat(16.0));
+        let icon = tree.add_child(me, icon);
+        ui::from_corner(tree, icon);
+        let title = tree.add_child(me, label("NodeType", "", "TitleLabel"));
+        let subtitle = label("Selected", "", "DimLabel").with_align(HAlign::Right);
+        let subtitle = tree.add_child(me, subtitle);
+        let scroll = Node::scroll_container("Properties", Vec2::ONE).with_follow_focus(true);
+        let scroll = tree.add_child(me, scroll);
+        let content = Node::rect("Rows", Vec2::ONE, ui::NOTHING);
+        let content = tree.add_child(scroll, content);
+        let problems = tree.add_child(content, label("NodeProblems", "", "ErrorLabel"));
+        let open = tree.add_child(content, button("OpenInstance", "Open scene", ""));
+        tree.connect(open, "pressed", me, "field/open");
+        Self {
+            icon,
+            title,
+            subtitle,
+            scroll,
+            content,
+            problems,
+            open,
+            rect: Rect2::default(),
+            node: None,
+            sections: Vec::new(),
+            folded: HashSet::new(),
+            rows: Vec::new(),
+            generation: 0,
+            editing: None,
+            popup: false,
+            popup_before: false,
+            escaped: false,
+        }
+    }
+
+    /// Whether a list is open: the mouse is for it.
+    pub(crate) fn has_popup(&self) -> bool {
+        self.popup
+    }
+
+    /// The controls of a property, for tests.
+    pub fn field(&self, name: &str) -> Option<&[NodeId]> {
+        let row = self.rows.iter().find(|r| r.spec.name == name)?;
+        Some(&row.parts)
+    }
+
+    /// Why what was typed for a property cannot be used.
+    pub fn field_error(&self, name: &str) -> Option<&str> {
+        let row = self.rows.iter().find(|r| r.spec.name == name)?;
+        row.error.as_deref()
+    }
+
+    /// The button that resets a property.
+    pub fn reset_button(&self, name: &str) -> Option<NodeId> {
+        Some(self.rows.iter().find(|r| r.spec.name == name)?.reset)
+    }
+
+    fn current(&self, tree: &SceneTree) -> Option<(usize, usize)> {
+        let id = tree.focused()?;
+        let editing = tree.line_edit(id).is_some_and(|e| e.is_editing())
+            || tree.text_edit(id).is_some_and(|e| e.is_editing());
+        let mut rows = self.rows.iter().enumerate().filter(|_| editing);
+        rows.find_map(|(i, r)| Some((i, r.parts.iter().position(|&p| p == id)?)))
+    }
+
+    /// Makes the rows of another node.
+    fn build(&mut self, tree: &mut SceneTree, me: NodeId, specs: Vec<Spec>) {
+        for row in self.rows.drain(..) {
+            let all = [row.label, row.reset, row.message];
+            let more = row.parts.into_iter().chain(row.names).chain(row.extra);
+            all.into_iter()
+                .chain(more)
+                .for_each(|id| tree.queue_free(id));
+        }
+        for (_, id, _) in self.sections.drain(..) {
+            tree.queue_free(id);
+        }
+        self.editing = None;
+        self.generation += 1;
+        let generation = self.generation;
+        for (i, spec) in specs.into_iter().enumerate() {
+            let method = |what: &str| format!("field/{generation}/{i}/{what}");
+            if !spec.section.is_empty() && self.sections.last().is_none_or(|s| s.0 != spec.section)
+            {
+                let head = button("Section", "", "SectionButton");
+                let head = tree.add_child(self.content, head);
+                tree.connect(head, "pressed", me, &method("fold"));
+                let text = tree.add_child(head, label("Title", "", "SectionLabel"));
+                self.sections.push((spec.section.clone(), head, text));
+            }
+            let mut add = |node: Node| tree.add_child(self.content, node);
+            let title = add(label("Property", &spec.name, "DimLabel"));
+            let size = Vec2::new(60.0, FIELD);
+            let mut names = Vec::new();
+            let mut extra = None;
+            let line = |name: &str| Node::line_edit(name, "", size);
+            let parts = match &spec.widget {
+                Widget::Name | Widget::Text => vec![add(line("Value"))],
+                Widget::Numbers { parts, .. } => {
+                    names = parts
+                        .iter()
+                        .filter(|n| !n.is_empty())
+                        .map(|n| add(label("Part", n, "DimLabel")))
+                        .collect();
+                    parts.iter().map(|n| add(line(n))).collect()
+                }
+                Widget::Check => vec![add(Node::check_box("Value", "", size))],
+                Widget::Options { names, .. } => {
+                    vec![add(Node::option_button("Value", names.to_vec(), size))]
+                }
+                Widget::Color => {
+                    extra = Some(add(Node::rect("Swatch", size, ui::NOTHING)));
+                    vec![add(line("Value"))]
+                }
+                Widget::File(_) => {
+                    extra = Some(add(button("Browse", "...", "")));
+                    vec![add(line("Value"))]
+                }
+                Widget::LongText | Widget::Ron => {
+                    extra = Some(add(button("Apply", "Apply", "PrimaryButton")));
+                    vec![add(Node::text_edit("Value", "", size))]
+                }
+            };
+            let reset = add(button("Reset", "×", "FlatButton"));
+            let message = add(label("Message", "", "ErrorLabel"));
+            tree.connect(reset, "pressed", me, &method("reset"));
+            match &spec.widget {
+                Widget::Check => tree.connect(parts[0], "pressed", me, &method("toggle")),
+                Widget::Options { .. } => {
+                    tree.connect(parts[0], "item_selected", me, &method("choose"));
+                }
+                _ => {}
+            }
+            if let Some(id) = extra {
+                let what = match spec.widget {
+                    Widget::File(_) => "browse",
+                    _ => "apply",
+                };
+                if !matches!(spec.widget, Widget::Color) {
+                    tree.connect(id, "pressed", me, &method(what));
+                }
+            }
+            self.rows.push(Row {
+                spec,
+                texts: Vec::new(),
+                label: title,
+                parts,
+                names,
+                extra,
+                reset,
+                message,
+                error: None,
+            });
+        }
+    }
+
+    /// Shows the value of a row, unless something is typed there that is not
+    /// taken over yet.
+    fn fill(&mut self, tree: &mut SceneTree, i: usize, spec: Spec, fresh: bool) {
+        let editing = self.editing.is_some_and(|e| e.0 == i);
+        let row = &mut self.rows[i];
+        let same = !fresh && row.spec.value == spec.value;
+        row.spec = spec;
+        if same && (editing || row.error.is_some()) {
+            return;
+        }
+        row.error = None;
+        let value = row.spec.value.as_deref().or(row.spec.default);
+        row.texts = texts(&row.spec.widget, value)
+            .or_else(|| texts(&row.spec.widget, None))
+            .unwrap_or_default();
+        row.restore(tree);
+    }
+
+    /// Puts everything where it belongs.
+    fn arrange(&mut self, tree: &mut SceneTree, instance: bool, problems: &str) {
+        let r = self.rect;
+        let header = Rect2::new(r.position, Vec2::new(r.size.x, HEADER));
+        let at = header.position + Vec2::new(10.0, 10.0);
+        place(tree, self.icon, Rect2::new(at, Vec2::splat(16.0)));
+        let text = Rect2::new(
+            header.position + Vec2::new(33.0, 0.0),
+            header.size - Vec2::new(43.0, 0.0),
+        );
+        place(tree, self.title, text);
+        place(tree, self.subtitle, text);
+        let below = Rect2::new(
+            r.position + Vec2::new(0.0, HEADER),
+            (r.size - Vec2::new(0.0, HEADER)).max(Vec2::ZERO),
+        );
+        place(tree, self.scroll, below);
+
+        let width = r.size.x - 10.0;
+        let left = 10.0;
+        let middle = (width * 0.4).clamp(70.0, 170.0).round();
+        let end = width - RESET;
+        let mut y = 2.0;
+        let wrapped = ui::wrap(tree, problems, width - 2.0 * left);
+        set_text(tree, self.problems, &wrapped);
+        show(tree, self.problems, !wrapped.is_empty());
+        if !wrapped.is_empty() {
+            let height = ui::text_height(tree, &wrapped);
+            let at = Vec2::new(left, y);
+            place(
+                tree,
+                self.problems,
+                Rect2::new(at, Vec2::new(width, height)),
+            );
+            y += height + 8.0;
+        }
+        show(tree, self.open, instance);
+
+        let mut section = "";
+        let mut heads = self.sections.iter();
+        let editing = self.editing.map(|e| e.0);
+        for (i, row) in self.rows.iter().enumerate() {
+            if row.spec.section != section {
+                section = &row.spec.section;
+                if let Some((title, head, text)) = heads.next() {
+                    y += 6.0;
+                    let mark = if self.folded.contains(title) {
+                        "+"
+                    } else {
+                        "–"
+                    };
+                    set_text(tree, *text, &format!("{mark}  {title}"));
+                    let inside = Vec2::new(width - 24.0, 24.0);
+                    place(tree, *text, Rect2::new(Vec2::new(8.0, 0.0), inside));
+                    place(
+                        tree,
+                        *head,
+                        Rect2::new(Vec2::new(4.0, y), Vec2::new(width - 8.0, 24.0)),
+                    );
+                    y += 28.0;
+                }
+            }
+            let shown = !self.folded.contains(&row.spec.section);
+            let is_set = row.spec.value.is_some() && row.spec.widget != Widget::Name;
+            let all = [row.label].into_iter().chain(row.parts.iter().copied());
+            for id in all.chain(row.names.iter().copied()).chain(row.extra) {
+                show(tree, id, shown);
+            }
+            let removable = is_set && row.spec.name != "instance";
+            show(tree, row.reset, shown && removable);
+            show(tree, row.message, shown && row.error.is_some());
+            if !shown {
+                continue;
+            }
+            row.style(tree, is_set);
+            let box_at = |x: f32, y: f32, w: f32| {
+                Rect2::new(
+                    Vec2::new(x.round(), y),
+                    Vec2::new(w.max(8.0).round(), FIELD),
+                )
+            };
+            let name = ui::fit(tree, &row.spec.name, ui::FONT_SIZE, middle - left - 6.0);
+            set_text(tree, row.label, &name);
+            place(tree, row.label, box_at(left, y, middle - left));
+            place(tree, row.reset, box_at(end + 2.0, y, RESET - 6.0));
+            let field = end - middle;
+            match row.spec.widget {
+                Widget::Numbers { parts, .. } if parts.len() > 1 => {
+                    let gap = 6.0;
+                    let title = if parts.len() == 4 || parts[0] == "x" {
+                        12.0
+                    } else {
+                        28.0
+                    };
+                    let part = (field - gap) * 0.5;
+                    for (i, &id) in row.parts.iter().enumerate() {
+                        let x = middle + (part + gap) * (i % 2) as f32;
+                        let y = y + (ROW - 2.0) * (i / 2) as f32;
+                        place(tree, row.names[i], box_at(x, y, title));
+                        place(tree, id, box_at(x + title, y, part - title));
+                    }
+                    y += (ROW - 2.0) * (parts.len() / 2 - 1) as f32;
+                }
+                Widget::Color => {
+                    if let Some(id) = row.extra {
+                        let color = row
+                            .texts
+                            .first()
+                            .and_then(|t| to_color(t).or_else(|| to_color(&quote(t))));
+                        ui::set_color(tree, id, color.unwrap_or(ui::NOTHING));
+                        place(tree, id, box_at(middle, y, FIELD));
+                    }
+                    let x = middle + FIELD + 5.0;
+                    place(tree, row.parts[0], box_at(x, y, end - x));
+                }
+                Widget::File(_) => {
+                    if let Some(id) = row.extra {
+                        place(tree, id, box_at(end - 28.0, y, 28.0));
+                    }
+                    place(tree, row.parts[0], box_at(middle, y, field - 33.0));
+                }
+                Widget::LongText | Widget::Ron => {
+                    let typed = tree.text_edit_text(row.parts[0]).unwrap_or_default();
+                    let changed = row.texts.first() != Some(&typed);
+                    if let Some(id) = row.extra {
+                        show(tree, id, changed && editing == Some(i));
+                        place(tree, id, box_at(end - 62.0, y, 62.0));
+                    }
+                    let lines = typed.lines().count().clamp(1, 12);
+                    let line = tree
+                        .text_edit(row.parts[0])
+                        .map_or(18.0, |e| e.line_height());
+                    // With the space above and below the text.
+                    let height = (lines as f32 * line).ceil() + 14.0;
+                    y += ROW - 3.0;
+                    let at =
+                        Rect2::new(Vec2::new(left, y), Vec2::new((end - left).max(8.0), height));
+                    place(tree, row.parts[0], at);
+                    y += height + 4.0 - ROW;
+                }
+                _ => place(tree, row.parts[0], box_at(middle, y, field)),
+            }
+            y += ROW;
+            if let Some(error) = &row.error {
+                let text = ui::wrap(tree, error, end - left);
+                set_text(tree, row.message, &text);
+                let height = ui::text_height(tree, &text);
+                let at = Rect2::new(Vec2::new(left, y - 2.0), Vec2::new(field, height));
+                place(tree, row.message, at);
+                y += height + 5.0;
+            }
+            if row.spec.name == "instance" && instance {
+                place(tree, self.open, box_at(middle, y, field));
+                y += ROW;
+            }
+        }
+        let size = Vec2::new(width, y + 12.0);
+        place(tree, self.content, Rect2::new(Vec2::ZERO, size));
+    }
+}
+
+impl Row {
+    /// What is in its fields now.
+    fn typed(&self, tree: &SceneTree) -> Vec<String> {
+        let text = |&id: &NodeId| {
+            let line = tree.line_edit_text(id).map(str::to_owned);
+            line.or_else(|| tree.text_edit_text(id))
+        };
+        match self.spec.widget {
+            Widget::Check | Widget::Options { .. } => self.texts.clone(),
+            _ => self.parts.iter().filter_map(text).collect(),
+        }
+    }
+
+    /// Shows the value again instead of what was typed.
+    fn restore(&self, tree: &mut SceneTree) {
+        for (&id, text) in self.parts.iter().zip(&self.texts) {
+            match &self.spec.widget {
+                Widget::Check => tree.set_button_pressed(id, text == "true"),
+                Widget::Options { names, .. } => {
+                    let index = names.iter().position(|n| n == text);
+                    tree.select_option(id, index.map_or(-1, |i| i as i32));
+                }
+                Widget::LongText | Widget::Ron => {
+                    if tree.text_edit_text(id).as_ref() != Some(text) {
+                        tree.set_text_edit_text(id, text);
+                        if let Some(edit) = tree.text_edit_mut(id) {
+                            edit.clear_undo_history();
+                        }
+                    }
+                }
+                _ => {
+                    if tree.line_edit_text(id) != Some(text) {
+                        tree.set_line_edit_text(id, text);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bright if the file has the field, red if something is wrong.
+    fn style(&self, tree: &mut SceneTree, is_set: bool) {
+        let bad = self.error.is_some();
+        let set = is_set || self.spec.widget == Widget::Name;
+        let style = |good: &'static str, dim: &'static str, wrong: &'static str| match (bad, set) {
+            (true, _) => wrong,
+            (_, true) => good,
+            _ => dim,
+        };
+        ui::set_style(
+            tree,
+            self.label,
+            style("BrightLabel", "DimLabel", "ErrorLabel"),
+        );
+        for &id in &self.parts {
+            let name = match self.spec.widget {
+                Widget::Check => continue,
+                Widget::Options { .. } => style("", "DimOption", ""),
+                Widget::LongText | Widget::Ron => style("", "DimText", "BadText"),
+                _ => style("", "DimField", "BadField"),
+            };
+            ui::set_style(tree, id, name);
+        }
+    }
+}
+
+impl Editor {
+    pub fn inspector(&self) -> &Inspector {
+        &self.inspector
+    }
+
+    pub(crate) fn show_inspector(&mut self, ctx: &mut Ctx) {
+        let tree = &mut *ctx.tree;
+        let document = self.document.as_ref();
+        let node = self.selected();
+        let text = document.and_then(|d| d.scene().node(node?));
+        let specs = text.map(|t| specs(t)).unwrap_or_default();
+        let panel = &mut self.inspector;
+        panel.rect = self.rects.inspector;
+        let shape = |s: &Spec| (s.section.clone(), s.name.clone(), s.widget);
+        let same = panel.node == node
+            && panel.rows.len() == specs.len()
+            && panel
+                .rows
+                .iter()
+                .zip(&specs)
+                .all(|(a, b)| shape(&a.spec) == shape(b));
+        if panel.node != node {
+            tree.set_scroll(panel.scroll, Vec2::ZERO);
+        }
+        panel.node = node;
+        if !same {
+            panel.build(tree, self.nodes.me, specs.clone());
+        }
+        for (i, spec) in specs.into_iter().enumerate() {
+            panel.fill(tree, i, spec, !same);
+        }
+
+        let (icon, title) = match text {
+            Some(t) if t.desc().instance.is_some() => ("scene", "Instance"),
+            Some(t) => (type_name(t), type_name(t)),
+            None => ("", ""),
+        };
+        let count = document.map_or(0, |d| d.selection().len());
+        let subtitle = match (count, document) {
+            (_, None) => String::new(),
+            (0, _) => "Nothing is selected".to_owned(),
+            (1, _) => String::new(),
+            (n, _) => format!("the last of {n}"),
+        };
+        set_text(tree, panel.title, title);
+        set_text(tree, panel.subtitle, &subtitle);
+        show(tree, panel.icon, text.is_some());
+        let picture = self.icons.get(icon);
+        if let Some(NodeKind::Sprite2D { texture, .. }) =
+            tree.node_mut(panel.icon).map(|n| &mut n.kind)
+        {
+            *texture = picture;
+        }
+        let problems: Vec<&str> = self
+            .problems
+            .iter()
+            .filter(|p| Some(p.0) == node)
+            .map(|p| &*p.1)
+            .collect();
+        let instance = text.is_some_and(|t| t.desc().instance.is_some());
+        panel.arrange(tree, instance, &problems.join("\n"));
+    }
+
+    /// Takes over what was typed in a field that is not edited any more.
+    pub(crate) fn poll_fields(&mut self, ctx: &mut Ctx) {
+        let tree = &*ctx.tree;
+        let panel = &mut self.inspector;
+        let open = panel.rows.iter().any(|r| {
+            let list = r.parts.first().and_then(|&id| tree.option_button(id));
+            list.is_some_and(|o| o.is_open())
+        });
+        panel.popup = open || panel.popup_before;
+        panel.popup_before = open;
+
+        panel.escaped = false;
+        let now = panel.current(tree);
+        let before = std::mem::replace(&mut panel.editing, now);
+        let input = &tree.input;
+        let escape = input.is_key_just_pressed(Key::Escape)
+            || input.text_events().contains(&TextEvent::Escape);
+        if let Some((row, _)) = before.filter(|_| before != now) {
+            if escape {
+                panel.escaped = true;
+                panel.rows[row].error = None;
+                panel.rows[row].restore(ctx.tree);
+                self.stale = true;
+            } else if let Err(text) = self.commit_row(ctx, row) {
+                self.fail(text);
+            }
+        }
+        let Some((row, part)) = now else {
+            return;
+        };
+        let input = ctx.input();
+        let clicked = input.is_mouse_button_just_pressed(MouseButton::Left);
+        let tab = input.is_key_just_pressed(Key::Tab);
+        let back = ui::held(input, ui::SHIFT);
+        let rows = &self.inspector.rows;
+        let id = rows[row].parts[part];
+        if matches!(rows[row].spec.widget, Widget::LongText | Widget::Ron) {
+            // It grows with its text, and shows whether there is something to
+            // apply.
+            self.stale = true;
+        } else if tab {
+            self.next_field(ctx, id, back);
+        } else if clicked && before != now {
+            // A number is mostly typed anew.
+            let numbers = matches!(rows[row].spec.widget, Widget::Numbers { .. });
+            if let Some(edit) = ctx.tree.line_edit_mut(id).filter(|_| numbers) {
+                edit.select_all();
+            }
+        }
+    }
+
+    /// Goes on typing in the next field.
+    fn next_field(&mut self, ctx: &mut Ctx, from: NodeId, back: bool) {
+        let folded = &self.inspector.folded;
+        let rows = self.inspector.rows.iter();
+        let shown = rows.filter(|r| !folded.contains(&r.spec.section));
+        let fields = shown.flat_map(|r| r.parts.iter().copied());
+        let fields: Vec<NodeId> = fields
+            .filter(|&id| ctx.tree.line_edit(id).is_some())
+            .collect();
+        let Some(i) = fields.iter().position(|&f| f == from) else {
+            return;
+        };
+        let count = fields.len();
+        let next = fields[(i + if back { count - 1 } else { 1 }) % count];
+        if let Err(text) = self.commit_pending(ctx) {
+            self.fail(text);
+        }
+        ctx.tree.unedit_line(from);
+        ctx.tree.edit_line(next);
+        if let Some(edit) = ctx.tree.line_edit_mut(next) {
+            edit.select_all();
+        }
+        self.inspector.editing = self.inspector.current(ctx.tree);
+    }
+
+    /// Takes over what is being typed, before something else happens. An error
+    /// says why that is not possible; the scene is as it was then.
+    pub(crate) fn commit_pending(&mut self, ctx: &mut Ctx) -> Result<(), String> {
+        match self.inspector.editing {
+            Some((row, _)) => self.commit_row(ctx, row),
+            None => Ok(()),
+        }
+    }
+
+    fn commit_row(&mut self, ctx: &mut Ctx, i: usize) -> Result<(), String> {
+        let Some(row) = self.inspector.rows.get(i) else {
+            return Ok(());
+        };
+        let typed = row.typed(ctx.tree);
+        if typed == row.texts {
+            if self.inspector.rows[i].error.take().is_some() {
+                self.stale = true;
+            }
+            return Ok(());
+        }
+        let result = read(&row.spec, &typed).and_then(|value| self.set_row(ctx, i, value));
+        let row = &mut self.inspector.rows[i];
+        row.error = result.as_ref().err().cloned();
+        if result.is_ok() {
+            // Also if it is the same value written in another way.
+            row.restore(ctx.tree);
+        }
+        self.stale = true;
+        result.map_err(|e| format!("{}: {e}", self.inspector.rows[i].spec.name))
+    }
+
+    /// Changes the field of a row to a value in RON, or takes it out.
+    fn set_row(&mut self, ctx: &mut Ctx, i: usize, value: Option<String>) -> Result<(), String> {
+        let (Some(node), Some(row)) = (self.inspector.node, self.inspector.rows.get(i)) else {
+            return Ok(());
+        };
+        let name = row.spec.name.clone();
+        let (edit, label) = match row.spec.widget {
+            Widget::Name => {
+                let name = value.unwrap_or_default();
+                (Edit::Rename { node, name }, "Rename".to_owned())
+            }
+            _ => {
+                let change = FieldChange {
+                    node,
+                    field: name.clone(),
+                    value,
+                };
+                (Edit::Set(vec![change]), format!("Set {name}"))
+            }
+        };
+        let done = self.try_apply(ctx, edit, &label, None);
+        done.map_err(|e| e.message)?;
+        // The field shows what the scene has now: it may have been limited.
+        let document = self.document.as_ref();
+        let text = document.and_then(|d| d.scene().node(node));
+        let spec = text.and_then(|t| specs(t).into_iter().find(|s| s.name == name));
+        if let Some(spec) = spec.filter(|s| s.widget == self.inspector.rows[i].spec.widget) {
+            self.inspector.fill(ctx.tree, i, spec, true);
+        }
+        Ok(())
+    }
+
+    /// Undo while typing gives the old text back. `true` if there is nothing
+    /// typed, and the document is meant.
+    pub(crate) fn undo_in_field(&mut self, ctx: &mut Ctx, undo: bool) -> bool {
+        let Some((i, _)) = self.inspector.editing else {
+            return false;
+        };
+        let row = &mut self.inspector.rows[i];
+        if matches!(row.spec.widget, Widget::LongText | Widget::Ron) {
+            // It has an undo of its own.
+            return false;
+        }
+        if row.typed(ctx.tree) == row.texts {
+            return true;
+        }
+        if undo {
+            row.error = None;
+            row.restore(ctx.tree);
+            self.stale = true;
+        }
+        false
+    }
+
+    /// A button, check box or list of a row was used.
+    pub(crate) fn field_event(&mut self, ctx: &mut Ctx, method: &str, args: &[Variant]) {
+        if method == "open" {
+            return self.run(ctx, Command::OpenInstance);
+        }
+        let mut parts = method.split('/');
+        let mut number = || parts.next().and_then(|p| p.parse::<usize>().ok());
+        let (Some(generation), Some(i)) = (number(), number()) else {
+            return;
+        };
+        let what = parts.next().unwrap_or_default();
+        if generation != self.inspector.generation as usize {
+            return;
+        }
+        let Some(row) = self.inspector.rows.get(i) else {
+            return;
+        };
+        let (spec, part) = (row.spec.clone(), row.parts[0]);
+        self.say("");
+        let value = match what {
+            "fold" => {
+                let title = spec.section;
+                if !self.inspector.folded.remove(&title) {
+                    self.inspector.folded.insert(title);
+                }
+                self.stale = true;
+                None
+            }
+            "reset" => Some(None),
+            "toggle" => {
+                let on = ctx.tree.button_pressed(part);
+                Some(Some(on.to_string()))
+            }
+            "choose" => {
+                let index = args.first().and_then(Variant::as_int);
+                let Widget::Options { names, .. } = spec.widget else {
+                    return;
+                };
+                let name = index.and_then(|i| names.get(i as usize));
+                name.and_then(|n| read(&spec, &[(*n).to_owned()]).ok())
+            }
+            "browse" => {
+                if let (Some(node), Widget::File(extensions)) = (self.inspector.node, spec.widget) {
+                    let purpose = Purpose::Property {
+                        node,
+                        field: spec.name,
+                        extensions,
+                    };
+                    self.open_dialog(ctx, Kind::Files(purpose));
+                }
+                return;
+            }
+            // Leaving the text was enough.
+            _ => None,
+        };
+        if let Some(value) = value {
+            // The default need not be in the file.
+            let default = spec.default.filter(|_| !spec.explicit);
+            let value = value.filter(|v| Some(&**v) != default);
+            if let Err(text) = self.set_row(ctx, i, value) {
+                self.inspector.rows[i].error = Some(text.clone());
+                self.fail(text);
+            }
+            self.stale = true;
+        }
+        ctx.tree.release_focus();
+    }
+
+    /// Sets a file that was chosen in a dialog.
+    pub(crate) fn set_file(&mut self, ctx: &mut Ctx, node: NodeUid, field: &str, path: &str) {
+        let edit = Edit::Set(vec![FieldChange::new(node, field, quote(path))]);
+        self.apply(ctx, edit, &format!("Set {field}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file::from_text;
+
+    fn spec(kind: PropertyKind, value: Option<&str>, default: Option<&'static str>) -> Spec {
+        Spec {
+            section: String::new(),
+            name: "x".to_owned(),
+            widget: widget(kind, value),
+            value: value.map(str::to_owned),
+            default,
+            explicit: false,
+        }
+    }
+
+    fn typed(spec: &Spec, texts: &[&str]) -> Result<Option<String>, String> {
+        let texts: Vec<String> = texts.iter().map(|t| (*t).to_owned()).collect();
+        read(spec, &texts)
+    }
+
+    #[test]
+    fn numbers_are_read_as_people_type_them() {
+        let vec = spec(PropertyKind::Vec2, Some("(1.50, -2)"), Some("(1, 1)"));
+        assert_eq!(
+            texts(&vec.widget, vec.value.as_deref()),
+            Some(vec!["1.5".to_owned(), "-2".to_owned()])
+        );
+        let ok = |t: &[&str]| typed(&vec, t).expect("numbers");
+        assert_eq!(ok(&["3,5", " .25 "]).as_deref(), Some("(3.5, 0.25)"));
+        assert_eq!(ok(&["", "4"]).as_deref(), Some("(1, 4)"));
+        assert_eq!(ok(&["", ""]), None);
+        for bad in ["x", "1, 2, 3", "NaN", "inf", "1e999", "1)"] {
+            assert!(typed(&vec, &[bad, "1"]).is_err(), "{bad}");
+        }
+        let layers = spec(PropertyKind::Layers, Some("0xffffffff"), Some("1"));
+        assert_eq!(
+            texts(&layers.widget, layers.value.as_deref()),
+            Some(vec!["4294967295".to_owned()])
+        );
+        assert!(typed(&layers, &["1.5"]).is_err());
+    }
+
+    #[test]
+    fn values_that_do_not_fit_are_shown_as_they_are() {
+        for (kind, value) in [
+            (PropertyKind::Vec2, "Some((1, 2))"),
+            (PropertyKind::Bool, "yes"),
+            (PropertyKind::Color, "\"red\""),
+            (PropertyKind::Choice(&["left"]), "\"up\""),
+            (PropertyKind::Text, "\"a\\nb\""),
+        ] {
+            assert_eq!(widget(kind, Some(value)), Widget::Ron, "{value}");
+        }
+        assert_eq!(
+            widget(PropertyKind::Text, Some("r#\"a\"#")),
+            Widget::Text,
+            "raw strings are texts"
+        );
+    }
+
+    #[test]
+    fn colors_and_texts() {
+        let color = spec(PropertyKind::Color, None, Some("\"#ffffff\""));
+        assert_eq!(typed(&color, &["ff8800"]), Ok(Some("\"#ff8800\"".into())));
+        assert_eq!(typed(&color, &["(1, 0, 0)"]), Ok(Some("(1, 0, 0)".into())));
+        assert_eq!(typed(&color, &[""]), Ok(None));
+        assert!(typed(&color, &["reddish"]).is_err());
+        let text = spec(PropertyKind::Text, None, None);
+        assert_eq!(typed(&text, &["a \"b\""]), Ok(Some(r#""a \"b\"""#.into())));
+        assert_eq!(typed(&text, &[""]), Ok(None));
+        let text = spec(PropertyKind::Text, None, Some("\"Master\""));
+        assert_eq!(typed(&text, &[""]), Ok(Some("\"\"".into())));
+    }
+
+    #[test]
+    fn long_values_keep_their_place_in_the_file() {
+        let value = "[\n            \"  a\",\n                1,\n        ]";
+        let list = spec(PropertyKind::Ron, Some(value), None);
+        let shown = texts(&list.widget, Some(value)).expect("a text");
+        assert_eq!(shown[0], "[\n    \"  a\",\n        1,\n]");
+        assert_eq!(read(&list, &shown), Ok(Some(value.to_owned())));
+    }
+
+    #[test]
+    fn every_field_of_the_file_has_a_row() {
+        let document = from_text(
+            r#"(name: "A", instance: "b.ron", position: (1, 2), radius: 5, meta: {"a": 1},
+               children: [(name: "B", type: "Later3D", shape: None, fresh: true)])"#,
+        );
+        // Unknown fields are refused by the engine, unknown types are not.
+        assert!(document.is_err());
+        let document = from_text(
+            r#"(name: "A", instance: "b.ron", position: (1, 2), radius: 5, meta: {"a": 1},
+               children: [(name: "B", type: "Later3D", radius: 3)])"#,
+        )
+        .expect("a scene");
+        let root = document.scene().root();
+        let names = |node: &NodeText| {
+            let specs = specs(node);
+            let set = specs.into_iter().filter(|s| s.value.is_some());
+            set.map(|s| (s.name, s.widget == Widget::Ron))
+                .collect::<Vec<_>>()
+        };
+        let named = |n: &str, ron: bool| (n.to_owned(), ron);
+        assert_eq!(
+            names(root),
+            [
+                named("name", false),
+                named("instance", false),
+                named("position", false),
+                named("meta", true),
+                named("radius", true),
+            ]
+        );
+        let child = root.children().next().expect("a child");
+        assert_eq!(names(child), [named("name", false), named("radius", true)]);
+    }
+}

@@ -9,9 +9,21 @@
 //! - [`refs`]: paths between nodes, which follow renamed and moved nodes.
 //! - [`literal`]: single values as text.
 
+pub mod canvas;
+pub mod dialogs;
 pub mod document;
+pub mod editor;
 pub mod file;
+pub mod gizmos;
+pub mod icons;
+pub mod inspector;
+pub mod layout;
 pub mod literal;
 pub mod refs;
+pub mod run;
+pub mod scene_panel;
+pub mod settings;
 pub mod stage;
 pub mod text;
+mod ui;
+pub mod view;

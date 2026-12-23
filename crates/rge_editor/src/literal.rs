@@ -4,7 +4,7 @@ use rge::rge_core::scene_file::ColorValue;
 use rge::rge_core::{PropertyInfo, PropertyKind};
 use rge::{Color, Vec2};
 
-use crate::text::{Token, single_value, tokens};
+use crate::text::{Token, indent_lines, single_value, tokens};
 
 /// `text` as a string in RON, with quotes.
 pub fn quote(text: &str) -> String {
@@ -62,6 +62,28 @@ pub fn color(c: Color) -> String {
             format!("({r}, {g}, {b}, {a})")
         }
     }
+}
+
+/// Takes away the indentation that all later lines of a value have. Returns
+/// the value and that indentation.
+pub fn outdent(value: &str) -> (String, String) {
+    let mut least: Option<String> = None;
+    indent_lines(value, &mut |indent| {
+        if least.as_ref().is_none_or(|l| indent.len() < l.len()) {
+            least = Some(indent.to_owned());
+        }
+        String::new()
+    });
+    let least = least.unwrap_or_default();
+    let cut = |indent: &str| indent.strip_prefix(&*least).unwrap_or(indent).to_owned();
+    let out = indent_lines(value, &mut |i| cut(i));
+    (out.unwrap_or_else(|| value.to_owned()), least)
+}
+
+/// Indents all lines of a value but the first one.
+pub fn indent(value: &str, by: &str) -> String {
+    let out = indent_lines(value, &mut |indent| format!("{by}{indent}"));
+    out.unwrap_or_else(|| value.to_owned())
 }
 
 fn to_number(word: &str) -> Option<f64> {

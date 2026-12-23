@@ -47,6 +47,10 @@ pub struct Stage {
     error: Option<String>,
     rebuilds: u32,
     stale: bool,
+    /// Draw the scene with its lights and tints.
+    pub lights: bool,
+    /// Draw the shapes of bodies and areas.
+    pub shapes: bool,
 }
 
 impl Stage {
@@ -63,6 +67,8 @@ impl Stage {
             error: None,
             rebuilds: 0,
             stale: false,
+            lights: true,
+            shapes: false,
         }
     }
 
@@ -86,6 +92,7 @@ impl Stage {
         if let Some((old, old_folder)) = &self.shown
             && !self.stale
             && old_folder == folder
+            && old.root().uid() == scene.root().uid()
         {
             how = compare(old.root(), scene.root());
         }
@@ -222,6 +229,8 @@ impl Stage {
     /// Draws the scene into a texture of `to`. `false` if there is nothing to
     /// draw.
     pub fn draw(&mut self, to: &mut SceneTree, texture: TextureId, view: CanvasView) -> bool {
+        self.tree.debug.unshaded = !self.lights;
+        self.tree.debug.show_collision = self.shapes;
         self.root.is_some()
             && self
                 .guard(|stage| to.draw_scene(texture, &mut stage.tree, view))
@@ -425,8 +434,14 @@ impl Stage {
 
     /// The live nodes of a node: more than one for an instance.
     fn parts(&self, uid: NodeUid) -> Vec<NodeId> {
-        let own = |id: &NodeId| self.owners.get(id) == Some(&uid);
-        self.tree.tree_order().into_iter().filter(own).collect()
+        let mut found: Vec<NodeId> = self.node(uid).into_iter().collect();
+        let mut next = 0;
+        while let Some(node) = found.get(next).and_then(|&id| self.tree.node(id)) {
+            let own = |id: &&NodeId| self.owners.get(id) == Some(&uid);
+            found.extend(node.children().iter().filter(own));
+            next += 1;
+        }
+        found
     }
 
     /// Whether a node has no size and is shown by a marker at its origin.

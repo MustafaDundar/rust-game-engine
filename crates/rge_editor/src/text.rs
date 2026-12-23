@@ -982,7 +982,7 @@ fn indentation(text: &str) -> String {
 
 /// Changes the indentation of every line that starts in `text`, but not in
 /// strings.
-fn indent_lines(text: &str, f: &mut impl FnMut(&str) -> String) -> Option<String> {
+pub(crate) fn indent_lines(text: &str, f: &mut impl FnMut(&str) -> String) -> Option<String> {
     if !text.contains('\n') {
         return None;
     }
