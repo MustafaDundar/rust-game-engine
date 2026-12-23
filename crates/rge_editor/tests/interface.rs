@@ -1321,6 +1321,8 @@ fn output_can_be_read_while_it_comes() {
         w.frames(1);
     };
     until(&mut w, 1950);
+    // Scrolls to the last lines, as drawing does.
+    w.tree.text_edit_position(output, 0, 0);
     let edit = |w: &Window| w.tree.text_edit(output).unwrap().clone();
     let e = edit(&w);
     let row = e.scroll_vertical() as usize;
