@@ -1,0 +1,620 @@
+//! A scene being edited: the one place where it changes, with undo and redo.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use rge::rge_core::{INSTANCE_OVERRIDES, node_type};
+
+use crate::literal::{check, check_finite, quote, without_position};
+use crate::refs::{dangling, follow, own_name, type_name};
+use crate::text::{NodeText, NodeUid, SceneText, read_scene, single_value};
+
+/// Edits with the same key follow each other this closely to become one step.
+const MERGE_SECONDS: f64 = 0.8;
+
+/// A scene file being edited.
+pub struct Document {
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) now: State,
+    /// The scene as it was saved or opened. `None`: it is not in any file.
+    pub(crate) saved: Option<Rc<NodeText>>,
+    /// The text of the file when it was read or written last.
+    pub(crate) on_disk: Option<String>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+}
+
+/// What undo goes back to. Copies share almost everything.
+#[derive(Clone)]
+pub(crate) struct State {
+    pub(crate) scene: SceneText,
+    pub(crate) selection: Vec<NodeUid>,
+}
+
+struct Step {
+    label: String,
+    before: State,
+    after: State,
+    merge: Option<MergeKey>,
+    at: f64,
+}
+
+/// Edits with equal keys in quick succession become one step, such as nudging
+/// the same nodes again and again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeKey {
+    pub what: String,
+    pub nodes: Vec<NodeUid>,
+}
+
+/// A new value of a field, in RON. `None` takes it out of the file: the
+/// default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldChange {
+    pub node: NodeUid,
+    pub field: String,
+    pub value: Option<String>,
+}
+
+impl FieldChange {
+    pub fn new(node: NodeUid, field: &str, value: impl Into<String>) -> Self {
+        Self {
+            node,
+            field: field.to_owned(),
+            value: Some(value.into()),
+        }
+    }
+}
+
+/// A change of the scene.
+#[derive(Clone, Debug)]
+pub enum Edit {
+    Set(Vec<FieldChange>),
+    Rename {
+        node: NodeUid,
+        name: String,
+    },
+    /// Adds nodes given as RON: new, pasted, duplicated ones or an instance. The
+    /// first becomes child number `index`.
+    Add {
+        parent: NodeUid,
+        index: usize,
+        text: String,
+    },
+    Remove(Vec<NodeUid>),
+    /// Moves nodes between the children of `parent`: before the one that is
+    /// number `index` now. `changes` belong to the same step, such as positions
+    /// that keep the nodes where they are on the screen.
+    Move {
+        nodes: Vec<NodeUid>,
+        parent: NodeUid,
+        index: usize,
+        changes: Vec<FieldChange>,
+    },
+}
+
+/// Something the user should know about an edit that was done.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub node: Option<NodeUid>,
+    pub text: String,
+}
+
+/// Why an edit was refused. The scene is as it was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditError {
+    pub node: Option<NodeUid>,
+    /// The field with the value that was refused.
+    pub field: Option<String>,
+    pub message: String,
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.field {
+            Some(field) => write!(f, "{field}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+impl From<String> for EditError {
+    fn from(message: String) -> Self {
+        Self {
+            node: None,
+            field: None,
+            message,
+        }
+    }
+}
+
+impl From<&str> for EditError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl Document {
+    /// A new scene with one node, in no file yet.
+    pub fn new(root_type: &str) -> Self {
+        let text = format!(
+            "(\n    name: \"Scene\",\n    type: {},\n)\n",
+            quote(root_type)
+        );
+        let scene = SceneText::parse(&text).expect("a valid scene");
+        let mut document = Self::with_scene(scene);
+        // Nothing would be lost yet.
+        document.saved = Some(document.now.scene.root().clone());
+        document
+    }
+
+    pub(crate) fn with_scene(scene: SceneText) -> Self {
+        Self {
+            path: None,
+            now: State {
+                scene,
+                selection: Vec::new(),
+            },
+            saved: None,
+            on_disk: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+
+    pub fn scene(&self) -> &SceneText {
+        &self.now.scene
+    }
+
+    /// The file it is saved to.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The folder that paths in the scene are relative to. Empty without a file.
+    pub fn base_dir(&self) -> &Path {
+        self.path().and_then(Path::parent).unwrap_or(Path::new(""))
+    }
+
+    /// Whether there is something to lose.
+    pub fn is_modified(&self) -> bool {
+        let root = self.now.scene.root();
+        !self.saved.as_ref().is_some_and(|s| Rc::ptr_eq(s, root))
+    }
+
+    /// The selected nodes. The last one is the one whose properties are shown.
+    pub fn selection(&self) -> &[NodeUid] {
+        &self.now.selection
+    }
+
+    /// Selects nodes. This is not an edit, but undo selects what was selected.
+    pub fn select(&mut self, nodes: impl IntoIterator<Item = NodeUid>) {
+        let mut seen = HashSet::new();
+        self.now.selection = nodes.into_iter().filter(|&n| seen.insert(n)).collect();
+        self.now.selection = existing(&self.now.scene, &self.now.selection);
+    }
+
+    /// The label of the step that undo takes back.
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|s| &*s.label)
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|s| &*s.label)
+    }
+
+    /// Takes the last step back. `false` if there is none.
+    pub fn undo(&mut self) -> bool {
+        let Some(step) = self.undo.pop() else {
+            return false;
+        };
+        self.now = step.before.clone();
+        self.redo.push(step);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(step) = self.redo.pop() else {
+            return false;
+        };
+        self.now = step.after.clone();
+        self.undo.push(step);
+        true
+    }
+
+    /// The scene is in the file as it is now.
+    pub(crate) fn mark_saved(&mut self) {
+        self.saved = Some(self.now.scene.root().clone());
+        // The next edit is a step of its own, so that undo comes by here.
+        if let Some(step) = self.undo.last_mut() {
+            step.merge = None;
+        }
+    }
+
+    /// Puts another scene in place of this one, as a step to undo.
+    pub(crate) fn replace(&mut self, state: State, label: &str) {
+        let after = state.clone();
+        let before = std::mem::replace(&mut self.now, state);
+        self.redo.clear();
+        self.undo.push(Step {
+            label: label.to_owned(),
+            before,
+            after,
+            merge: None,
+            at: 0.0,
+        });
+    }
+
+    /// The scene now and in all steps.
+    pub(crate) fn states_mut(&mut self) -> Vec<&mut State> {
+        let steps = self.undo.iter_mut().chain(&mut self.redo);
+        let states = steps.flat_map(|s| [&mut s.before, &mut s.after]);
+        std::iter::once(&mut self.now).chain(states).collect()
+    }
+
+    /// Does an edit, or nothing at all if it cannot be done. `now` is the time in
+    /// seconds.
+    pub fn apply(
+        &mut self,
+        edit: Edit,
+        label: &str,
+        merge: Option<MergeKey>,
+        now: f64,
+    ) -> Result<Vec<Note>, EditError> {
+        let old = &self.now.scene;
+        let mut work = Work {
+            old,
+            scene: old.clone(),
+            selection: self.now.selection.clone(),
+            notes: Vec::new(),
+        };
+        let structure = !matches!(edit, Edit::Set(_));
+        match edit {
+            Edit::Set(changes) => work.set(changes)?,
+            Edit::Rename { node, name } => work.rename(node, &name)?,
+            Edit::Add {
+                parent,
+                index,
+                text,
+            } => work.add(parent, index, &text)?,
+            Edit::Remove(nodes) => work.remove(&nodes)?,
+            Edit::Move {
+                nodes,
+                parent,
+                index,
+                changes,
+            } => {
+                work.relocate(&nodes, parent, index)?;
+                work.set(changes)?;
+            }
+        }
+        let Work {
+            scene,
+            selection,
+            notes,
+            ..
+        } = work;
+        let text = scene.print();
+        if text == old.print() {
+            return Ok(notes);
+        }
+        if structure {
+            let read = read_scene(&text).map_err(|e| {
+                format!(
+                    "the scene could not be read again: {}",
+                    without_position(&e)
+                )
+            })?;
+            if !same(&read, &scene.desc()) {
+                return Err("the scene would be another one after saving".into());
+            }
+        }
+
+        let selection = existing(&scene, &selection);
+        let after = State { scene, selection };
+        let before = std::mem::replace(&mut self.now, after.clone());
+        self.redo.clear();
+        if let Some(last) = self.undo.last_mut()
+            && merge.is_some()
+            && last.merge == merge
+            && (0.0..MERGE_SECONDS).contains(&(now - last.at))
+        {
+            last.after = after;
+            last.at = now;
+        } else {
+            self.undo.push(Step {
+                label: label.to_owned(),
+                before,
+                after,
+                merge,
+                at: now,
+            });
+        }
+        Ok(notes)
+    }
+}
+
+/// Whether two descriptions are the same. `NaN` is the same as `NaN`.
+pub(crate) fn same<T: PartialEq + std::fmt::Debug>(a: &T, b: &T) -> bool {
+    a == b || format!("{a:?}") == format!("{b:?}")
+}
+
+fn existing(scene: &SceneText, nodes: &[NodeUid]) -> Vec<NodeUid> {
+    if nodes.is_empty() {
+        return Vec::new();
+    }
+    let all: HashSet<NodeUid> = scene.nodes().map(|n| n.uid()).collect();
+    nodes.iter().copied().filter(|n| all.contains(n)).collect()
+}
+
+/// A free name like `name`: "Coin2" after "Coin", "Coin3" after "Coin2".
+fn free_name(name: &str, taken: &HashSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_owned();
+    }
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let (stem, first) = match name[stem.len()..].parse::<u32>() {
+        Ok(n) if !stem.is_empty() && n < u32::MAX => (stem, n + 1),
+        _ => (name, 2),
+    };
+    (u64::from(first)..)
+        .map(|i| format!("{stem}{i}"))
+        .find(|n| !taken.contains(n))
+        .expect("a free name exists")
+}
+
+/// An edit on its way. `old` stays as it is.
+struct Work<'a> {
+    old: &'a SceneText,
+    scene: SceneText,
+    selection: Vec<NodeUid>,
+    notes: Vec<Note>,
+}
+
+type Done = Result<(), EditError>;
+
+impl Work<'_> {
+    fn node(&self, uid: NodeUid) -> Result<Rc<NodeText>, EditError> {
+        let node = self.scene.node(uid).cloned();
+        node.ok_or_else(|| "the node is not there any more".into())
+    }
+
+    fn note(&mut self, node: NodeUid, text: String) {
+        let node = Some(node);
+        self.notes.push(Note { node, text });
+    }
+
+    fn set(&mut self, changes: Vec<FieldChange>) -> Done {
+        for c in changes {
+            let node = self.node(c.node)?;
+            let error = |message: String| EditError {
+                node: Some(c.node),
+                field: Some(c.field.clone()),
+                message,
+            };
+            if matches!(&*c.field, "name" | "children") {
+                return Err(error("is not changed this way".to_owned()));
+            }
+            let mut value = c.value.clone();
+            if let Some(v) = &c.value {
+                let v = single_value(v).map_err(error)?;
+                if node.desc().instance.is_some()
+                    && c.field != "instance"
+                    && !INSTANCE_OVERRIDES.contains(&&*c.field)
+                {
+                    return Err(error("cannot be changed on an instanced scene".to_owned()));
+                }
+                if c.field == "type" && !unquoted_type_exists(v) {
+                    return Err(error(format!("there is no node type {v}")));
+                }
+                value = Some(self.checked(&node, &c.field, v).map_err(error)?);
+            }
+            let set = self.scene.set_field(c.node, &c.field, value.as_deref());
+            set.map_err(|e| error(without_position(&e).to_owned()))?;
+        }
+        Ok(())
+    }
+
+    /// A value for a field, moved into the range of its property.
+    fn checked(&mut self, node: &NodeText, field: &str, value: &str) -> Result<String, String> {
+        check_finite(value)?;
+        let info = node_type(type_name(node)).and_then(|t| t.property(field));
+        let Some(info) = info else {
+            return Ok(value.to_owned());
+        };
+        match check(info, value)? {
+            None => Ok(value.to_owned()),
+            Some(other) => {
+                let text = format!("{field}: {value} is out of range, {other} is used");
+                self.note(node.uid(), text);
+                Ok(other)
+            }
+        }
+    }
+
+    /// The names of the children of a node.
+    fn names(&self, parent: NodeUid, except: &[NodeUid]) -> HashSet<String> {
+        let parent = self.scene.node(parent);
+        let children = parent.into_iter().flat_map(|p| p.children());
+        children
+            .filter(|c| !except.contains(&c.uid()))
+            .filter_map(|c| own_name(c).map(str::to_owned))
+            .collect()
+    }
+
+    /// Gives a node a name that none of its siblings has.
+    fn name(&mut self, node: NodeUid, name: &str) -> Done {
+        let free = match self.scene.parent(node) {
+            Some((parent, _)) => free_name(name, &self.names(parent.uid(), &[node])),
+            None => name.to_owned(),
+        };
+        if free != name {
+            self.note(
+                node,
+                format!("\"{name}\" is taken: it is called \"{free}\""),
+            );
+        }
+        if self.node(node)?.desc().name != free {
+            self.scene.set_field(node, "name", Some(&quote(&free)))?;
+        }
+        Ok(())
+    }
+
+    fn rename(&mut self, node: NodeUid, name: &str) -> Done {
+        self.node(node)?;
+        let name = name.trim();
+        let error = |message: &str| EditError {
+            node: Some(node),
+            field: Some("name".to_owned()),
+            message: message.to_owned(),
+        };
+        if matches!(name, "" | "." | "..") {
+            return Err(error("a node needs a name"));
+        }
+        if name.contains(['/', ':']) {
+            return Err(error("a name cannot have \"/\" or \":\""));
+        }
+        self.name(node, name)?;
+        self.follow()
+    }
+
+    /// Keeps the paths to nodes with a new name or place right.
+    fn follow(&mut self) -> Done {
+        for (node, text) in follow(self.old, &mut self.scene)? {
+            self.note(node, text);
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, parent: NodeUid, index: usize, text: &str) -> Done {
+        self.node(parent)?;
+        let pieces = self
+            .scene
+            .pieces(text)
+            .map_err(|e| format!("this is no node: {}", without_position(&e)))?;
+        self.selection.clear();
+        for (i, piece) in pieces.into_iter().enumerate() {
+            let uid = piece.uid();
+            self.scene.insert(parent, index + i, piece)?;
+            self.selection.push(uid);
+            self.check_new(uid)?;
+            let node = self.node(uid)?;
+            let desc = node.desc();
+            let file = desc.instance.as_ref().map(Path::new);
+            let name = match (&*desc.name, file.and_then(Path::file_stem)) {
+                ("", Some(stem)) => stem.to_string_lossy().into_owned(),
+                ("", None) => type_name(&node).to_owned(),
+                (name, _) => name.to_owned(),
+            };
+            self.name(uid, &name.replace(['/', ':'], ""))?;
+        }
+        Ok(())
+    }
+
+    /// Checks the fields of an added node and of those inside of it.
+    fn check_new(&mut self, uid: NodeUid) -> Done {
+        let node = self.node(uid)?;
+        for field in node.field_names() {
+            let value = node.field(field).unwrap_or_default();
+            let checked = self.checked(&node, field, value);
+            let checked = checked.map_err(|message| EditError {
+                node: None,
+                field: Some(field.to_owned()),
+                message,
+            })?;
+            if checked != value {
+                self.scene.set_field(uid, field, Some(&checked))?;
+            }
+        }
+        for c in node.children() {
+            self.check_new(c.uid())?;
+        }
+        Ok(())
+    }
+
+    /// `nodes` without those inside of others, in the order of the scene.
+    fn topmost(&self, nodes: &[NodeUid]) -> Result<Vec<NodeUid>, EditError> {
+        let mut paths = Vec::new();
+        for &n in nodes {
+            let path = self.scene.path(n);
+            paths.push((path.ok_or("the node is not there any more")?, n));
+        }
+        paths.sort();
+        paths.dedup();
+        let mut out: Vec<(Vec<usize>, NodeUid)> = Vec::new();
+        for (path, n) in paths {
+            if !out.last().is_some_and(|(above, _)| path.starts_with(above)) {
+                out.push((path, n));
+            }
+        }
+        Ok(out.into_iter().map(|(_, n)| n).collect())
+    }
+
+    fn remove(&mut self, nodes: &[NodeUid]) -> Done {
+        let nodes = self.topmost(nodes)?;
+        if nodes.contains(&self.scene.root().uid()) {
+            return Err("the root of the scene cannot be deleted".into());
+        }
+        let mut comments = 0;
+        for &n in &nodes {
+            comments += self.scene.remove(n)?.comment_count();
+        }
+        if comments > 0 {
+            let s = if comments == 1 { "" } else { "s" };
+            self.notes.push(Note {
+                node: None,
+                text: format!("{comments} comment{s} beside it went too"),
+            });
+        }
+        let before = dangling(self.old);
+        for problem in dangling(&self.scene) {
+            if !before.contains(&problem) {
+                self.note(problem.0, problem.1);
+            }
+        }
+        Ok(())
+    }
+
+    fn relocate(&mut self, nodes: &[NodeUid], parent: NodeUid, index: usize) -> Done {
+        let nodes = self.topmost(nodes)?;
+        let to = self.node(parent)?;
+        if nodes.contains(&self.scene.root().uid()) {
+            return Err("the root of the scene cannot be moved".into());
+        }
+        if nodes.iter().any(|&n| self.scene.is_inside(parent, n)) {
+            return Err("a node cannot go inside itself".into());
+        }
+        let children: Vec<NodeUid> = to.children().map(|c| c.uid()).collect();
+        let (left, right) = children.split_at(index.min(children.len()));
+        let stays = |list: &[NodeUid]| -> Vec<NodeUid> {
+            let stays = list.iter().copied().filter(|n| !nodes.contains(n));
+            stays.collect()
+        };
+        let (left, right) = (stays(left), stays(right));
+        let order = [&left[..], &nodes, &right].concat();
+        if order == children {
+            return Ok(());
+        }
+        let mut pieces = Vec::new();
+        for &n in &nodes {
+            pieces.push(self.scene.remove(n)?);
+        }
+        for (i, piece) in pieces.into_iter().enumerate() {
+            let node = piece.uid();
+            self.scene.insert(parent, left.len() + i, piece)?;
+            // Names that the file has twice stay as they are.
+            let came = !children.contains(&node);
+            if came && let Some(name) = own_name(&*self.node(node)?) {
+                self.name(node, name)?;
+            }
+        }
+        self.follow()
+    }
+}
+
+fn unquoted_type_exists(value: &str) -> bool {
+    crate::literal::unquote(value).is_some_and(|t| node_type(&t).is_some())
+}

@@ -229,6 +229,93 @@ pub fn single_value(text: &str) -> Result<&str, String> {
     }
 }
 
+/// A step from a value to one inside of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Key<'a> {
+    Field(&'a str),
+    /// The place in a list or tuple.
+    Index(usize),
+    /// The key in a map, as it is written.
+    Entry(&'a str),
+}
+
+/// Calls `f` for the value and every value inside of it, with the way to it and
+/// where it is.
+pub(crate) fn each_value<'a>(
+    text: &'a str,
+    f: &mut impl FnMut(&[Key<'a>], Range<usize>),
+) -> Result<(), String> {
+    let at = skip_trivia(text, 0)?;
+    visit(text, at, &mut Vec::new(), f)
+}
+
+fn visit<'a>(
+    text: &'a str,
+    start: usize,
+    way: &mut Vec<Key<'a>>,
+    f: &mut impl FnMut(&[Key<'a>], Range<usize>),
+) -> Result<(), String> {
+    let end = value_end(text, start)?;
+    let mut at = start;
+    let mut named = "";
+    if let Some((Token::Word, word)) = token(text, at)? {
+        named = &text[at..word];
+        at = skip_trivia(text, word)?;
+        if at >= end {
+            f(way, start..end);
+            return Ok(());
+        }
+    }
+    if named == "Some" {
+        let inner = skip_trivia(text, at + 1)?;
+        return visit(text, inner, way, f);
+    }
+    f(way, start..end);
+    let map = match text[at..].chars().next() {
+        Some('{') => true,
+        Some('(' | '[') => false,
+        _ => return Ok(()),
+    };
+    at = skip_trivia(text, at + 1)?;
+    for index in 0.. {
+        if at + 1 >= end {
+            break;
+        }
+        let mut key = Key::Index(index);
+        let mut value = at;
+        let after = value_end(text, at)?;
+        let colon = skip_trivia(text, after)?;
+        if text[colon..].starts_with(':') {
+            let name = &text[at..after];
+            key = match map {
+                true => Key::Entry(name),
+                false => Key::Field(name.strip_prefix("r#").unwrap_or(name)),
+            };
+            value = skip_trivia(text, colon + 1)?;
+        }
+        way.push(key);
+        visit(text, value, way, f)?;
+        way.pop();
+        at = skip_trivia(text, value_end(text, value)?)?;
+        if text[at..].starts_with(',') {
+            at = skip_trivia(text, at + 1)?;
+        }
+    }
+    Ok(())
+}
+
+/// Replaces ranges of `text`, given in order.
+pub(crate) fn replace_ranges(text: &str, changes: &[(Range<usize>, String)]) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for (range, new) in changes {
+        out.push_str(&text[at..range.start]);
+        out.push_str(new);
+        at = range.end;
+    }
+    out + &text[at..]
+}
+
 // ---------------------------------------------------------------------------
 // The tree
 // ---------------------------------------------------------------------------
