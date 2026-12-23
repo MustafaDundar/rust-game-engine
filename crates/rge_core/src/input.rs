@@ -458,6 +458,10 @@ impl Input {
         self.pressed_set().contains(&InputEvent::Key(key))
     }
 
+    pub fn is_key_just_released(&self, key: Key) -> bool {
+        self.released_set().contains(&InputEvent::Key(key))
+    }
+
     pub fn is_mouse_button_pressed(&self, button: MouseButton) -> bool {
         self.down.contains(&InputEvent::Mouse(button))
     }
@@ -700,6 +704,17 @@ mod tests {
         input.set_axis(GamepadAxis::LeftY, 1.0);
         let v = input.get_vector("ui_left", "ui_right", "ui_up", "ui_down");
         assert!((v.length() - 1.0).abs() < 1e-5 && v.y > 0.0);
+    }
+
+    #[test]
+    fn keys_are_released_for_one_frame() {
+        let mut input = Input::default();
+        input.press(Key::A);
+        input.end_frame();
+        input.release(Key::A);
+        assert!(input.is_key_just_released(Key::A) && !input.is_key_pressed(Key::A));
+        input.end_frame();
+        assert!(!input.is_key_just_released(Key::A));
     }
 
     #[test]
