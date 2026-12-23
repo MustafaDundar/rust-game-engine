@@ -2586,24 +2586,26 @@ impl SceneTree {
         }
 
         if !text_edit_jobs.is_empty() {
-            let atlas = self.fonts.atlas_texture(&mut self.textures);
             let oversample = self.text_oversampling();
             for (id, order, global, ctx) in text_edit_jobs {
                 let pieces = self.text_edit_pieces(id, oversample);
                 for p in pieces {
+                    let ((texture, shape), uv) = match &p.glyph {
+                        Some(g) => (self.fonts.glyph_source(g, &mut self.textures), g.uv),
+                        None => (
+                            (crate::TextureId::WHITE, DrawShape::Rect),
+                            [0.0, 0.0, 1.0, 1.0],
+                        ),
+                    };
                     items.push((
                         (ctx.layer, ctx.z, order),
                         DrawItem {
                             transform: global
                                 * Affine2::from_scale_angle_translation(p.size, 0.0, p.offset),
                             color: p.color,
-                            texture: if p.uv.is_some() {
-                                atlas
-                            } else {
-                                crate::TextureId::WHITE
-                            },
-                            shape: DrawShape::Rect,
-                            uv: p.uv.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                            texture,
+                            shape,
+                            uv,
                             z: ctx.z,
                             layer: ctx.layer,
                             screen_space: ctx.screen,

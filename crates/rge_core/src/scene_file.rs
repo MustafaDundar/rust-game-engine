@@ -1195,6 +1195,9 @@ pub struct NodeDesc {
     pub draw_relationship_lines: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title_font: Option<String>,
+    /// `msdf` for the column titles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_msdf: Option<bool>,
     /// The rest of the tree's own look, by the names of its theme items:
     /// `{"item_margin": 24, "selected": (bg_color: "#264653")}`. Unlike
     /// `theme_overrides`, themes go over these.
@@ -2388,14 +2391,14 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             t.draw_relationship_lines = d
                 .draw_relationship_lines
                 .unwrap_or(t.draw_relationship_lines);
-            t.font = load_font(tree, base, &d.font)?;
+            t.font = load_font(tree, base, &d.font, d.msdf)?;
             t.font_size = d.font_size.unwrap_or(t.font_size);
             t.color = color(&d.color, t.color)?;
             if d.text_color.is_some() {
                 t.text_color = color(&d.text_color, t.text_color)?;
                 (t.hovered_text_color, t.selected_text_color) = (t.text_color, t.text_color);
             }
-            t.title_font = load_font(tree, base, &d.title_font)?;
+            t.title_font = load_font(tree, base, &d.title_font, d.title_msdf)?;
             for (name, item) in &d.tree_style {
                 use crate::ThemeValue as V;
                 use crate::tree_view::StyleField;
@@ -2480,7 +2483,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             e.line_spacing = d.line_spacing.unwrap_or(e.line_spacing);
             e.empty_selection_clipboard_enabled =
                 d.empty_selection_clipboard_enabled.unwrap_or(true);
-            e.font = load_font(tree, base, &d.font)?;
+            e.font = load_font(tree, base, &d.font, d.msdf)?;
             e.font_size = d.font_size.unwrap_or(e.font_size);
             e.color = color(&d.color, e.color)?;
             e.text_color = color(&d.text_color, e.text_color)?;
@@ -3311,6 +3314,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.empty_selection_clipboard_enabled =
                 (!e.empty_selection_clipboard_enabled).then_some(false);
             d.font = relative_asset(tree.fonts.path_of(e.font), base);
+            d.msdf = tree.fonts.is_msdf(e.font).then_some(true);
             d.font_size = (e.font_size != def.font_size).then_some(e.font_size);
             let changed =
                 |c: Color, default: Color| (c != default).then(|| ColorValue::from_color(c));
@@ -3424,6 +3428,8 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                 changed(look.draw_relationship_lines, def.draw_relationship_lines);
             d.font = relative_asset(tree.fonts.path_of(look.font), base);
             d.title_font = relative_asset(tree.fonts.path_of(look.title_font), base);
+            d.msdf = tree.fonts.is_msdf(look.font).then_some(true);
+            d.title_msdf = tree.fonts.is_msdf(look.title_font).then_some(true);
             d.font_size = (look.font_size != def.font_size).then_some(look.font_size);
             d.color = (look.color != def.color).then(|| ColorValue::from_color(look.color));
             if look.text_color != def.text_color {
