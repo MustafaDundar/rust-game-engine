@@ -3889,3 +3889,21 @@ type Pairs = HashSet<(NodeId, NodeId)>;
 fn ordered(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
     if a <= b { (a, b) } else { (b, a) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every node pays for these, whatever it is. The numbers were noted before
+    /// there were 3D nodes (commit 2ecbd03), which must not make others larger.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn nodes_stay_as_small_as_they_were() {
+        let sizes = [
+            size_of::<NodeData>(),
+            size_of::<NodeKind>(),
+            size_of::<Slot>(),
+        ];
+        assert_eq!(sizes, [304, 88, 336]);
+    }
+}
