@@ -1670,42 +1670,31 @@ impl SceneTree {
         shapes.extend(other.into_iter().filter(|(_, s, _)| !s.is_empty()));
         shapes.extend(pieces);
 
+        // Every pair with an area in it, tested from the area; of two areas
+        // the first one does it. The first of the two shapes asks the other.
         let mut areas_now = HashSet::new();
         let mut bodies_now = HashSet::new();
         for (i, (a, sa, ka)) in shapes.iter().enumerate() {
-            self.totals.add_pairs(shapes.len() - i - 1);
-            for (b, sb, kb) in &shapes[i + 1..] {
-                if a == b {
-                    continue;
-                }
-                let wanted = match (ka, kb) {
-                    (
-                        Kind::Area {
-                            layer: la,
-                            mask: ma,
-                        },
-                        Kind::Area {
-                            layer: lb,
-                            mask: mb,
-                        },
-                    ) => ma & lb != 0 || mb & la != 0,
-                    (Kind::Area { mask, .. }, Kind::Body { layer })
-                    | (Kind::Body { layer }, Kind::Area { mask, .. }) => mask & layer != 0,
-                    (Kind::Body { .. }, Kind::Body { .. }) => false,
+            let Kind::Area { layer, mask } = *ka else {
+                continue;
+            };
+            self.totals.add_pairs(shapes.len() - 1);
+            for (j, (b, sb, kb)) in shapes.iter().enumerate() {
+                let (is_area, wanted) = match *kb {
+                    Kind::Area {
+                        layer: lb,
+                        mask: mb,
+                    } => (true, i < j && (mask & lb != 0 || mb & layer != 0)),
+                    Kind::Body { layer } => (false, mask & layer != 0),
                 };
-                if !wanted || !sa.overlaps(sb) {
+                let (first, second) = if i < j { (sa, sb) } else { (sb, sa) };
+                if a == b || !wanted || !first.overlaps(second) {
                     continue;
                 }
-                match (ka, kb) {
-                    (Kind::Area { .. }, Kind::Area { .. }) => {
-                        areas_now.insert(ordered(*a, *b));
-                    }
-                    (Kind::Area { .. }, _) => {
-                        bodies_now.insert((*a, *b));
-                    }
-                    _ => {
-                        bodies_now.insert((*b, *a));
-                    }
+                if is_area {
+                    areas_now.insert(ordered(*a, *b));
+                } else {
+                    bodies_now.insert((*a, *b));
                 }
             }
         }

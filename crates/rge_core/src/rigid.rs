@@ -893,66 +893,68 @@ impl SceneTree {
         }
 
         // ---- find contacts ----
-        // Pairs where nothing is awake are skipped; when a moving body hits a
-        // sleeping one, that one wakes up and its own contacts are found in
-        // the next pass (so it never falls through what it was resting on).
+        // Pairs whose layers fit and whose boxes touch, in order.
         let aabbs: Vec<(Vec2, Vec2)> = bodies.iter().map(|b| b.placed.aabb()).collect();
-        let mut contacts: Vec<Contact> = Vec::new();
-        let mut touching: Vec<(usize, usize)> = Vec::new();
-        let mut checked: HashSet<(usize, usize)> = HashSet::new();
-        let wake_speed = settings.sleep_threshold_linear * 4.0;
-        loop {
-            let first_new = touching.len();
-            for i in 0..rigid_count {
-                self.totals.add_pairs(bodies.len() - i - 1);
-                for j in (i + 1)..bodies.len() {
-                    let (a, b) = (&bodies[i], &bodies[j]);
-                    if (!a.awake && !b.awake) || checked.contains(&(i, j)) {
-                        continue;
-                    }
-                    checked.insert((i, j));
-                    if no_collide.contains(&(i, j)) {
-                        continue;
-                    }
-                    let wants = if j < rigid_count {
-                        a.mask & b.layer != 0 || b.mask & a.layer != 0
-                    } else {
-                        a.mask & b.layer != 0
-                    };
-                    if !wants {
-                        continue;
-                    }
-                    let (amin, amax) = aabbs[i];
-                    let (bmin, bmax) = aabbs[j];
-                    if amin.x > bmax.x || bmin.x > amax.x || amin.y > bmax.y || bmin.y > amax.y {
-                        continue;
-                    }
-                    let points = collide(&a.placed, &b.placed);
-                    if points.is_empty() {
-                        continue;
-                    }
-                    touching.push((i, j));
-                    for p in points {
-                        contacts.push(Contact {
-                            a: i,
-                            b: j,
-                            normal: p.normal,
-                            ra: p.point - a.placed.pos,
-                            rb: p.point - b.placed.pos,
-                            depth: p.depth,
-                            feature: p.feature,
-                            mass_n: 0.0,
-                            mass_t: 0.0,
-                            bias: 0.0,
-                            bounce: 0.0,
-                            friction: a.friction.min(b.friction).abs(),
-                            pn: 0.0,
-                            pt: 0.0,
-                            pb: 0.0,
-                        });
-                    }
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for i in 0..rigid_count {
+            self.totals.add_pairs(bodies.len() - i - 1);
+            let (a, (amin, amax)) = (&bodies[i], aabbs[i]);
+            for (j, b) in bodies.iter().enumerate().skip(i + 1) {
+                let wants = if j < rigid_count {
+                    a.mask & b.layer != 0 || b.mask & a.layer != 0
+                } else {
+                    a.mask & b.layer != 0
+                };
+                if !wants {
+                    continue;
+                }
+                let (bmin, bmax) = aabbs[j];
+                if amin.x > bmax.x || bmin.x > amax.x || amin.y > bmax.y || bmin.y > amax.y {
+                    continue;
+                }
+                if !no_collide.contains(&(i, j)) {
+                    pairs.push((i, j));
                 }
             }
+        }
+        let mut contacts: Vec<Contact> = Vec::new();
+        let mut touching: Vec<(usize, usize)> = Vec::new();
+        let wake_speed = settings.sleep_threshold_linear * 4.0;
+        // Pairs where nothing is awake wait; when a moving body hits a
+        // sleeping one, that one wakes up and its own contacts are found in
+        // the next pass (so it never falls through what it was resting on).
+        loop {
+            let first_new = touching.len();
+            pairs.retain(|&(i, j)| {
+                let (a, b) = (&bodies[i], &bodies[j]);
+                if !a.awake && !b.awake {
+                    return true;
+                }
+                let points = collide(&a.placed, &b.placed);
+                if !points.is_empty() {
+                    touching.push((i, j));
+                }
+                for p in points {
+                    contacts.push(Contact {
+                        a: i,
+                        b: j,
+                        normal: p.normal,
+                        ra: p.point - a.placed.pos,
+                        rb: p.point - b.placed.pos,
+                        depth: p.depth,
+                        feature: p.feature,
+                        mass_n: 0.0,
+                        mass_t: 0.0,
+                        bias: 0.0,
+                        bounce: 0.0,
+                        friction: a.friction.min(b.friction).abs(),
+                        pn: 0.0,
+                        pt: 0.0,
+                        pb: 0.0,
+                    });
+                }
+                false
+            });
             // Wake sleeping bodies hit by moving ones.
             let mut woke = false;
             let new_pairs: Vec<(usize, usize)> = touching[first_new..].to_vec();
