@@ -1208,6 +1208,16 @@ fn deep_names_can_be_read() {
     let r = w.editor().rects().tree;
     let name = 30.0 * 16.0 - scroll.x;
     assert!(name >= 0.0 && name + 130.0 <= r.size.x, "{name}");
+    // Its name can be edited there.
+    let at = w.row(&[0; 30]);
+    w.move_to(at);
+    w.key(Key::F2);
+    w.frames(2);
+    let view = w.tree.tree_view(tree).unwrap();
+    assert!(view.editor().is_some());
+    let name = 30.0 * 16.0 - view.scroll_offset().x;
+    assert!(name >= 0.0 && name + 100.0 <= r.size.x, "{name}");
+    w.key(Key::Escape);
 
     // A name without room is shown at the bottom.
     let text = r#"(name: "Main", children: [(name: "A name that is much longer than this panel is wide"),

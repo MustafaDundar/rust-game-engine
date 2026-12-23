@@ -1894,8 +1894,15 @@ impl Tree {
             }
         };
         show(1, l.rows[row].y, l.rows[row].height);
-        if let Some(&(x, w)) = column.and_then(|c| l.columns.get(c)) {
-            show(0, x, w);
+        if let Some((c, &(x, w))) = column.and_then(|c| Some((c, l.columns.get(c)?))) {
+            // If there is no room for all of it, what is in the cell counts
+            // and not the lines before it.
+            let depth = l.rows[row].depth;
+            let lead = match w > l.view.size.x {
+                true if c == 0 => depth as f32 * self.item_margin,
+                _ => 0.0,
+            };
+            show(0, x + lead, w - lead);
         }
         self.scroll = s.clamp(Vec2::ZERO, l.max_scroll());
     }
