@@ -487,7 +487,12 @@ pub fn read_scene(text: &str) -> Result<NodeDesc, String> {
 /// What a scene error says, without the folder it puts before it.
 fn message(e: &rge::SceneError) -> String {
     match e {
-        rge::SceneError::Parse { message, .. } => message.clone(),
+        rge::SceneError::Parse { message, .. } => {
+            // Not the names of all fields that a node can have.
+            let list = message.find(", expected one of");
+            let end = list.filter(|i| message.len() - i > 200);
+            message[..end.unwrap_or(message.len())].to_owned()
+        }
         e => e.to_string(),
     }
 }
