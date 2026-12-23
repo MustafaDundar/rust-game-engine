@@ -241,6 +241,85 @@ pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
     }
 }
 
+/// Writes a file so that a crash, a full disk or any other error leaves the
+/// old contents: the data goes to a new file beside it, which then takes its
+/// place. Symbolic links and the file's permissions are kept. (`user://` paths
+/// go to the save storage, which works the same way on desktops.)
+pub fn write_atomic(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
+    let path = path.as_ref();
+    if let Some(name) = user_name(path) {
+        return storage().write(&name?, data.as_ref());
+    }
+    let target = follow_links(path)?;
+    let dir = match target.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let (temporary, file) = create_beside(dir)?;
+    let result = fill_and_rename(file, &temporary, &target, data.as_ref());
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    } else if let Ok(dir) = std::fs::File::open(dir) {
+        // Keeps the new name through a power cut, where folders can be synced.
+        let _ = dir.sync_all();
+    }
+    result
+}
+
+/// The file a path leads to, through symbolic links (it need not exist yet).
+fn follow_links(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(&path) else {
+            return Ok(path);
+        };
+        path = path.parent().unwrap_or(Path::new("")).join(to);
+    }
+    Err(io::Error::other(format!(
+        "{}: too many symbolic links",
+        path.display()
+    )))
+}
+
+/// A new, empty file in `dir` under a name nobody uses.
+fn create_beside(dir: &Path) -> io::Result<(PathBuf, std::fs::File)> {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!(".rge-{}-{n}.tmp", std::process::id()));
+        match std::fs::File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn fill_and_rename(
+    file: std::fs::File,
+    temporary: &Path,
+    target: &Path,
+    data: &[u8],
+) -> io::Result<()> {
+    fill(file, target, data)?;
+    std::fs::rename(temporary, target)
+}
+
+/// Writes and closes `file`, with the permissions `target` has.
+fn fill(mut file: std::fs::File, target: &Path, data: &[u8]) -> io::Result<()> {
+    io::Write::write_all(&mut file, data)?;
+    if let Ok(old) = std::fs::metadata(target) {
+        if old.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                format!("{} is a folder", target.display()),
+            ));
+        }
+        file.set_permissions(old.permissions())?;
+    }
+    file.sync_all()
+}
+
 /// Deletes a file.
 pub fn remove(path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
@@ -399,6 +478,63 @@ mod tests {
         s.remove("settings.cfg").unwrap();
         assert_eq!(s.list(), ["saves/slot1.ron"]);
         assert_eq!(s.root(), Some(root));
+    }
+
+    #[test]
+    fn write_atomic_replaces_a_file_or_leaves_it() {
+        let dir = std::env::temp_dir().join(format!("rge_atomic_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder/inside")).unwrap();
+        let names = || {
+            let mut names: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let file = dir.join("a.ron");
+        write_atomic(&file, "one").unwrap();
+        write_atomic(&file, "two").unwrap();
+        assert_eq!(read_to_string(&file).unwrap(), "two");
+
+        assert!(write_atomic(dir.join("folder"), "x").is_err());
+        assert!(dir.join("folder/inside").is_dir());
+        assert!(write_atomic(dir.join("missing/a.ron"), "x").is_err());
+        assert_eq!(names(), ["a.ron", "folder"], "no temporary file is left");
+
+        write_atomic("user://atomic.txt", "saved").unwrap();
+        assert_eq!(read_to_string("user://atomic.txt").unwrap(), "saved");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeps_links_and_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("rge_atomic_links_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let file = dir.join("real/a.sh");
+        std::fs::write(&file, "one").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
+        symlink("real/a.sh", dir.join("link")).unwrap();
+        symlink("link", dir.join("link2")).unwrap();
+        write_atomic(dir.join("link2"), "two").unwrap();
+        assert_eq!(
+            std::fs::read_link(dir.join("link2")).unwrap(),
+            PathBuf::from("link")
+        );
+        assert_eq!(read_to_string(&file).unwrap(), "two");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
+        // A link to a file that is not there yet creates it; a loop is an error.
+        symlink("real/new", dir.join("new")).unwrap();
+        write_atomic(dir.join("new"), "n").unwrap();
+        assert_eq!(read_to_string(dir.join("real/new")).unwrap(), "n");
+        symlink("loop", dir.join("loop")).unwrap();
+        assert!(write_atomic(dir.join("loop"), "x").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
