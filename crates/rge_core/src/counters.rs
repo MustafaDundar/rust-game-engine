@@ -27,7 +27,9 @@ pub struct Counters {
     /// Global transforms computed and stored.
     pub transforms_updated: u64,
     /// Calls of [`crate::SceneTree::global_transform`], also by the engine, that
-    /// walked up the tree instead of returning the stored one.
+    /// computed the transform on the way up the tree instead of returning the
+    /// stored one. The others look at each node up to the root too, to see that
+    /// nothing changed; no counter tells how many those are.
     pub transforms_walked: u64,
     /// Pairs of shapes looked at to find collisions, whether or not they touch:
     /// bodies, areas, ray casts and `move_and_slide`.

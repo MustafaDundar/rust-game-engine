@@ -289,6 +289,30 @@ fn every_node_is_updated_once() {
     assert_eq!(at, vec2(101.0, 0.0));
 }
 
+/// Nodes that had no children when they changed, but have some by the update.
+#[test]
+fn nodes_that_got_children_are_updated_once() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let nodes = (0..100).map(|i| Node::node2d(format!("N{i}")));
+    let ids: Vec<NodeId> = nodes.map(|n| tree.add_child(root, n)).collect();
+    frame(&mut tree);
+    for &id in ids.iter().rev() {
+        tree.node_mut(id).unwrap().transform.position.x += 1.0;
+    }
+    for pair in ids.windows(2) {
+        tree.reparent(pair[1], pair[0]);
+    }
+    let level = (0..200).map(|i| Node::node2d(format!("L{i}")));
+    let level = Node::node2d("Level").with_children(level);
+    let level = tree.add_child(ids[99], level);
+    let update = count(&mut tree, |t| t.update_transforms());
+    assert_eq!(update.transforms_updated, 100 + 201);
+    let last = tree.node(level).unwrap().children()[199];
+    let at = tree.node(last).unwrap().global_position();
+    assert_eq!(at, vec2(100.0, 0.0));
+}
+
 /// Things that look at where they are all the time, but stay there.
 #[test]
 fn what_stays_in_place_updates_nothing() {
