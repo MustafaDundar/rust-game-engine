@@ -96,8 +96,8 @@ func _run() -> void:
 		get_tree().quit(2)
 		return
 	print("| Scenario | Size | Frames | Median ms | p99 ms | Nodes visited"
-			+ " | Pairs tested | Draw items | Draw calls | Notes |")
-	print("|---|---|--:|--:|--:|--:|--:|--:|--:|---|")
+			+ " | Transforms updated | Pairs tested | Draw items | Draw calls | Notes |")
+	print("|---|---|--:|--:|--:|--:|--:|--:|--:|--:|---|")
 	for row in rows:
 		print(row)
 	get_tree().quit()
@@ -270,7 +270,7 @@ func _add_row(scenario: String, size: String, samples: PackedFloat64Array, plann
 	if samples.size() < planned:
 		frames += " of %d" % planned
 	# Godot does not count the nodes it visits.
-	rows.append("| %s | %s | %s | %s | %s | – | %s | %s | %s | %s |" % [
+	rows.append("| %s | %s | %s | %s | %s | – | – | %s | %s | %s | %s |" % [
 		scenario, size, frames,
 		_percentile(samples, 50.0), _percentile(samples, 99.0),
 		_count(pairs), _count(items), _count(draw_calls), note])

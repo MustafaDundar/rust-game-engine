@@ -57,6 +57,7 @@ pub struct Row {
     pub planned: usize,
     /// Work per frame; `None` where the engine counts nothing.
     pub nodes: Option<u64>,
+    pub transforms: Option<u64>,
     pub pairs: Option<u64>,
     pub draw_items: Option<u64>,
     pub draw_calls: Option<u64>,
@@ -68,6 +69,7 @@ impl Row {
     fn count(&mut self, total: Counters, frames: usize) {
         let per_frame = |n: u64| Some((n as f64 / frames.max(1) as f64).round() as u64);
         self.nodes = per_frame(total.nodes_visited);
+        self.transforms = per_frame(total.transforms_updated);
         self.pairs = per_frame(total.pairs_tested);
         self.draw_items = per_frame(total.draw_items);
     }
@@ -76,8 +78,8 @@ impl Row {
 /// The rows as a Markdown table.
 pub fn table(rows: &[Row]) -> String {
     let mut out = String::from(
-        "| Scenario | Size | Frames | Median ms | p99 ms | Nodes visited | Pairs tested | Draw items | Draw calls | Notes |\n\
-         |---|---|--:|--:|--:|--:|--:|--:|--:|---|\n",
+        "| Scenario | Size | Frames | Median ms | p99 ms | Nodes visited | Transforms updated | Pairs tested | Draw items | Draw calls | Notes |\n\
+         |---|---|--:|--:|--:|--:|--:|--:|--:|--:|---|\n",
     );
     for r in rows {
         let time = |percent| match r.samples.percentile(percent) {
@@ -91,13 +93,14 @@ pub fn table(rows: &[Row]) -> String {
         };
         let count = |n: Option<u64>| n.map_or("–".to_owned(), thousands);
         out += &format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             r.scenario,
             r.size,
             frames,
             time(50.0),
             time(99.0),
             count(r.nodes),
+            count(r.transforms),
             count(r.pairs),
             count(r.draw_items),
             count(r.draw_calls),
@@ -379,6 +382,8 @@ impl Bench {
 
 fn add(total: &mut Counters, more: Counters) {
     total.nodes_visited += more.nodes_visited;
+    total.transforms_updated += more.transforms_updated;
+    total.transforms_walked += more.transforms_walked;
     total.pairs_tested += more.pairs_tested;
     total.draw_items += more.draw_items;
 }
@@ -418,7 +423,7 @@ mod tests {
         let last = text.lines().last().unwrap();
         assert_eq!(
             last,
-            "| Rigid bodies | 2,000 | 3 of 300 | 20.000 | 30.000 | – | 1,999,000 | – | – |  |"
+            "| Rigid bodies | 2,000 | 3 of 300 | 20.000 | 30.000 | – | – | 1,999,000 | – | – |  |"
         );
     }
 

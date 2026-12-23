@@ -40,6 +40,7 @@ The counters are averages per frame:
 - Nodes visited: nodes looked at by each system, and those looked at to keep the lists of nodes up
   to date, to find a child by its name, and to add, move or free a node. ("Before" did not count
   all of the latter.)
+- Transforms updated: global transforms computed and stored.
 - Pairs tested: pairs of shapes looked at to find collisions, touching or not.
 - Draw items: items in the draw list, such as sprites and tiles.
 - Draw calls: calls to the graphics driver.
