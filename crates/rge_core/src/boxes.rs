@@ -10,15 +10,22 @@ pub(crate) struct Bounds {
     pub max: Vec2,
 }
 
+/// Farther out, the exact tests may take anything for a hit: they multiply up to
+/// four lengths, which get too large for an `f32`, and endless is not more than
+/// endless.
+const FARTHEST: f32 = 1e8;
+
 impl Bounds {
-    /// For what has no sensible box: numbers that are not finite.
+    /// For what has no sensible box: numbers that are too large or not numbers.
     pub const EVERYWHERE: Bounds = Bounds {
         min: Vec2::NEG_INFINITY,
         max: Vec2::INFINITY,
     };
 
     pub fn new(min: Vec2, max: Vec2) -> Self {
-        match min.is_finite() && max.is_finite() {
+        // Not with a NaN either.
+        let is_sensible = |v: Vec2| v.abs().cmple(Vec2::splat(FARTHEST)).all();
+        match is_sensible(min) && is_sensible(max) {
             true => Self { min, max },
             false => Self::EVERYWHERE,
         }

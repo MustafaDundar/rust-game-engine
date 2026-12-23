@@ -458,8 +458,8 @@ fn is_thick(pts: &[Vec2], tight: &Bounds) -> bool {
 impl SceneTree {
     /// Visits every shape of a body or area whose box `misses` does not leave
     /// out, in any order: where it is with all changes so far, whether or not it
-    /// is ready, enabled or empty, on any layer. `misses` must be true only for what is surely not near, so
-    /// never for something with a NaN in it.
+    /// is ready, enabled or empty, on any layer. `misses` must be true only for
+    /// what is surely not near.
     pub(crate) fn near(&self, misses: impl Fn(&Bounds) -> bool, mut visit: impl FnMut(Found)) {
         self.space.borrow_mut().catch_up(self);
         let space = self.space.borrow();
@@ -525,12 +525,19 @@ impl SceneTree {
         )
     }
 
-    /// Runs a check, if this tree wants them, without counting its work.
+    /// Runs a check, if this tree wants them, without counting its work. In it,
+    /// queries find everything.
     #[cfg(test)]
     pub(crate) fn check_answer(&self, check: impl FnOnce()) {
         if self.space.borrow().is_checked {
             let before = self.counters();
+            let set = |is_on: bool| {
+                let mut space = self.space.borrow_mut();
+                (space.everything, space.is_checked) = (is_on, !is_on);
+            };
+            set(true);
             check();
+            set(false);
             self.totals.set(before);
         }
     }
@@ -662,6 +669,14 @@ mod tests {
                 _ => Vec2::ONE,
             };
             Affine2::from_scale_angle_translation(scale, angle, at)
+        }
+
+        /// One in 8 is so large that products of lengths are endless.
+        fn often_one(&mut self) -> f32 {
+            match self.below(8) {
+                0 => self.scaled(1.0, 1e25),
+                _ => 1.0,
+            }
         }
 
         /// Not turned.
@@ -938,7 +953,12 @@ mod tests {
         let mut hits = [0u64; 6];
         for seed in range("RGE_ROUNDING_CASES", 0..100_000) {
             let r = &mut Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            let (shape, g) = (r.shape(), r.place());
+            let (shape, mut g) = (r.shape(), r.place());
+            let far = r.often_one();
+            match r.below(2) {
+                0 => g.translation *= far,
+                _ => g = Affine2::from_scale(Vec2::splat(far)) * g,
+            }
             let world = WorldShape::new(shape, &g);
             let reach = reach_of(shape, &g, false);
             let target = r.on(&world);
@@ -962,7 +982,7 @@ mod tests {
             let about = || format!("case {seed}: {shape:?} at {g}, {off} off {target}");
 
             // A ray that grazes the edge there, or ends there.
-            let dir = r.direction() * r.scaled(1e-2, 1e5);
+            let dir = r.direction() * r.scaled(1e-2, 1e5) * r.often_one();
             let from = target + off - dir * r.unit();
             let to = match r.below(3) {
                 0 => target + off,
@@ -988,7 +1008,7 @@ mod tests {
             let motion = match r.below(4) {
                 0 => r.direction() * r.scaled(1e-3, 1e4),
                 _ => toward * r.scaled(1e-3, 1e2),
-            };
+            } * r.often_one();
             let back = toward + motion * [0.0, 0.5, 1.0][r.below(3)];
             let shift = |s: WorldShape, by: Vec2| match s {
                 WorldShape::Circle { center, radius } => WorldShape::Circle {

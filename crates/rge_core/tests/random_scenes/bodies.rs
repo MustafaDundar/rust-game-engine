@@ -258,7 +258,7 @@ fn scale(w: &World) -> Vec2 {
     let numbers: &[f32] = match w.below(if w.purpose.every_kind { 8 } else { 1 }) {
         0..5 => &[0.5, 1.0, 1.0, 2.0],
         5 | 6 => &[1.0, -1.0, -0.5],
-        _ => &[1.0, 0.0, 1e-3, 40.0],
+        _ => &[1.0, 0.0, 1e-3, 40.0, 1e20],
     };
     vec2(
         numbers[w.below(numbers.len())],
