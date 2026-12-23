@@ -6,6 +6,7 @@ use std::path::Path;
 use rge::rge_core::{Tree, TreeItemId, TreeSelectMode};
 use rge::{Color, Ctx, HAlign, MouseButton, Node, NodeId, Rect2, SceneTree, Variant, Vec2};
 
+use crate::dialogs::Typed;
 use crate::document::{Document, Edit, FieldChange};
 use crate::editor::{Command, Editor, Event, file_name};
 use crate::refs::type_name;
@@ -34,6 +35,9 @@ pub struct ScenePanel {
     drag: Option<Drag>,
     /// Scrolls to the selection when it is shown next.
     reveal: bool,
+    /// A name was being typed, and why it cannot be used.
+    renaming: bool,
+    error: String,
 }
 
 /// What is seen of a node.
@@ -104,6 +108,8 @@ impl ScenePanel {
             folded: HashSet::new(),
             drag: None,
             reveal: false,
+            renaming: false,
+            error: String::new(),
         }
     }
 
@@ -146,6 +152,19 @@ impl ScenePanel {
             (column == NAME).then(|| vec![item.into(), name])
         });
         cell.unwrap_or_default()
+    }
+
+    /// The name that is being typed, and for which node.
+    fn typed(&self, tree: &SceneTree) -> Option<(NodeUid, String)> {
+        let view = tree.tree_view(self.tree)?;
+        let text = view.editor()?.text().to_owned();
+        Some((self.node_of(view.edited()?)?, text))
+    }
+
+    /// A name that is still there after it was taken over: it cannot be used.
+    pub(crate) fn unfinished(&self, tree: &SceneTree) -> Option<(Typed, String)> {
+        let (node, name) = self.typed(tree).filter(|_| !self.error.is_empty())?;
+        Some((Typed::Name(node, name), self.error.clone()))
     }
 
     /// Shows a node, with everything above it unfolded.
@@ -369,11 +388,39 @@ impl Editor {
     }
 
     pub(crate) fn rename_selected(&mut self, ctx: &mut Ctx) {
+        self.rename_with(ctx, None);
+    }
+
+    /// Takes over the name that is being typed. If that is not possible, the
+    /// typing goes on.
+    pub(crate) fn commit_name(&mut self, ctx: &mut Ctx) -> Result<(), String> {
+        let Some((node, name)) = self.panel.typed(ctx.tree) else {
+            return Ok(());
+        };
+        let done = self.rename(ctx, node, name);
+        match &done {
+            Ok(()) => {
+                self.panel.error.clear();
+                ctx.tree.release_focus();
+            }
+            Err(e) => self.panel.error.clone_from(e),
+        }
+        done
+    }
+
+    /// Edits the name of the selected node, or what was typed for it before.
+    pub(crate) fn rename_with(&mut self, ctx: &mut Ctx, typed: Option<&str>) {
         let Some(node) = self.selected() else {
             return;
         };
         self.panel.unfold_to(self.document.as_ref(), node);
         self.show_panel(ctx);
+        let i = self.panel.rows.iter().position(|r| r.uid == node);
+        if let (Some(typed), Some(i)) = (typed, i)
+            && let Some(view) = ctx.tree.tree_view_mut(self.panel.tree)
+        {
+            view.set_text(self.panel.items[i], NAME, typed);
+        }
         // The name of the last selected node has the cursor.
         ctx.tree.edit_tree_selected(self.panel.tree, false);
     }
@@ -388,6 +435,11 @@ impl Editor {
         let control = ui::held(input, ui::CTRL);
         let shift = ui::held(input, ui::SHIFT);
 
+        let renaming = self.panel.typed(ctx.tree).is_some();
+        if std::mem::replace(&mut self.panel.renaming, renaming) && !renaming {
+            // The row has what was typed, also if it is not taken over.
+            self.stale = true;
+        }
         let has = |name: &str| events.iter().any(|e| e.method == name);
         let mut selecting = has("tree/multi_selected") || has("tree/cell_selected");
         if selecting && !pressed && ui::held(input, ui::ALT) {
@@ -517,21 +569,21 @@ impl Editor {
         let node = item
             .as_int()
             .and_then(|i| self.panel.node_of(TreeItemId::from(i)));
-        let Some(node) = node else {
-            return;
-        };
+        if let Some(node) = node
+            && let Err(e) = self.rename(ctx, node, name.clone())
+        {
+            self.fail(e);
+        }
+    }
+
+    fn rename(&mut self, ctx: &mut Ctx, node: NodeUid, name: String) -> Result<(), String> {
         let scene = self.document.as_ref().map(|d| d.scene());
         let old = scene.and_then(|s| s.node(node)).map(|n| shown_name(n));
-        if old.as_ref() == Some(name) {
-            return;
+        if old.as_ref() == Some(&name) {
+            return Ok(());
         }
-        let edit = Edit::Rename {
-            node,
-            name: name.clone(),
-        };
-        self.apply(ctx, edit, "Rename");
-        // The row has what was typed, also if that is no good name.
-        self.stale = true;
+        let done = self.try_apply(ctx, Edit::Rename { node, name }, "Rename", None);
+        done.map_err(|e| e.to_string())
     }
 
     fn drag_row(&mut self, ctx: &mut Ctx) {

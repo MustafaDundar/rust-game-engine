@@ -875,3 +875,275 @@ fn the_scene_does_not_act_in_the_editor() {
     assert_eq!(list.camera_zoom, Vec2::ONE);
     assert!(list.lighting.is_none());
 }
+
+#[test]
+fn leaving_asks_about_what_cannot_be_used() {
+    let folder = Folder::new("typed");
+    let path = folder.file("main.ron", SCENE);
+    let mut w = Window::open("typed", Some(&path));
+    let at = w.row(&[3]);
+    w.click(at);
+    let at = w.field("meta", 0);
+    w.click(at);
+    w.retype("{\"hp\": 5, \"names\": [\"a\"}");
+    w.tree.request_close();
+    w.frames(2);
+    assert!(!w.tree.is_quit_requested());
+    assert_eq!(w.dialog().unwrap(), "Go on without what was typed?");
+    // Typing goes on where it was.
+    w.key(Key::Enter);
+    assert_eq!(w.dialog(), None);
+    assert!(w.tree.is_editing_text());
+    // It also waits while other nodes are looked at.
+    let at = w.row(&[1]);
+    w.click(at);
+    assert!(w.editor().status().1, "it says why it was not used");
+    assert_eq!(w.selected(), ["Ball"]);
+    w.ctrl(Key::N, shortcut('n'));
+    assert_eq!(w.dialog().unwrap(), "Go on without what was typed?");
+    w.key(Key::Escape);
+    assert_eq!((w.dialog(), w.selected()), (None, vec!["Player".into()]));
+    let id = w.editor().inspector().field("meta").unwrap()[0];
+    let text = w.tree.text_edit_text(id).unwrap();
+    assert_eq!(text, "{\"hp\": 5, \"names\": [\"a\"}");
+    w.retype("{\"hp\": 7}");
+    w.key(Key::Enter);
+    assert_eq!(w.raw(&[3], "meta").unwrap(), "{\"hp\": 7}");
+
+    // Going on without it asks about the other changes next.
+    let at = w.field("collision_mask", 0);
+    w.click(at);
+    w.retype("many");
+    w.tree.request_close();
+    w.frames(2);
+    w.answer(1);
+    assert_eq!(w.dialog().unwrap(), "Save the changes?");
+    w.answer(1);
+    assert!(w.tree.is_quit_requested());
+    assert_eq!(read(&path), SCENE);
+}
+
+#[test]
+fn a_name_that_is_typed_is_taken_over() {
+    let folder = Folder::new("names");
+    let path = folder.file("main.ron", SCENE);
+    let mut w = Window::open("names", Some(&path));
+    let at = w.row(&[0]);
+    w.click(at);
+    w.key(Key::F2);
+    w.retype("Crate");
+    w.save();
+    assert!(read(&path).contains("name: \"Crate\""));
+    w.key(Key::F2);
+    w.retype("Chest");
+    w.tree.request_close();
+    w.frames(2);
+    assert_eq!(w.dialog().unwrap(), "Save the changes?");
+    assert_eq!(w.raw(&[0], "name").unwrap(), "\"Chest\"");
+    w.key(Key::Escape);
+
+    // One that is no name.
+    w.save();
+    w.key(Key::F2);
+    w.retype("a/b");
+    w.tree.request_close();
+    w.frames(2);
+    assert_eq!(w.dialog().unwrap(), "Go on without what was typed?");
+    w.key(Key::Enter);
+    let tree = w.editor().panel().control();
+    let typed = |w: &Window| Some(w.tree.tree_view(tree)?.editor()?.text().to_owned());
+    assert_eq!(typed(&w).as_deref(), Some("a/b"));
+    // Escape shows the name that it has.
+    w.key(Key::Escape);
+    let view = w.tree.tree_view(tree).unwrap();
+    let item = view.selected().unwrap();
+    assert_eq!(view.text(item, 0), "Chest");
+    w.tree.request_close();
+    w.frames(2);
+    assert!(w.tree.is_quit_requested());
+}
+
+#[test]
+fn a_drag_ends_before_something_else_happens() {
+    let folder = Folder::new("drag_ends");
+    let path = folder.file("main.ron", SCENE);
+    let mut w = Window::open("drag_ends", Some(&path));
+    let (from, to) = (w.on_canvas(250.0, 250.0), w.on_canvas(350.0, 250.0));
+    w.press(from, to);
+    w.save();
+    assert!(read(&path).contains("position: (300, 200)"));
+    // The button that is still down does nothing more.
+    w.move_to(from);
+    w.release();
+    assert!(!w.modified());
+}
+
+#[test]
+fn a_reload_does_not_take_what_is_typed() {
+    let folder = Folder::new("reload_typed");
+    let path = folder.file("main.ron", SCENE);
+    for (typed, value) in [("77", "77"), ("7x", "40")] {
+        std::fs::write(&path, SCENE).unwrap();
+        let mut w = Window::open("reload_typed", Some(&path));
+        let at = w.row(&[1]);
+        w.click(at);
+        let at = w.field("radius", 0);
+        w.click(at);
+        w.retype(typed);
+        std::fs::write(&path, SCENE.replace("(200, 200)", "(1, 1)")).unwrap();
+        w.frames(200);
+        assert_eq!(w.dialog().unwrap(), "The file has changed", "{typed}");
+        assert_eq!(w.raw(&[1], "radius").unwrap(), value);
+        let id = w.editor().inspector().field("radius").unwrap()[0];
+        assert_eq!(w.tree.line_edit_text(id), Some(typed));
+    }
+}
+
+#[test]
+fn a_deleted_file_is_unsaved_work() {
+    let folder = Folder::new("deleted");
+    let path = folder.file("main.ron", SCENE);
+    let mut w = Window::open("deleted", Some(&path));
+    std::fs::remove_file(&path).unwrap();
+    w.frames(200);
+    assert!(w.editor().status().1);
+    assert_eq!(
+        w.tree.take_window_title().unwrap(),
+        "main.ron * - RGE Editor"
+    );
+    w.tree.request_close();
+    w.frames(2);
+    assert_eq!(w.dialog().unwrap(), "Save the changes?");
+    w.answer(0);
+    assert!(w.tree.is_quit_requested());
+    assert_eq!(read(&path), SCENE);
+}
+
+#[test]
+fn clicking_into_a_text_changes_nothing() {
+    let folder = Folder::new("breaks");
+    let text = r#"(name: "Main", type: "Label", text: "one\r\ntwo\nthree")"#;
+    let path = folder.file("main.ron", text);
+    let mut w = Window::open("breaks", Some(&path));
+    let at = w.row(&[]);
+    w.click(at);
+    let at = w.field("text", 0);
+    w.click(at);
+    w.click(vec2(700.0, 880.0));
+    assert_eq!(w.text(), text);
+    assert!(!w.modified());
+    // The line breaks stay what they are when something is added.
+    let at = w.row(&[]);
+    w.click(at);
+    let at = w.field("text", 0);
+    w.click(at);
+    w.retype("1");
+    w.key(Key::Enter);
+    w.type_text("2");
+    w.save();
+    assert_eq!(w.raw(&[], "text").unwrap(), r#""1\r\n2""#);
+}
+
+#[test]
+fn enter_applies_values_of_one_line() {
+    let folder = Folder::new("enter");
+    let path = folder.file("main.ron", SCENE);
+    let mut w = Window::open("enter", Some(&path));
+    let at = w.row(&[0]);
+    w.click(at);
+    let at = w.field("groups", 0);
+    w.click(at);
+    w.retype("[\"a\"]");
+    w.key(Key::Enter);
+    assert_eq!(w.raw(&[0], "groups").unwrap(), "[\"a\"]");
+    assert!(!w.tree.is_editing_text());
+
+    // Something that cannot be used stays, on its line.
+    let at = w.field("groups", 0);
+    w.click(at);
+    w.retype("[3]");
+    w.key(Key::Enter);
+    let id = w.editor().inspector().field("groups").unwrap()[0];
+    assert_eq!(w.tree.text_edit_text(id).unwrap(), "[3]");
+    assert!(w.editor().inspector().field_error("groups").is_some());
+    assert!(w.editor().status().1);
+    // The message goes away together with it.
+    w.key(Key::Escape);
+    assert_eq!(w.editor().status(), ("", false));
+
+    // A list that goes on gets a line, and the field room for it.
+    let at = w.field("groups", 0);
+    w.click(at);
+    let height = |w: &mut Window| w.tree.item_rect(id).unwrap().size.y;
+    let one = height(&mut w);
+    w.retype("[");
+    w.key(Key::Enter);
+    assert_eq!(w.tree.text_edit_text(id).unwrap().lines().count(), 1);
+    assert!(height(&mut w) > one + 10.0);
+    assert_eq!(w.tree.text_edit(id).unwrap().scroll_vertical(), 0.0);
+    w.type_text("\"b\", \"c\"]");
+    w.save();
+    assert!(w.raw(&[0], "groups").unwrap().contains("\"c\""));
+}
+
+#[test]
+fn scenes_do_not_go_into_each_other() {
+    let folder = Folder::new("inside");
+    std::fs::create_dir(folder.0.join("sub")).unwrap();
+    let path = folder.file("main.ron", "(name: \"Main\")");
+    folder.file(
+        "sub/outer.ron",
+        "(children: [(name: \"In\", instance: \"../main.ron\")])",
+    );
+    let mut w = Window::open("inside", Some(&path));
+    w.button("Add");
+    w.answer(1);
+    assert_eq!(w.dialog().unwrap(), "Add a scene as a node");
+    w.type_text("sub/outer.ron");
+    w.key(Key::Enter);
+    assert_eq!(w.dialog(), None);
+    assert_eq!(w.text(), "(name: \"Main\")");
+    assert!(w.editor().status().1);
+}
+
+#[test]
+fn nodes_find_their_files_in_another_folder() {
+    let folder = Folder::new("paste_files");
+    std::fs::create_dir(folder.0.join("sub")).unwrap();
+    folder.file("coin.ron", "(name: \"Coin\")");
+    let first = "(name: \"A\", children: [(name: \"C\", instance: \"coin.ron\")])";
+    let first = folder.file("a.ron", first);
+    folder.file("sub/b.ron", "(name: \"B\")");
+    let mut w = Window::open("paste_files", Some(&first));
+    let at = w.row(&[0]);
+    w.click(at);
+    w.ctrl(Key::C, TextEvent::Copy);
+    let text = w.tree.clipboard_get().to_owned();
+    w.ctrl(Key::O, shortcut('o'));
+    w.type_text("sub/b.ron");
+    w.key(Key::Enter);
+    assert_eq!(w.text(), "(name: \"B\")");
+    w.ctrl(Key::V, TextEvent::Paste(text));
+    assert_eq!(w.raw(&[0], "instance").unwrap(), "\"../coin.ron\"");
+    assert_eq!(w.editor().stage().problems(), []);
+}
+
+#[test]
+fn the_click_that_opens_a_file_is_over() {
+    let folder = Folder::new("recent");
+    let text = r#"(name: "Main", type: "Node2D", children: [
+        (name: "All", type: "ColorRect", position: (-5000, -5000), size: (10000, 10000)),
+    ])"#;
+    let path = folder.file("main.ron", text);
+    let mut w = Window::open("recent", Some(&path));
+    // The next editor has no scene, but this one in its list.
+    w.tree = SceneTree::new();
+    w.tree.set_viewport_size(vec2(1440.0, 900.0));
+    w.start(None);
+    let list = w.tree.get_node("Editor/Recent").unwrap();
+    let at = w.tree.global_transform(list).translation + vec2(60.0, 15.0);
+    w.press(at, at + vec2(80.0, 30.0));
+    w.release();
+    assert_eq!(w.text(), text);
+    assert!(w.selected().is_empty());
+}

@@ -7,6 +7,7 @@ use rge::{Color, Ctx, Key, Node, NodeId, NodeKind, Rect2, SceneTree, Variant, Ve
 
 use crate::document::Document;
 use crate::editor::{Command, Editor, Event, file_name};
+use crate::file::OnDisk;
 use crate::icons::group_color;
 use crate::scene_panel::shown_name;
 use crate::settings::Project;
@@ -17,6 +18,9 @@ use crate::ui::{self, FIELD, button, label, place, set_text, show};
 pub(crate) enum Kind {
     /// Changes would be lost by a command.
     Unsaved(Command),
+    /// Something was typed that cannot be used, and why. A command would lose
+    /// it.
+    Typed(Command, Typed, String),
     /// A title and a text.
     Message(String, String),
     /// Chooses a file.
@@ -34,6 +38,23 @@ pub(crate) enum Kind {
     Problems,
     /// Unsaved work of an editor before this one.
     Recovered,
+}
+
+/// Where something was typed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Typed {
+    /// A name in the scene tree.
+    Name(NodeUid, String),
+    /// The field of a property.
+    Field(NodeUid, String),
+}
+
+impl Typed {
+    pub(crate) fn node(&self) -> NodeUid {
+        match self {
+            Typed::Name(node, _) | Typed::Field(node, _) => *node,
+        }
+    }
 }
 
 /// What a file is chosen for.
@@ -479,6 +500,11 @@ impl Editor {
                 format!("There are changes in {name} that are not saved."),
                 &["Save", "Don't save", "Cancel"],
             ),
+            Kind::Typed(_, _, why) => Plan::new(
+                "Go on without what was typed?",
+                format!("It cannot be used as it is, and would be lost.\n\n{why}"),
+                &["Keep typing", "Go on without it"],
+            ),
             Kind::Message(title, text) => Plan::new(title, text, &["OK"]),
             Kind::Files(purpose) => {
                 let (title, action) = match purpose {
@@ -680,7 +706,10 @@ impl Editor {
             answer = Some(button.unwrap_or(0));
         }
         if escape {
-            answer = Some(last);
+            answer = Some(match dialog.kind {
+                Kind::Typed(..) => 0,
+                _ => last,
+            });
         }
         if tab && dialog.fields.len() > 1 {
             let now = dialog
@@ -846,6 +875,12 @@ impl Editor {
         match (dialog.kind, button) {
             (Kind::Unsaved(then), 0) => drop(self.save(ctx, Some(then))),
             (Kind::Unsaved(then), 1) => self.execute(ctx, then),
+            (Kind::Typed(_, typed, _), 0) => self.type_again(ctx, &typed),
+            (Kind::Typed(then, ..), _) => {
+                self.inspector.drop_typed(ctx.tree);
+                self.stale = true;
+                self.leave(ctx, then);
+            }
             (Kind::Replace(path, then), 0) => drop(self.save_as(ctx, &path, then)),
             (Kind::Replace(_, then), _) => {
                 self.open_dialog(ctx, Kind::Files(Purpose::SaveAs(then)));
@@ -886,11 +921,22 @@ impl Editor {
                 let copy = self.recovered.remove(0);
                 match copy.open() {
                     Ok(document) => {
+                        let found = document.on_disk();
                         self.set_document(ctx, document);
                         if self.recovery_is_written() {
                             copy.discard().ok();
                         }
-                        self.say("These changes are not saved yet");
+                        self.say(match found {
+                            OnDisk::Changed => {
+                                "These changes are not saved yet, and the file is not the \
+                                 one they were made to. Saving asks first"
+                            }
+                            OnDisk::Gone => {
+                                "These changes are not saved yet. Their file is gone: \
+                                 saving writes it again"
+                            }
+                            OnDisk::Same => "These changes are not saved yet",
+                        });
                     }
                     Err(e) => {
                         let title = "The copy cannot be opened".to_owned();

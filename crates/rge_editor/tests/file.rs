@@ -404,7 +404,9 @@ fn recovery_copies() {
     let mut recovery = Recovery::new("user://test_recovery/");
     let user = |r: &Recovery| r.found().len();
     recovery.update(&d, 0.0).expect("writes");
-    assert_eq!(rge_fs::list_user_files().len(), 0, "nothing to lose");
+    let files = rge_fs::list_user_files();
+    let own = files.iter().filter(|f| f.contains("test_recovery"));
+    assert_eq!(own.count(), 0, "nothing to lose");
 
     set(&mut d, "A", "z_index", "1");
     recovery.update(&d, 1.0).expect("writes");
@@ -445,4 +447,159 @@ fn recovery_copies() {
     assert!(found.open().expect("opens").path().is_none());
     found.discard().expect("deletes");
     assert_eq!(user(&next), 0);
+}
+
+/// Unsaved work as it is left behind when an editor crashes.
+fn crash(d: &mut Document, prefix: &str) -> Recovery {
+    set(d, "A", "z_index", "3");
+    let mut recovery = Recovery::new(prefix);
+    recovery.update(d, 0.0).expect("writes");
+    Recovery::new(prefix)
+}
+
+#[test]
+fn recovered_work_does_not_replace_newer_files() {
+    let folder = Folder::new("recovery_newer");
+    let path = folder.write("a.ron", "(name: \"A\")");
+    let next = crash(&mut open(&path).expect("opens"), "user://test_newer/");
+    let newer = "(name: \"A\", children: [(name: \"FromSomebody\")])";
+    folder.write("a.ron", newer);
+    let mut copy = next.found()[0].open().expect("opens");
+    assert_eq!(copy.on_disk(), OnDisk::Changed);
+    assert_eq!(copy.save(), Err(SaveError::Changed));
+    assert_eq!(read(&path), newer);
+    copy.save_over().expect("saves after a question");
+    assert_eq!(read(&path), "(name: \"A\", z_index: 3)");
+    // A file that is gone is written again without one.
+    std::fs::remove_file(&path).expect("deletes");
+    let mut copy = next.found()[0].open().expect("opens");
+    assert_eq!(copy.on_disk(), OnDisk::Gone);
+    copy.save().expect("saves");
+    next.found().remove(0).discard().expect("deletes");
+}
+
+/// Not a test: another editor, for the next one.
+#[test]
+#[ignore = "started by another test"]
+fn waits_for_its_input_to_end() {
+    std::io::stdin().read_line(&mut String::new()).ok();
+}
+
+#[test]
+fn copies_of_running_editors_are_left_alone() {
+    let folder = Folder::new("recovery_running");
+    let path = folder.write("a.ron", "(name: \"A\")");
+    let prefix = "user://test_running/";
+    let next = crash(&mut open(&path).expect("opens"), prefix);
+    assert_eq!(next.found().len(), 1);
+    let mut other = std::process::Command::new(std::env::current_exe().expect("a program"))
+        .args(["waits_for_its_input_to_end", "--exact", "--ignored"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("starts");
+    // As if the other one had written it.
+    let mut files = rge_fs::list_user_files();
+    files.retain(|f| f.starts_with(prefix));
+    let text = rge_fs::read_to_string(&files[0]).expect("readable");
+    let (own, id) = (std::process::id(), other.id());
+    let text = text.replacen(&format!(",{own},"), &format!(",{id},"), 1);
+    assert!(text.contains(&format!(",{id},")), "{text}");
+    rge_fs::write(&files[0], text).expect("writable");
+    assert_eq!(next.found().len(), 0);
+    drop(other.stdin.take());
+    other.wait().expect("ends");
+    let mut found = next.found();
+    assert_eq!(found.len(), 1);
+    found.remove(0).discard().expect("deletes");
+}
+
+#[test]
+fn a_protected_file_stays() {
+    let folder = Folder::new("protected");
+    let path = folder.write("a.ron", "(name: \"A\")");
+    let writable = path.metadata().expect("exists").permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    std::fs::set_permissions(&path, locked).expect("works");
+    let mut d = open(&path).expect("opens");
+    set(&mut d, "A", "z_index", "1");
+    let Err(SaveError::Failed(message)) = d.save() else {
+        panic!("saved");
+    };
+    assert!(message.contains("write-protected"), "{message}");
+    assert!(d.is_modified());
+    assert_eq!(read(&path), "(name: \"A\")");
+    std::fs::set_permissions(&path, writable).expect("works");
+    d.save().expect("saves");
+}
+
+#[test]
+fn a_file_that_is_gone_leaves_unsaved_work() {
+    let folder = Folder::new("gone");
+    let path = folder.write("a.ron", "(name: \"A\")");
+    let mut d = open(&path).expect("opens");
+    std::fs::remove_file(&path).expect("deletes");
+    assert_eq!(d.check_file(), OnDisk::Gone);
+    assert!(d.is_modified());
+    // It came back, from another branch for example.
+    folder.write("a.ron", "(name: \"A\")");
+    assert_eq!(d.check_file(), OnDisk::Same);
+    assert!(!d.is_modified());
+    std::fs::remove_file(&path).expect("deletes");
+    d.check_file();
+    d.save().expect("saves");
+    assert!(!d.is_modified());
+    assert_eq!(read(&path), "(name: \"A\")");
+}
+
+#[test]
+fn a_scene_is_not_saved_over_one_that_it_needs() {
+    let folder = Folder::new("save_over");
+    let gold = folder.write("gold.ron", "(name: \"Gold\")");
+    let coin = folder.write("sub/coin.ron", "(children: [(instance: \"../gold.ron\")])");
+    let text = "(name: \"A\", children: [(instance: \"sub/coin.ron\")])";
+    let path = folder.write("a.ron", text);
+    let mut d = open(&path).expect("opens");
+    for bad in [&gold, &coin, &folder.0.join("sub/../sub/coin.ron")] {
+        let old = read(bad);
+        assert!(matches!(d.save_as(bad), Err(SaveError::Failed(_))));
+        assert_eq!(read(bad), old);
+        assert_eq!(d.path(), Some(&*path));
+    }
+    d.save_as(&path).expect("its own file");
+    d.save_as(folder.0.join("sub/b.ron")).expect("another one");
+    assert!(d.scene().print().contains("\"coin.ron\""));
+}
+
+#[test]
+fn copied_nodes_keep_their_files() {
+    let folder = Folder::new("copied");
+    folder.write("a/enemy.ron", "(name: \"Enemy\")");
+    folder.write("b/enemy.ron", "(name: \"Other\")");
+    let a = folder.write(
+        "a/a.ron",
+        r#"(name: "A", children: [
+    // Two of them.
+    (name: "S", type: "Node2D", children: [(name: "E", instance: "enemy.ron")]),
+    (name: "T", type: "Label", text: "enemy.ron"),
+])"#,
+    );
+    let a = open(a).expect("opens");
+    let b = open(folder.write("b/b.ron", "(name: \"B\")")).expect("opens");
+    let copy = a.copy(&[find(&a, "S"), find(&a, "T")]).expect("a text");
+    let (text, notes) = b.pasted(&copy).expect("works");
+    assert!(notes.is_empty());
+    assert!(text.contains("instance: \"../a/enemy.ron\""), "{text}");
+    assert!(text.contains("text: \"enemy.ron\""), "{text}");
+    // At home nothing changes, and without files there is nothing to say.
+    let nodes = [find(&a, "S"), find(&a, "T")];
+    let same = a.pasted(&copy).expect("works").0;
+    assert_eq!(Some(same), a.scene().copy(&nodes));
+    let label = a.copy(&nodes[1..]).expect("a text");
+    assert!(label.starts_with('('), "{label}");
+    assert_eq!(b.pasted(&label).expect("works").0, label);
+    // Windows changes the line breaks of the clipboard.
+    let text = b.pasted(&copy.replace('\n', "\r\n")).expect("works").0;
+    assert!(text.contains("\"../a/enemy.ron\""), "{text}");
 }

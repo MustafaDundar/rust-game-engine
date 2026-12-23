@@ -11,14 +11,14 @@ use rge::rge_core::{INSTANCE_OVERRIDES, PropertyInfo, PropertyKind, TextEvent, n
 use rge::{Ctx, HAlign, Key, MouseButton, Node, NodeId, NodeKind, Rect2, SceneTree};
 use rge::{Variant, Vec2};
 
-use crate::dialogs::{Kind, Purpose};
+use crate::dialogs::{Kind, Purpose, Typed};
 use crate::document::{Edit, FieldChange};
 use crate::editor::{Command, Editor};
 use crate::layout::HEADER;
 use crate::literal::{indent, numbers, outdent, quote, to_color, unquote};
 use crate::refs::type_name;
 use crate::scene_panel::shown_name;
-use crate::text::{NodeText, NodeUid};
+use crate::text::{NodeText, NodeUid, SceneText};
 use crate::ui::{self, FIELD, button, label, place, set_text, show};
 
 const ROW: f32 = 30.0;
@@ -78,6 +78,16 @@ struct Row {
     error: Option<String>,
 }
 
+/// What was typed for a node that is not shown now, and cannot be used.
+struct Draft {
+    node: NodeUid,
+    field: String,
+    /// The value it was typed for.
+    value: Option<String>,
+    typed: Vec<String>,
+    error: String,
+}
+
 /// The panel.
 pub struct Inspector {
     icon: NodeId,
@@ -93,6 +103,7 @@ pub struct Inspector {
     sections: Vec<(String, NodeId, NodeId)>,
     folded: HashSet<String>,
     rows: Vec<Row>,
+    drafts: Vec<Draft>,
     /// Goes up when the rows are made anew: signals of older ones mean nothing.
     generation: u32,
     /// The row and part with the text cursor.
@@ -194,6 +205,31 @@ fn read_number(text: &str, whole: bool) -> Result<String, String> {
     }
 }
 
+/// Whether a value in RON goes on: a bracket or text is not closed.
+fn is_open(text: &str) -> bool {
+    let mut depth = 0;
+    let mut quoted = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted => drop(chars.next()),
+            '"' => quoted = !quoted,
+            '(' | '[' | '{' if !quoted => depth += 1,
+            ')' | ']' | '}' if !quoted => depth -= 1,
+            _ => {}
+        }
+    }
+    quoted || depth > 0
+}
+
+/// Text with the line breaks that the old value has.
+fn with_line_breaks(text: String, old: &str) -> String {
+    match old.contains("\r\n") {
+        true => text.replace('\n', "\r\n"),
+        false => text,
+    }
+}
+
 /// The value in RON for what was typed. `None` takes the field out of the file.
 fn read(spec: &Spec, typed: &[String]) -> Result<Option<String>, String> {
     let first = typed.first().map_or("", |t| &**t);
@@ -233,13 +269,15 @@ fn read(spec: &Spec, typed: &[String]) -> Result<Option<String>, String> {
         Widget::File(_) => Ok(Some(quote(first.trim()))),
         Widget::Text | Widget::LongText => {
             let plain = matches!(spec.default, None | Some("\"\""));
-            Ok((!(first.is_empty() && plain)).then(|| quote(first)))
+            let old = spec.value.as_deref().and_then(unquote);
+            let text = with_line_breaks(first.to_owned(), &old.unwrap_or_default());
+            Ok((!(text.is_empty() && plain)).then(|| quote(&text)))
         }
         Widget::Ron => {
             let old = spec.value.as_deref().unwrap_or_default();
             let (_, by) = outdent(old);
             let by = if old.contains('\n') { &*by } else { "        " };
-            Ok(Some(indent(first.trim(), by)))
+            Ok(Some(with_line_breaks(indent(first.trim(), by), old)))
         }
     }
 }
@@ -247,6 +285,14 @@ fn read(spec: &Spec, typed: &[String]) -> Result<Option<String>, String> {
 /// A property that instances can have, as the type that has it knows it.
 fn override_info(name: &str) -> Option<&'static PropertyInfo> {
     node_types().iter().find_map(|t| t.property(name))
+}
+
+/// The value of a row as [`specs`] has it.
+fn value(node: &NodeText, field: &str) -> Option<String> {
+    match field {
+        "name" => Some(shown_name(node)),
+        _ => node.field(field).map(str::to_owned),
+    }
 }
 
 /// The rows for a node.
@@ -344,6 +390,7 @@ impl Inspector {
             sections: Vec::new(),
             folded: HashSet::new(),
             rows: Vec::new(),
+            drafts: Vec::new(),
             generation: 0,
             editing: None,
             popup: false,
@@ -380,6 +427,77 @@ impl Inspector {
             || tree.text_edit(id).is_some_and(|e| e.is_editing());
         let mut rows = self.rows.iter().enumerate().filter(|_| editing);
         rows.find_map(|(i, r)| Some((i, r.parts.iter().position(|&p| p == id)?)))
+    }
+
+    /// Something typed that cannot be used, and why.
+    pub(crate) fn unfinished(
+        &self,
+        tree: &SceneTree,
+        scene: &SceneText,
+    ) -> Option<(Typed, String)> {
+        let row = self.rows.iter().find_map(|r| {
+            let error = r.error.as_ref().filter(|_| r.typed(tree) != r.texts)?;
+            Some((self.node?, &r.spec.name, error))
+        });
+        let mut drafts = self.drafts.iter().filter(|d| {
+            let node = scene.node(d.node);
+            node.is_some_and(|n| value(n, &d.field) == d.value)
+        });
+        let draft = || drafts.next().map(|d| (d.node, &d.field, &d.error));
+        let (node, field, error) = row.or_else(draft)?;
+        Some((
+            Typed::Field(node, field.clone()),
+            format!("{field}: {error}"),
+        ))
+    }
+
+    /// Another scene comes: nothing of this one is remembered.
+    pub(crate) fn forget(&mut self) {
+        self.drafts.clear();
+        self.rows.iter_mut().for_each(|r| r.error = None);
+    }
+
+    /// Shows the values again instead of what cannot be used.
+    pub(crate) fn drop_typed(&mut self, tree: &mut SceneTree) {
+        self.drafts.clear();
+        for row in self.rows.iter_mut().filter(|r| r.error.is_some()) {
+            row.error = None;
+            row.restore(tree);
+        }
+    }
+
+    /// Keeps what cannot be used for when its node is shown again.
+    fn keep_typed(&mut self, tree: &SceneTree) {
+        let Some(node) = self.node else {
+            return;
+        };
+        for row in &mut self.rows {
+            let typed = row.typed(tree);
+            if let Some(error) = row.error.take().filter(|_| typed != row.texts) {
+                self.drafts.push(Draft {
+                    node,
+                    field: row.spec.name.clone(),
+                    value: row.spec.value.clone(),
+                    typed,
+                    error,
+                });
+            }
+        }
+    }
+
+    /// Shows what was typed before for the node that is shown again.
+    fn type_kept(&mut self, tree: &mut SceneTree) {
+        let shown = self.node;
+        let kept = self.drafts.extract_if(.., |d| Some(d.node) == shown);
+        for draft in kept {
+            let same = |r: &&mut Row| (&r.spec.name, &r.spec.value) == (&draft.field, &draft.value);
+            if let Some(row) = self.rows.iter_mut().find(same)
+                && row.parts.len() == draft.typed.len()
+            {
+                row.show(tree, &draft.typed);
+                row.error = Some(draft.error);
+            }
+        }
     }
 
     /// Makes the rows of another node.
@@ -619,7 +737,7 @@ impl Inspector {
                         show(tree, id, changed && editing == Some(i));
                         place(tree, id, box_at(end - 62.0, y, 62.0));
                     }
-                    let lines = typed.lines().count().clamp(1, 12);
+                    let lines = typed.split('\n').count().min(12);
                     let line = tree
                         .text_edit(row.parts[0])
                         .map_or(18.0, |e| e.line_height());
@@ -666,8 +784,14 @@ impl Row {
     }
 
     /// Shows the value again instead of what was typed.
-    fn restore(&self, tree: &mut SceneTree) {
-        for (&id, text) in self.parts.iter().zip(&self.texts) {
+    fn restore(&mut self, tree: &mut SceneTree) {
+        self.show(tree, &self.texts);
+        // Controls change line breaks and tabs. That is nothing typed.
+        self.texts = self.typed(tree);
+    }
+
+    fn show(&self, tree: &mut SceneTree, texts: &[String]) {
+        for (&id, text) in self.parts.iter().zip(texts) {
             match &self.spec.widget {
                 Widget::Check => tree.set_button_pressed(id, text == "true"),
                 Widget::Options { names, .. } => {
@@ -731,8 +855,7 @@ impl Editor {
         let panel = &mut self.inspector;
         panel.rect = self.rects.inspector;
         let shape = |s: &Spec| (s.section.clone(), s.name.clone(), s.widget);
-        let same = panel.node == node
-            && panel.rows.len() == specs.len()
+        let same = panel.rows.len() == specs.len()
             && panel
                 .rows
                 .iter()
@@ -741,12 +864,19 @@ impl Editor {
         if panel.node != node {
             tree.set_scroll(panel.scroll, Vec2::ZERO);
         }
+        let same = same && panel.node == node;
+        if !same {
+            panel.keep_typed(tree);
+        }
         panel.node = node;
         if !same {
             panel.build(tree, self.nodes.me, specs.clone());
         }
         for (i, spec) in specs.into_iter().enumerate() {
             panel.fill(tree, i, spec, !same);
+        }
+        if !same {
+            panel.type_kept(tree);
         }
 
         let (icon, title) = match text {
@@ -809,6 +939,24 @@ impl Editor {
                     self.stale = true;
                 }
             }
+            if panel.escaped {
+                self.say("");
+            }
+        } else if enter
+            && let Some((row, _)) = now
+            && self.enter_applies(ctx, row)
+        {
+            let id = self.inspector.rows[row].parts[0];
+            match self.commit_row(ctx, row) {
+                Ok(()) => ctx.tree.release_focus(),
+                Err(text) => {
+                    self.fail(text);
+                    if let Some(edit) = ctx.tree.text_edit_mut(id) {
+                        let column = edit.text().chars().count();
+                        edit.set_caret(0, column);
+                    }
+                }
+            }
         } else if let Some((row, part)) = before.filter(|_| before != now)
             && let Err(text) = self.commit_row(ctx, row)
         {
@@ -845,6 +993,27 @@ impl Editor {
         }
     }
 
+    /// Whether Enter takes over a value in RON: it is one line, and nothing in
+    /// it is still open. With Shift it is always a new line.
+    fn enter_applies(&self, ctx: &mut Ctx, row: usize) -> bool {
+        let row = &self.inspector.rows[row];
+        let id = row.parts[0];
+        if row.spec.widget != Widget::Ron || ui::held(ctx.input(), ui::SHIFT) {
+            return false;
+        }
+        let text = ctx.tree.text_edit_text(id).unwrap_or_default();
+        // The control has made a new line of it.
+        let Some((before, after)) = text.split_once('\n') else {
+            return false;
+        };
+        let line = format!("{before}{}", after.trim_start());
+        if after.contains('\n') || is_open(&line) {
+            return false;
+        }
+        ctx.tree.set_text_edit_text(id, &line);
+        true
+    }
+
     /// Goes on typing in the next field.
     fn next_field(&mut self, ctx: &mut Ctx, from: NodeId, back: bool) {
         let folded = &self.inspector.folded;
@@ -873,10 +1042,29 @@ impl Editor {
     /// Takes over what is being typed, before something else happens. An error
     /// says why that is not possible; the scene is as it was then.
     pub(crate) fn commit_pending(&mut self, ctx: &mut Ctx) -> Result<(), String> {
+        self.commit_name(ctx)?;
         match self.inspector.editing {
             Some((row, _)) => self.commit_row(ctx, row),
             None => Ok(()),
         }
+    }
+
+    /// Puts the text cursor in the field of a property.
+    pub(crate) fn edit_field(&mut self, ctx: &mut Ctx, field: &str) {
+        self.show_inspector(ctx);
+        let row = self.inspector.rows.iter().find(|r| r.spec.name == field);
+        let Some(row) = row else {
+            return;
+        };
+        if self.inspector.folded.remove(&row.spec.section) {
+            self.stale = true;
+        }
+        let id = row.parts[0];
+        match ctx.tree.text_edit(id).is_some() {
+            true => ctx.tree.edit_text(id),
+            false => ctx.tree.edit_line(id),
+        }
+        self.inspector.editing = self.inspector.current(ctx.tree);
     }
 
     fn commit_row(&mut self, ctx: &mut Ctx, i: usize) -> Result<(), String> {
@@ -951,6 +1139,7 @@ impl Editor {
             row.error = None;
             row.restore(ctx.tree);
             self.stale = true;
+            self.say("");
         }
         false
     }

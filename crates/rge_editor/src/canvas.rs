@@ -129,6 +129,15 @@ impl Canvas {
         self.scene_changed = true;
     }
 
+    /// Another scene comes. The button that is down was not for it.
+    pub(crate) fn forget(&mut self, input: &rge::Input) {
+        let left = MouseButton::Left;
+        let down = input.is_mouse_button_pressed(left) || input.is_mouse_button_just_pressed(left);
+        self.gesture = down.then_some(Gesture::Wait);
+        self.clicked = None;
+        self.hovered = None;
+    }
+
     /// Draws everything again: the document changed.
     pub(crate) fn redraw(&mut self) {
         self.scene_changed = true;
@@ -402,10 +411,7 @@ impl Editor {
                 if down {
                     Some(Gesture::Move { from, moving })
                 } else {
-                    let changes = moving.changes();
-                    if changes.is_empty() || !self.apply(ctx, Edit::Set(changes), "Move") {
-                        self.stage.reset();
-                    }
+                    self.end_move(ctx, &moving);
                     None
                 }
             }
@@ -532,6 +538,24 @@ impl Editor {
                 }
             }
             Err(why) => self.say(why),
+        }
+    }
+
+    /// Ends the dragging of nodes where they are now.
+    pub(crate) fn finish_drag(&mut self, ctx: &mut Ctx) {
+        match self.canvas.gesture.take() {
+            Some(Gesture::Move { moving, .. }) => {
+                self.canvas.gesture = Some(Gesture::Wait);
+                self.end_move(ctx, &moving);
+            }
+            other => self.canvas.gesture = other,
+        }
+    }
+
+    fn end_move(&mut self, ctx: &mut Ctx, moving: &Moving) {
+        let changes = moving.changes();
+        if changes.is_empty() || !self.apply(ctx, Edit::Set(changes), "Move") {
+            self.stage.reset();
         }
     }
 

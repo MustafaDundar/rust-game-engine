@@ -21,6 +21,8 @@ pub struct Document {
     pub(crate) saved: Option<Rc<NodeText>>,
     /// The text of the file when it was read or written last.
     pub(crate) on_disk: Option<String>,
+    /// The file was deleted, so this is all there is of the scene.
+    pub(crate) gone: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
@@ -160,6 +162,7 @@ impl Document {
             },
             saved: None,
             on_disk: None,
+            gone: false,
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -182,7 +185,7 @@ impl Document {
     /// Whether there is something to lose.
     pub fn is_modified(&self) -> bool {
         let root = self.now.scene.root();
-        !self.saved.as_ref().is_some_and(|s| Rc::ptr_eq(s, root))
+        self.gone || !self.saved.as_ref().is_some_and(|s| Rc::ptr_eq(s, root))
     }
 
     /// The selected nodes. The last one is the one whose properties are shown.
@@ -228,6 +231,7 @@ impl Document {
     /// The scene is in the file as it is now.
     pub(crate) fn mark_saved(&mut self) {
         self.saved = Some(self.now.scene.root().clone());
+        self.gone = false;
         // The next edit is a step of its own, so that undo comes by here.
         if let Some(step) = self.undo.last_mut() {
             step.merge = None;

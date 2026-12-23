@@ -10,7 +10,7 @@ use rge::rge_core::{FileWatcher, TextEvent, fs};
 use rge::{Ctx, Key, Node, NodeId, Rect2, SceneTree, Script, Variant, Vec2};
 
 use crate::canvas::Canvas;
-use crate::dialogs::{Dialog, Kind, Purpose};
+use crate::dialogs::{Dialog, Kind, Purpose, Typed};
 use crate::document::{Document, Edit, EditError, MergeKey, Note};
 use crate::file::{self, OnDisk, OpenError, Recovery, SaveError};
 use crate::icons::Icons;
@@ -19,7 +19,7 @@ use crate::layout::{self, HEADER, Rects, Splits, Splitter};
 use crate::literal::quote;
 use crate::refs::dangling;
 use crate::run::{Runner, Start};
-use crate::scene_panel::ScenePanel;
+use crate::scene_panel::{ScenePanel, shown_name};
 use crate::settings::{Project, Settings, project_folder};
 use crate::stage::Stage;
 use crate::text::NodeUid;
@@ -109,6 +109,21 @@ impl Command {
                 | Command::OpenFile(_)
                 | Command::OpenInstance
                 | Command::Quit
+        )
+    }
+
+    /// Whether it only changes what is seen, also in the middle of a drag.
+    fn is_for_the_view(&self) -> bool {
+        matches!(
+            self,
+            Command::FrameSelection
+                | Command::FrameAll
+                | Command::Zoom100
+                | Command::ToggleSnap
+                | Command::ToggleLights
+                | Command::ToggleShapes
+                | Command::HideOutput
+                | Command::Stop
         )
     }
 }
@@ -275,6 +290,8 @@ pub struct Editor {
     status_is_error: bool,
     /// When it was said.
     status_at: f64,
+    /// When the last error was.
+    failed_at: f64,
     /// The panels show something old.
     pub(crate) stale: bool,
     /// What is wrong with the scene.
@@ -290,6 +307,8 @@ pub struct Editor {
 pub fn setup(tree: &mut SceneTree, options: Options) -> NodeId {
     tree.debug.hotkeys = false;
     tree.set_auto_accept_quit(false);
+    // A press counts where it was made, however far the mouse is by now.
+    tree.input.use_accumulated_input = false;
     tree.clear_color = crate::ui::BAR;
     // The letters that also move by default are for shortcuts here.
     for (action, key) in [
@@ -345,6 +364,7 @@ pub fn setup(tree: &mut SceneTree, options: Options) -> NodeId {
         status: String::new(),
         status_is_error: false,
         status_at: 0.0,
+        failed_at: 0.0,
         stale: true,
         problems: Vec::new(),
         now: 0.0,
@@ -509,9 +529,14 @@ impl Editor {
         self.runner.lines()
     }
 
-    /// Says something at the bottom until the next command.
+    /// Says something at the bottom until the next command. An empty text
+    /// clears it, but not an error that nobody has seen yet.
     pub(crate) fn say(&mut self, text: impl Into<String>) {
-        self.status = text.into();
+        let text = text.into();
+        if text.is_empty() && self.status_is_error && self.failed_at == self.now {
+            return;
+        }
+        self.status = text;
         self.status_is_error = false;
         self.status_at = self.now;
     }
@@ -519,6 +544,7 @@ impl Editor {
     pub(crate) fn fail(&mut self, text: impl Into<String>) {
         self.status = text.into();
         self.status_is_error = true;
+        self.failed_at = self.now;
     }
 
     fn say_notes(&mut self, notes: &[Note]) {
@@ -531,17 +557,52 @@ impl Editor {
     /// Does something, after what is still being typed was taken over. Asks
     /// first if unsaved changes would be lost.
     pub fn run(&mut self, ctx: &mut Ctx, command: Command) {
+        if !command.is_for_the_view() {
+            self.finish_drag(ctx);
+        }
         let pending = self.commit_pending(ctx);
         self.say("");
-        if command.leaves_scene() && self.document.as_ref().is_some_and(Document::is_modified) {
-            self.open_dialog(ctx, Kind::Unsaved(command));
-        } else {
+        if !command.leaves_scene() {
             self.execute(ctx, command);
+        } else if let Some((what, why)) = self.unfinished(ctx.tree) {
+            self.open_dialog(ctx, Kind::Typed(command, what, why));
+            return;
+        } else {
+            self.leave(ctx, command);
         }
         if let Err(text) = pending
             && !self.status_is_error
         {
             self.fail(text);
+        }
+    }
+
+    /// Leaves the scene, or asks if that would lose changes.
+    pub(crate) fn leave(&mut self, ctx: &mut Ctx, command: Command) {
+        match self.document.as_ref().is_some_and(Document::is_modified) {
+            true => self.open_dialog(ctx, Kind::Unsaved(command)),
+            false => self.execute(ctx, command),
+        }
+    }
+
+    /// Something typed that cannot be used, and why.
+    pub(crate) fn unfinished(&self, tree: &SceneTree) -> Option<(Typed, String)> {
+        let scene = self.document.as_ref()?.scene();
+        let (typed, why) = self
+            .panel
+            .unfinished(tree)
+            .or_else(|| self.inspector.unfinished(tree, scene))?;
+        let name = scene.node(typed.node()).map(|n| shown_name(n));
+        Some((typed, format!("{}: {why}", name.unwrap_or_default())))
+    }
+
+    /// Goes on with something typed that cannot be used.
+    pub(crate) fn type_again(&mut self, ctx: &mut Ctx, typed: &Typed) {
+        self.panel.unfold_to(self.document.as_ref(), typed.node());
+        self.select(vec![typed.node()]);
+        match typed {
+            Typed::Name(_, name) => self.rename_with(ctx, Some(name)),
+            Typed::Field(_, field) => self.edit_field(ctx, field),
         }
     }
 
@@ -761,6 +822,10 @@ impl Editor {
     /// Ends what is being dragged. `false` if there is nothing.
     pub(crate) fn cancel_drags(&mut self) -> bool {
         let row = self.panel.cancel_drag();
+        if row {
+            // What it said is over.
+            self.say("");
+        }
         self.cancel_gesture() || row
     }
 
@@ -811,6 +876,8 @@ impl Editor {
     /// Shows another scene.
     pub(crate) fn set_document(&mut self, ctx: &mut Ctx, document: Document) {
         self.cancel_drags();
+        self.canvas.forget(&ctx.tree.input);
+        self.inspector.forget();
         let folder = match document.path() {
             Some(path) => {
                 self.settings.add_recent(path);
@@ -1032,28 +1099,35 @@ impl Editor {
 
     fn watch_files(&mut self, ctx: &mut Ctx, delta: f32) {
         let changed = self.watcher.poll(delta);
-        let Some(document) = self.document.as_ref().filter(|_| !changed.is_empty()) else {
+        let Some(document) = self.document.as_mut().filter(|_| !changed.is_empty()) else {
             return;
         };
+        let found = document.check_file();
+        // A file that is gone or back makes a difference to the title.
+        self.stale = true;
         let own = document.path().map(fs::normalize);
         if changed.iter().any(|p| Some(fs::normalize(p)) != own) {
             self.stage.files_changed();
             self.changed(ctx);
         }
-        let Some(document) = &self.document else {
-            return;
-        };
-        match document.on_disk() {
+        match found {
             OnDisk::Changed if self.dialog.is_some() => {
                 // Saving asks as well.
             }
-            OnDisk::Changed if document.is_modified() => {
+            OnDisk::Changed => {
+                // What is just being typed or dragged is a change as well.
+                self.finish_drag(ctx);
                 self.commit_pending(ctx).ok();
-                self.open_dialog(ctx, Kind::Changed(None));
+                let modified = self.document.as_ref().is_some_and(Document::is_modified);
+                if modified || self.unfinished(ctx.tree).is_some() {
+                    self.open_dialog(ctx, Kind::Changed(None));
+                } else {
+                    self.reload(ctx);
+                }
             }
-            OnDisk::Changed => self.reload(ctx),
             OnDisk::Gone => {
-                let name = document.path().map(file_name).unwrap_or_default();
+                let own = self.document.as_ref().and_then(|d| d.path());
+                let name = own.map(file_name).unwrap_or_default();
                 self.fail(format!(
                     "{name} was deleted. Save the scene to write it again"
                 ));
@@ -1184,7 +1258,7 @@ impl Editor {
 
     fn copy(&mut self, ctx: &mut Ctx) -> bool {
         let nodes = self.selected_in_order();
-        let copied = self.document.as_ref().and_then(|d| d.scene().copy(&nodes));
+        let copied = self.document.as_ref().and_then(|d| d.copy(&nodes));
         match copied.filter(|_| !nodes.is_empty()) {
             Some(text) => {
                 ctx.tree.clipboard_set(&text);
@@ -1210,17 +1284,20 @@ impl Editor {
         let Some((parent, index)) = self.place_for_new() else {
             return;
         };
-        let text = text.trim().to_owned();
-        if !text.starts_with(['(', '[']) {
-            self.fail("The clipboard has no nodes in it");
-            return;
-        }
+        let nodes = self.document.as_ref().map(|d| d.pasted(text.trim()));
+        let (text, notes) = match nodes {
+            Some(Ok((text, notes))) if text.starts_with(['(', '[']) => (text, notes),
+            Some(Err(e)) => return self.fail(format!("The nodes cannot be pasted: {e}")),
+            _ => return self.fail("The clipboard has no nodes in it"),
+        };
         let edit = Edit::Add {
             parent,
             index,
             text,
         };
-        self.apply(ctx, edit, "Paste");
+        if self.apply(ctx, edit, "Paste") {
+            self.say_notes(&notes);
+        }
     }
 
     fn duplicate(&mut self, ctx: &mut Ctx) {
@@ -1290,6 +1367,11 @@ impl Editor {
         };
         if document.path().map(fs::normalize) == Some(fs::normalize(path)) {
             self.fail("A scene cannot be inside itself");
+            return;
+        }
+        if document.path().is_some_and(|own| file::contains(path, own)) {
+            let name = file_name(path);
+            self.fail(format!("{name} has this scene inside it already"));
             return;
         }
         let place = self.place_in_view("Node2D");

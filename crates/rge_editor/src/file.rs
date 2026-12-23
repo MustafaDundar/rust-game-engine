@@ -166,11 +166,12 @@ impl Document {
         let failed = |e: io::Error| SaveError::Failed(e.to_string());
         let path = std::path::absolute(&path).map_err(failed)?;
         let to = path.parent().unwrap_or(Path::new("")).to_path_buf();
-        // Paths in a scene without a file start at the working folder.
-        let from = match self.path() {
-            Some(_) => self.base_dir().to_path_buf(),
-            None => std::env::current_dir().map_err(failed)?,
-        };
+        let from = self.folder().map_err(failed)?;
+        let other = self.path().is_none_or(|own| real(own) != real(&path));
+        if other && files(&self.now.scene, &from).contains(&real(&path)) {
+            let message = "the scene itself uses this file, and would be inside itself";
+            return Err(SaveError::Failed(format!("{}: {message}", path.display())));
+        }
         let mut notes = Vec::new();
         let mut moved = None;
         if real(&from) != real(&to) || self.path.is_none() {
@@ -241,6 +242,73 @@ impl Document {
         self.on_disk = Some(text);
         self.mark_saved();
         Ok(())
+    }
+
+    /// The folder that paths in the scene start from: without a file, the
+    /// working folder.
+    fn folder(&self) -> io::Result<PathBuf> {
+        match self.path() {
+            Some(_) => Ok(self.base_dir().to_path_buf()),
+            None => std::env::current_dir(),
+        }
+    }
+
+    /// Nodes as text for the clipboard. If they use files, the text says from
+    /// where, so that [`Self::pasted`] can find them from another folder.
+    pub fn copy(&self, nodes: &[NodeUid]) -> Option<String> {
+        let text = self.scene().copy(nodes)?;
+        let copied = nodes.iter().filter_map(|&n| self.scene().node(n));
+        let folder = self.folder().ok();
+        match folder.filter(|_| copied.into_iter().any(|n| uses_files(n))) {
+            Some(folder) => {
+                let folder = quote(&folder.to_string_lossy());
+                Some(format!("{COPY_NOTE}{folder}\n{text}"))
+            }
+            None => Some(text),
+        }
+    }
+
+    /// The nodes in a text of [`Self::copy`], with paths from this scene's
+    /// folder to the same files. Other texts stay as they are.
+    pub fn pasted(&self, text: &str) -> Result<(String, Vec<Note>), String> {
+        let note = text.split_once('\n').and_then(|(line, nodes)| {
+            let folder = line.trim_end().strip_prefix(COPY_NOTE)?;
+            Some((PathBuf::from(unquote(folder)?), nodes))
+        });
+        let Some((from, nodes)) = note else {
+            return Ok((text.to_owned(), Vec::new()));
+        };
+        let to = self.folder().map_err(|e| e.to_string())?;
+        if real(&from) == real(&to) {
+            return Ok((nodes.to_owned(), Vec::new()));
+        }
+        // In a scene of their own for as long as their paths change.
+        let mut scene = SceneText::parse("()")?;
+        let mut copied = Vec::new();
+        for (i, piece) in scene.pieces(nodes)?.into_iter().enumerate() {
+            copied.push(piece.uid());
+            scene.insert(scene.root().uid(), i, piece)?;
+        }
+        let mut rebase = Rebase {
+            from: &from,
+            to: &to,
+            first: false,
+            notes: Vec::new(),
+            done: HashMap::new(),
+        };
+        let scene = rebase.scene(&scene)?;
+        let text = scene.copy(&copied).ok_or("the nodes are gone")?;
+        let mut notes = rebase.notes;
+        notes.iter_mut().for_each(|n| n.node = None);
+        Ok((text, notes))
+    }
+
+    /// Notes whether the file is still there. Without it the scene counts as
+    /// modified: it is in no file.
+    pub fn check_file(&mut self) -> OnDisk {
+        let found = self.on_disk();
+        self.gone = found == OnDisk::Gone;
+        found
     }
 
     /// Compares the file with what was read or written last.
@@ -367,6 +435,28 @@ fn file_paths(node: &NodeText, field: &str) -> Vec<(std::ops::Range<usize>, Stri
     out
 }
 
+const COPY_NOTE: &str = "// Copied from ";
+
+/// Whether a node or one inside of it has a path that depends on the scene's
+/// folder.
+fn uses_files(node: &NodeText) -> bool {
+    let relative = |field: &str| {
+        let paths = file_paths(node, field);
+        paths.iter().any(|(_, p)| !Path::new(p).is_absolute())
+    };
+    node.field_names().any(relative) || node.children().any(|c| uses_files(c))
+}
+
+/// Whether a scene file is `other` or has it somewhere inside.
+pub(crate) fn contains(scene: &Path, other: &Path) -> bool {
+    let other = real(other);
+    real(scene) == other
+        || rge::PackedScene::load(scene).is_ok_and(|s| {
+            let files = s.dependencies();
+            files.iter().any(|p| real(p) == other)
+        })
+}
+
 /// Every file a scene needs, as the engine finds them.
 fn files(scene: &SceneText, base: &Path) -> HashSet<PathBuf> {
     let scene = PackedScene {
@@ -472,6 +562,47 @@ impl Rebase<'_> {
 
 const RECOVERY_NOTE: &str = "// Unsaved changes of ";
 
+/// What a copy says in its first line: the file it is for (empty: none), the
+/// process that wrote it, and the hash of the file's text at that time.
+type RecoveryNote = (String, u32, Option<u64>);
+
+/// The same in every version of the editor (FNV-1a).
+fn text_hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The name of the program with a process id, if it runs.
+fn program_name(id: u32) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("tasklist");
+        let filter = format!("PID eq {id}");
+        command.args(["/NH", "/FO", "CSV", "/FI", &filter]);
+        command
+    } else {
+        let mut command = Command::new("ps");
+        command.args(["-o", "comm=", "-p", &id.to_string()]);
+        command
+    };
+    let command = command.stdin(Stdio::null()).stderr(Stdio::null());
+    let output = command.output().ok()?.stdout;
+    let output = String::from_utf8_lossy(&output);
+    let name = match cfg!(windows) {
+        // "name.exe","12", ... or a sentence that there is none.
+        true => output.trim().strip_prefix('"')?.split('"').next()?,
+        false => output.trim(),
+    };
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Whether another editor with this process id is running.
+fn is_other_editor(id: u32) -> bool {
+    let own = std::process::id();
+    id != own && program_name(id).is_some_and(|name| Some(name) == program_name(own))
+}
+
 /// Keeps a copy of unsaved work in `user://`, for the case that the editor does
 /// not come to its end.
 pub struct Recovery {
@@ -521,8 +652,10 @@ impl Recovery {
             Some((file, _)) => file.clone(),
             None => self.new_file(&original),
         };
-        let original = quote(&original.unwrap_or_default());
-        let text = format!("{RECOVERY_NOTE}{original}\n{}", document.scene().print());
+        let hash = document.on_disk.as_deref().map(text_hash);
+        let note: RecoveryNote = (original.unwrap_or_default(), std::process::id(), hash);
+        let note = ron::to_string(&note).map_err(io::Error::other)?;
+        let text = format!("{RECOVERY_NOTE}{note}\n{}", document.scene().print());
         fs::write(&file, text)?;
         self.written = Some((file, root.clone()));
         Ok(())
@@ -546,7 +679,8 @@ impl Recovery {
         }
     }
 
-    /// Copies that were left behind.
+    /// Copies that were left behind, but not those of other editors that still
+    /// run.
     pub fn found(&self) -> Vec<Recovered> {
         let mut out = Vec::new();
         for file in fs::list_user_files() {
@@ -560,10 +694,16 @@ impl Recovery {
             let Some((note, text)) = text.split_once('\n') else {
                 continue;
             };
-            let Some(original) = note.strip_prefix(RECOVERY_NOTE).and_then(unquote) else {
+            let note = note.strip_prefix(RECOVERY_NOTE);
+            let note = note.and_then(|n| ron::from_str::<RecoveryNote>(n).ok());
+            let Some((original, process, base)) = note else {
                 continue;
             };
+            if is_other_editor(process) {
+                continue;
+            }
             out.push(Recovered {
+                base,
                 original: (!original.is_empty()).then(|| original.into()),
                 text: text.to_owned(),
                 file,
@@ -578,19 +718,23 @@ impl Recovery {
 pub struct Recovered {
     file: String,
     text: String,
+    /// The hash of the file's text when it was opened or saved.
+    base: Option<u64>,
     /// The file it belongs to. `None`: it had none yet.
     pub original: Option<PathBuf>,
 }
 
 impl Recovered {
-    /// Opens the work as unsaved changes of its file. The copy stays until
+    /// Opens the work as unsaved changes of its file. If that is not the file
+    /// they were made to any more, saving asks. The copy stays until
     /// [`Self::discard`]: call it when the document has its own.
     pub fn open(&self) -> Result<Document, String> {
         let mut document = from_text(&self.text)?;
         document.saved = None;
         document.path = self.original.clone();
         let disk = document.path().map(std::fs::read_to_string);
-        document.on_disk = disk.and_then(Result::ok);
+        let disk = disk.and_then(Result::ok);
+        document.on_disk = disk.filter(|text| Some(text_hash(text)) == self.base);
         Ok(document)
     }
 
