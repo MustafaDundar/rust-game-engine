@@ -243,8 +243,9 @@ pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
 
 /// Writes a file so that a crash, a full disk or any other error leaves the
 /// old contents: the data goes to a new file beside it, which then takes its
-/// place. Symbolic links and the file's permissions are kept. (`user://` paths
-/// go to the save storage, which works the same way on desktops.)
+/// place. Symbolic links and the file's permissions are kept, and a file that
+/// is write-protected stays as it is. (`user://` paths go to the save storage,
+/// which works the same way on desktops.)
 pub fn write_atomic(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
     let path = path.as_ref();
     if let Some(name) = user_name(path) {
@@ -255,6 +256,7 @@ pub fn write_atomic(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Resul
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
+    check_writable(&target)?;
     let (temporary, file) = create_beside(dir)?;
     let result = fill_and_rename(file, &temporary, &target, data.as_ref());
     if result.is_err() {
@@ -281,12 +283,34 @@ fn follow_links(path: &Path) -> io::Result<PathBuf> {
     )))
 }
 
+/// Taking a file's place needs no right to write to the file itself, so ask for
+/// it, as [`write`](fn@write) does. A file that is not there yet is fine.
+fn check_writable(target: &Path) -> io::Result<()> {
+    // Administrators may write to protected files, but did not ask to.
+    let protected = std::fs::metadata(target).is_ok_and(|m| m.permissions().readonly());
+    if protected {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the file is write-protected",
+        ));
+    }
+    match std::fs::OpenOptions::new().write(true).open(target) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// A new, empty file in `dir` under a name nobody uses.
 fn create_beside(dir: &Path) -> io::Result<(PathBuf, std::fs::File)> {
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // Browsers have no processes, and asking for the id would panic.
+    let process = match cfg!(target_arch = "wasm32") {
+        true => 0,
+        false => std::process::id(),
+    };
     loop {
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = dir.join(format!(".rge-{}-{n}.tmp", std::process::id()));
+        let path = dir.join(format!(".rge-{process}-{n}.tmp"));
         match std::fs::File::create_new(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -528,12 +552,41 @@ mod tests {
         assert_eq!(read_to_string(&file).unwrap(), "two");
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o750);
+        // The file is another one, not the old one written over: whoever has
+        // that open still reads the old text. A write that fails half-way
+        // cannot harm it either.
+        let mut old = std::fs::File::open(&file).unwrap();
+        write_atomic(&file, "three").unwrap();
+        let mut text = String::new();
+        io::Read::read_to_string(&mut old, &mut text).unwrap();
+        assert_eq!((&*text, &*read_to_string(&file).unwrap()), ("two", "three"));
         // A link to a file that is not there yet creates it; a loop is an error.
         symlink("real/new", dir.join("new")).unwrap();
         write_atomic(dir.join("new"), "n").unwrap();
         assert_eq!(read_to_string(dir.join("real/new")).unwrap(), "n");
         symlink("loop", dir.join("loop")).unwrap();
         assert!(write_atomic(dir.join("loop"), "x").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_atomic_leaves_protected_files() {
+        let dir = std::env::temp_dir().join(format!("rge_atomic_locked_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.ron");
+        std::fs::write(&file, "one").unwrap();
+        let writable = std::fs::metadata(&file).unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&file, locked).unwrap();
+        let error = write_atomic(&file, "two").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(read_to_string(&file).unwrap(), "one");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::set_permissions(&file, writable).unwrap();
+        write_atomic(&file, "two").unwrap();
+        assert_eq!(read_to_string(&file).unwrap(), "two");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
