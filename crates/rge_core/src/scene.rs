@@ -12,7 +12,8 @@ use crate::order::Order;
 use crate::pass::Pass;
 use crate::physics::WorldShape;
 use crate::script::downcast_mut;
-use crate::touched::{LISTS, NAMES, TRANSFORMS, Touched};
+use crate::space2d::Space2D;
+use crate::touched::{LISTS, MOVED, NAMES, SPACE, TRANSFORMS, Touched};
 use crate::transforms::{Area, Areas, Role, Transforms};
 use crate::{
     Audio, Color, Ctx, DrawItem, DrawList, DrawShape, Fonts, Input, Node, NodeData, NodeKind,
@@ -91,6 +92,7 @@ pub struct SceneTree {
     names: RefCell<Names>,
     pub(crate) pass: Pass,
     pub(crate) transforms: Transforms,
+    pub(crate) space: RefCell<Space2D>,
     connections: Connections,
     signal_queue: VecDeque<PendingCall>,
     /// Connections from `Node::with_connection`, resolved at the end of `add_child`.
@@ -236,6 +238,7 @@ impl SceneTree {
             names: RefCell::default(),
             pass: Pass::default(),
             transforms: Transforms::default(),
+            space: RefCell::default(),
             connections: Connections::default(),
             signal_queue: VecDeque::new(),
             pending_connections: Vec::new(),
@@ -329,7 +332,7 @@ impl SceneTree {
     pub fn node_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
         self.remember_active(id);
         // The caller may change the kind, the groups, the name or the place.
-        self.touch(id, LISTS | NAMES | TRANSFORMS);
+        self.touch(id, LISTS | NAMES | TRANSFORMS | SPACE);
         self.untouched_mut(id)
     }
 
@@ -351,11 +354,15 @@ impl SceneTree {
             let has_children = node.is_some_and(|(_, n)| !n.children.is_empty());
             self.transforms.touch(id.index, has_children);
         }
+        if new & SPACE != 0 {
+            self.space.get_mut().note(id.index);
+        }
     }
 
     /// `node_mut` for changes that nothing kept depends on: anything but the
-    /// kind (its fields may change, except those that move nodes:
-    /// `follow_safe_area` and `spatial`), the groups, the name, `processing`,
+    /// kind (its fields may change, except those that move nodes,
+    /// `follow_safe_area` and `spatial`, and those that say where bodies and
+    /// areas are: shapes and the polygons of `CollisionPolygon2D`), the groups, the name, `processing`,
     /// `is_ready`, `transform` and `anchor`.
     pub(crate) fn untouched_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
         self.slot_mut(id).and_then(|s| s.node.as_mut())
@@ -500,7 +507,7 @@ impl SceneTree {
     }
 
     /// The last node of the subtree of `id` in tree order.
-    fn last_below(&self, id: NodeId) -> NodeId {
+    pub(crate) fn last_below(&self, id: NodeId) -> NodeId {
         let mut last = id;
         let mut looked = 0;
         while let Some(&child) = self.node(last).and_then(|n| {
@@ -522,7 +529,7 @@ impl SceneTree {
             self.make_room();
         }
         self.order.insert(id.index, after.index);
-        self.touch(id, LISTS);
+        self.touch(id, LISTS | SPACE);
     }
 
     pub(crate) fn make_room(&mut self) {
@@ -537,6 +544,7 @@ impl SceneTree {
         self.order.remove(id.index);
         self.lists.get_mut().forget(id.index);
         self.names.get_mut().forget(id.index);
+        self.space.get_mut().forget(id.index);
     }
 
     /// Adds a node that has its place already to its parent's children.
@@ -962,6 +970,9 @@ impl SceneTree {
         let slot = self.slots.get_mut(id.index as usize);
         let slot = slot.filter(|s| s.generation == id.generation)?;
         let node = slot.node.as_mut()?;
+        if self.transforms.is_pending(id.index, node) {
+            self.touched.add(id.index, MOVED);
+        }
         self.transforms.place(id.index, node, above, area, areas);
         Some(node)
     }
@@ -994,7 +1005,7 @@ impl SceneTree {
         true
     }
 
-    fn areas(&self) -> Areas {
+    pub(crate) fn areas(&self) -> Areas {
         Areas {
             whole: self.viewport_rect(),
             safe: self.viewport_safe_area(),

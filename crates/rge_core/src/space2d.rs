@@ -1,0 +1,1044 @@
+//! Where the shapes of bodies, areas and `CollisionPolygon2D`s are, so that
+//! only what is near has to be compared.
+//!
+//! The boxes in here only choose candidates. Shapes, places, layers and flags
+//! are read from the nodes by those who ask, so a box that is too large costs
+//! time and nothing else. One that is too small would lose a collision.
+//!
+//! Tile maps are not in here: each has the boxes of its own rectangles.
+
+use crate::boxes::{Blocks, Bounds, Segment, rank};
+use crate::lists::Tag;
+use crate::physics::WorldShape;
+use crate::rigid::placed;
+use crate::touched::{MOVED, SPACE};
+use crate::transforms::Areas;
+use crate::{
+    Affine2, NodeData, NodeId, NodeKind, SceneTree, Shape2D, TileCollider, TileMapLayer, Vec2,
+};
+
+const NONE: u32 = u32::MAX;
+
+/// A box and what it is for.
+struct Proxy {
+    slot: u32,
+    /// The convex piece of a `CollisionPolygon2D`.
+    piece: u32,
+    /// The next one of the same node.
+    next: u32,
+    /// Around the shape as it is, with some slack.
+    exact: Bounds,
+    /// The box that is looked at. It has some room, so that what moves a little
+    /// does not have to be sorted in again.
+    fat: Bounds,
+    at: Place,
+}
+
+/// The list a proxy is in, and where.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Packed(u32),
+    Loose(u32),
+    Everywhere(u32),
+}
+
+#[derive(Default)]
+pub(crate) struct Space2D {
+    /// By slot: its first proxy, or `NONE`.
+    first: Vec<u32>,
+    proxies: Vec<Proxy>,
+    free: Vec<u32>,
+    /// Most boxes, and whose they are: `NONE` for those that left since.
+    packed: Blocks,
+    packed_ids: Vec<u32>,
+    gone: usize,
+    /// Boxes that are new or have moved since the others were packed.
+    loose: Vec<(Bounds, u32)>,
+    /// Those that no box can hold.
+    everywhere: Vec<u32>,
+    /// The slots with `SPACE`: their nodes may have changed since.
+    noted: Vec<u32>,
+    /// What nodes were placed in when they were looked at.
+    areas: Areas,
+    /// Finds every shape, to see that the boxes left out none.
+    #[cfg(test)]
+    pub everything: bool,
+}
+
+/// A shape that may be near.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Found {
+    /// The body or area.
+    pub collider: NodeId,
+    /// Its child that has the shape, if it is not the collider's own.
+    pub polygon: Option<NodeId>,
+    pub piece: u32,
+}
+
+/// The order that shapes are compared in: colliders in tree order, the own
+/// shape of each first. Tiles come in the order of `TileMapLayer::colliders`.
+pub(crate) type Rank = (u64, u64, u32);
+
+impl Space2D {
+    /// The node in this slot is new or may change. It is not in `noted` yet.
+    pub fn note(&mut self, slot: u32) {
+        self.noted.push(slot);
+    }
+
+    /// Takes a node out: it is about to be freed, or to move, after which it
+    /// must be noted.
+    pub fn forget(&mut self, slot: u32) {
+        self.set(slot, std::iter::empty());
+    }
+
+    fn first(&self, slot: u32) -> u32 {
+        self.first.get(slot as usize).copied().unwrap_or(NONE)
+    }
+
+    /// Gives a node these boxes, one for each piece.
+    fn set(&mut self, slot: u32, boxes: impl Iterator<Item = Bounds>) {
+        let mut last = NONE;
+        let mut at = self.first(slot);
+        for (piece, exact) in boxes.enumerate() {
+            if at == NONE {
+                at = self.add(slot, piece as u32, exact);
+                self.link(slot, last, at);
+            } else {
+                self.update(at, exact);
+            }
+            last = at;
+            at = self.proxies[at as usize].next;
+        }
+        if at != NONE {
+            self.link(slot, last, NONE);
+        }
+        while at != NONE {
+            self.leave(at);
+            self.free.push(at);
+            at = self.proxies[at as usize].next;
+        }
+    }
+
+    /// Makes `next` the one after `last` among those of a slot.
+    fn link(&mut self, slot: u32, last: u32, next: u32) {
+        if last != NONE {
+            self.proxies[last as usize].next = next;
+            return;
+        }
+        let i = slot as usize;
+        if self.first.len() <= i {
+            self.first.resize(i + 1, NONE);
+        }
+        self.first[i] = next;
+    }
+
+    fn add(&mut self, slot: u32, piece: u32, exact: Bounds) -> u32 {
+        let proxy = Proxy {
+            slot,
+            piece,
+            next: NONE,
+            exact,
+            fat: exact,
+            at: Place::Loose(NONE),
+        };
+        let i = match self.free.pop() {
+            Some(i) => {
+                self.proxies[i as usize] = proxy;
+                i
+            }
+            None => {
+                self.proxies.push(proxy);
+                self.proxies.len() as u32 - 1
+            }
+        };
+        self.join(i);
+        i
+    }
+
+    fn update(&mut self, i: u32, exact: Bounds) {
+        let proxy = &mut self.proxies[i as usize];
+        let old = std::mem::replace(&mut proxy.exact, exact);
+        let room = 4.0 * exact.longer_side() + 64.0;
+        if old == exact || proxy.fat.contains(&exact) && proxy.fat.longer_side() <= room {
+            return;
+        }
+        proxy.fat = exact.grow((exact.longer_side() / 8.0).clamp(1.0, 16.0));
+        self.leave(i);
+        self.join(i);
+    }
+
+    /// Puts a proxy in the list where it belongs until the next packing.
+    fn join(&mut self, i: u32) {
+        let proxy = &mut self.proxies[i as usize];
+        if proxy.fat == Bounds::EVERYWHERE {
+            proxy.at = Place::Everywhere(self.everywhere.len() as u32);
+            self.everywhere.push(i);
+        } else {
+            proxy.at = Place::Loose(self.loose.len() as u32);
+            self.loose.push((proxy.fat, i));
+        }
+    }
+
+    fn leave(&mut self, i: u32) {
+        match self.proxies[i as usize].at {
+            Place::Packed(at) => {
+                self.packed_ids[at as usize] = NONE;
+                self.gone += 1;
+            }
+            Place::Loose(at) => {
+                self.loose.swap_remove(at as usize);
+                if let Some(&(_, moved)) = self.loose.get(at as usize) {
+                    self.proxies[moved as usize].at = Place::Loose(at);
+                }
+            }
+            Place::Everywhere(at) => {
+                self.everywhere.swap_remove(at as usize);
+                if let Some(&moved) = self.everywhere.get(at as usize) {
+                    self.proxies[moved as usize].at = Place::Everywhere(at);
+                }
+            }
+        }
+    }
+
+    /// Packs all boxes anew if too many are loose, or were packed and left.
+    fn tidy(&mut self) {
+        let live = self.packed_ids.len() - self.gone + self.loose.len();
+        let is_loose = self.loose.len() > 64 + 8 * live.isqrt();
+        if !is_loose && (self.gone <= 64 || self.gone <= self.packed_ids.len() / 2) {
+            return;
+        }
+        let packed = self.packed_ids.iter().copied().filter(|&i| i != NONE);
+        let ids: Vec<u32> = packed.chain(self.loose.iter().map(|&(_, i)| i)).collect();
+        let boxes: Vec<Bounds> = ids.iter().map(|&i| self.proxies[i as usize].fat).collect();
+        let order = rank(&boxes);
+        self.packed = Blocks::new(order.iter().map(|&i| boxes[i as usize]).collect());
+        self.packed_ids = order.iter().map(|&i| ids[i as usize]).collect();
+        for (at, &i) in self.packed_ids.iter().enumerate() {
+            self.proxies[i as usize].at = Place::Packed(at as u32);
+        }
+        self.gone = 0;
+        self.loose.clear();
+    }
+
+    /// Looks again at every node that was noted, and at what is below those that
+    /// may be elsewhere.
+    fn catch_up(&mut self, tree: &SceneTree) {
+        let areas = tree.areas();
+        let mut look_at_all = areas != self.areas;
+        self.areas = areas;
+        if self.noted.is_empty() && !look_at_all {
+            return;
+        }
+        let mut looked = self.noted.len();
+        let mut branches = Vec::new();
+        let mut noted = std::mem::take(&mut self.noted);
+        for slot in noted.drain(..) {
+            tree.touched.remove(slot, SPACE);
+            let node = tree.node_at(slot);
+            let Some((id, n)) = node.filter(|_| tree.order.is_in_tree(slot)) else {
+                self.forget(slot);
+                continue;
+            };
+            self.look_at(tree, id, n);
+            // An update that places the node will not note it again, and before
+            // that it may move back, so that nothing looks changed any more.
+            let is_pending = tree.transforms.is_pending(slot, n);
+            let has_moved = tree.touched.remove(slot, MOVED) || is_pending;
+            if is_pending {
+                tree.touched.put(slot, MOVED);
+            }
+            if has_moved && !n.children().is_empty() {
+                branches.push(id);
+            }
+        }
+        self.noted = noted;
+        if look_at_all || !branches.is_empty() {
+            let all = tree.nodes_of([
+                Tag::Area2D,
+                Tag::StaticBody2D,
+                Tag::CharacterBody2D,
+                Tag::RigidBody2D,
+                Tag::CollisionPolygon2D,
+            ]);
+            look_at_all |= branches.len() > all.len();
+            let key = |id: NodeId| tree.order.key(id.index);
+            branches.sort_unstable_by_key(|&id| key(id));
+            // Up to where in the tree this has looked already.
+            let mut done = 0;
+            let ranges = match (look_at_all, all.is_empty()) {
+                (_, true) => &[][..],
+                (true, _) => &[tree.root()],
+                _ => &branches,
+            };
+            for &top in ranges {
+                if key(top) < done {
+                    continue;
+                }
+                done = key(tree.last_below(top)) + 1;
+                let from = all.partition_point(|&id| key(id) < key(top));
+                for &id in all[from..].iter().take_while(|&&id| key(id) < done) {
+                    if let Some(n) = tree.node(id) {
+                        self.look_at(tree, id, n);
+                        looked += 1;
+                    }
+                }
+            }
+        }
+        tree.totals.add_nodes(looked);
+        self.tidy();
+        #[cfg(test)]
+        self.check(tree);
+    }
+
+    fn look_at(&mut self, tree: &SceneTree, id: NodeId, node: &NodeData) {
+        with_reaches(tree, id, node, |boxes| self.set(id.index, boxes));
+    }
+
+    /// Visits every proxy whose box `misses` does not leave out, in any order.
+    /// Returns how many boxes it looked at.
+    fn near(&self, misses: impl Fn(&Bounds) -> bool, mut visit: impl FnMut(&Proxy)) -> usize {
+        let mut visit = |i: u32| visit(&self.proxies[i as usize]);
+        self.everywhere.iter().for_each(|&i| visit(i));
+        for &(_, i) in self.loose.iter().filter(|(b, _)| !misses(b)) {
+            visit(i);
+        }
+        let looked = self.packed.near(misses, |at| match self.packed_ids[at] {
+            NONE => {}
+            i => visit(i),
+        });
+        looked + self.loose.len() + self.everywhere.len()
+    }
+
+    /// Looks at the whole tree and compares. Only in unit tests: it takes much
+    /// longer than what it checks.
+    #[cfg(test)]
+    fn check(&self, tree: &SceneTree) {
+        let live = self.proxies.len() - self.free.len();
+        if live > 256 {
+            return;
+        }
+        let before = tree.counters();
+        let mut seen = 0;
+        for id in tree.tree_order() {
+            let node = tree.node(id).unwrap();
+            let expected: Vec<Bounds> = with_reaches(tree, id, node, |boxes| boxes.collect());
+            let mut at = self.first(id.index);
+            for (piece, exact) in expected.iter().enumerate() {
+                let path = || format!("{}, piece {piece}", tree.path_of(id));
+                assert!(at != NONE, "{} is missing", path());
+                let p = &self.proxies[at as usize];
+                assert_eq!((p.slot, p.piece), (id.index, piece as u32), "{}", path());
+                assert_eq!(p.exact, *exact, "{}", path());
+                assert!(p.fat.contains(exact), "{}: too small", path());
+                match p.at {
+                    Place::Packed(i) => assert_eq!(self.packed_ids[i as usize], at),
+                    Place::Loose(i) => assert_eq!(self.loose[i as usize], (p.fat, at)),
+                    Place::Everywhere(i) => {
+                        assert_eq!(self.everywhere[i as usize], at);
+                        assert_eq!(p.fat, Bounds::EVERYWHERE);
+                    }
+                }
+                seen += 1;
+                at = p.next;
+            }
+            assert_eq!(at, NONE, "{} has too many boxes", tree.path_of(id));
+        }
+        assert_eq!(seen, live, "some boxes belong to no node");
+        let packed = self.packed_ids.len() - self.gone;
+        assert_eq!(packed + self.loose.len() + self.everywhere.len(), live);
+        assert_eq!(self.packed.len(), self.packed_ids.len());
+        tree.totals.set(before);
+    }
+}
+
+/// Calls `f` with the boxes of a node: one for a body or an area, even without
+/// a shape, and one for each piece of a polygon.
+fn with_reaches<R>(
+    tree: &SceneTree,
+    id: NodeId,
+    node: &NodeData,
+    f: impl FnOnce(&mut dyn Iterator<Item = Bounds>) -> R,
+) -> R {
+    let (shape, is_character) = match &node.kind {
+        NodeKind::Area2D { shape, .. } | NodeKind::StaticBody2D { shape, .. } => (shape, false),
+        NodeKind::RigidBody2D(b) => (&b.shape, false),
+        NodeKind::CharacterBody2D(b) => (&b.shape, true),
+        NodeKind::CollisionPolygon2D(p) => {
+            let g = tree.global_transform(id);
+            let place = |&p: &Vec2| g.transform_point2(p);
+            let mut reaches = p
+                .pieces()
+                .iter()
+                .map(|piece| WorldShape::poly(piece.iter().map(place)).reach());
+            return f(&mut reaches);
+        }
+        _ => return f(&mut std::iter::empty()),
+    };
+    let reach = reach_of(*shape, &tree.global_transform(id), is_character);
+    f(&mut std::iter::once(reach))
+}
+
+/// The box around both forms that the engine gives a shape: the one that rays
+/// and `move_and_slide` use, and that of the solver, which computes it from the
+/// scale and the angle and does not turn characters.
+fn reach_of(shape: Shape2D, g: &Affine2, is_character: bool) -> Bounds {
+    let world = WorldShape::new(shape, g).reach();
+    let (x, y) = (g.matrix2.x_axis, g.matrix2.y_axis);
+    let is_upright = x.y == 0.0 && y.x == 0.0 && x.x > 0.0 && y.y > 0.0;
+    if is_upright || matches!(shape, Shape2D::Circle { .. }) {
+        return world;
+    }
+    let solver = |is_upright| {
+        let (min, max) = placed(shape, g, is_upright).aabb();
+        let tight = Bounds::new(min, max);
+        tight.grow(tight.slack())
+    };
+    let world = world.union(&solver(false));
+    match is_character {
+        true => world.union(&solver(true)),
+        false => world,
+    }
+}
+
+impl WorldShape {
+    /// A box around all points that a test of this shape may take for a hit.
+    /// Those tests round, the more the larger the shape and the farther it is
+    /// from the origin.
+    pub(crate) fn reach(&self) -> Bounds {
+        let (tight, more) = match *self {
+            WorldShape::Circle { center, radius } => {
+                let r = radius.abs();
+                (Bounds::new(center - r, center + r), 0.0)
+            }
+            WorldShape::Rect { min, max } => (Bounds::around(&[min, max]), 0.0),
+            WorldShape::Poly { pts, n } => {
+                let pts = &pts[..n as usize];
+                let tight = Bounds::around(pts);
+                if !is_thick(pts, &tight) {
+                    return Bounds::EVERYWHERE;
+                }
+                (tight, 0.01 * tight.longer_side())
+            }
+        };
+        tight.grow(tight.slack() + more)
+    }
+}
+
+impl WorldShape {
+    /// The box around all that `sweep` and `penetration` may find when this
+    /// shape moves along `motion`.
+    #[cfg_attr(not(test), expect(dead_code))] // soon
+    pub(crate) fn reach_along(&self, motion: Vec2) -> Bounds {
+        let here = self.reach();
+        let there = Bounds::new(here.min + motion, here.max + motion);
+        let all = here.union(&there);
+        all.grow(all.slack() + Segment::SLACK * (motion.length() + here.longer_side()))
+    }
+}
+
+/// Whether a polygon is clearly convex, with its middle clearly inside. The
+/// normals of others may point the wrong way, and then they contain points far
+/// away. Never true with a NaN in it.
+fn is_thick(pts: &[Vec2], tight: &Bounds) -> bool {
+    if pts.len() < 3 {
+        return false;
+    }
+    let middle = pts.iter().copied().sum::<Vec2>() / pts.len() as f32;
+    let least = 1e-4 * tight.longer_side() + tight.slack() - 0.01;
+    // How far the middle is on the left of each side.
+    let left = |i: usize| {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        (a - middle).perp_dot(b - middle) / (b - a).length()
+    };
+    let first = left(0);
+    (0..pts.len()).all(|i| left(i) * first.signum() > least)
+}
+
+impl SceneTree {
+    /// Visits every shape of a body or area whose box `misses` does not leave
+    /// out, in any order: where it is with all changes so far, whether or not it
+    /// is ready, enabled or empty, on any layer. `misses` must be true only for what is surely not near, so
+    /// never for something with a NaN in it.
+    pub(crate) fn near(&self, misses: impl Fn(&Bounds) -> bool, mut visit: impl FnMut(Found)) {
+        self.space.borrow_mut().catch_up(self);
+        let space = self.space.borrow();
+        #[cfg(test)]
+        let misses = |b: &Bounds| !space.everything && misses(b);
+        let looked = space.near(misses, |proxy| {
+            let Some((id, n)) = self.node_at(proxy.slot) else {
+                return;
+            };
+            let piece = proxy.piece;
+            if !matches!(n.kind, NodeKind::CollisionPolygon2D(_)) {
+                return visit(Found {
+                    collider: id,
+                    polygon: None,
+                    piece,
+                });
+            }
+            if let Some(collider) = n.parent()
+                && let Some(p) = self.node(collider)
+                && matches!(
+                    p.kind,
+                    NodeKind::StaticBody2D { .. } | NodeKind::Area2D { .. }
+                )
+            {
+                visit(Found {
+                    collider,
+                    polygon: Some(id),
+                    piece,
+                });
+            }
+        });
+        self.totals.add_boxes(looked);
+    }
+
+    /// Visits the rectangles of a tile map that is placed by `g`, but not those
+    /// whose box `misses` leaves out, in order.
+    pub(crate) fn tiles_near(
+        &self,
+        (id, map, g): (NodeId, &TileMapLayer, &Affine2),
+        _misses: impl Fn(&Bounds) -> bool,
+        mut visit: impl FnMut(Found, &TileCollider, WorldShape),
+    ) {
+        for (i, c) in map.colliders().iter().enumerate() {
+            let (a, b) = (g.transform_point2(c.min), g.transform_point2(c.max));
+            let (min, max) = (a.min(b), a.max(b));
+            let found = Found {
+                collider: id,
+                polygon: None,
+                piece: i as u32,
+            };
+            visit(found, c, WorldShape::Rect { min, max });
+        }
+    }
+
+    /// Where a shape comes in the order of comparing, until the tree changes.
+    pub(crate) fn rank_of(&self, found: &Found) -> Rank {
+        let key = |id: NodeId| self.order.key(id.index);
+        (
+            key(found.collider),
+            // Never that of the root, which has no parent.
+            found.polygon.map_or(0, key),
+            found.piece,
+        )
+    }
+
+    /// Checks an answer against that of a search through everything.
+    #[cfg(test)]
+    pub(crate) fn compare_unless_everything<T: std::fmt::Debug>(
+        &self,
+        answer: &T,
+        search: impl Fn() -> T,
+    ) {
+        if !self.space.borrow().everything {
+            let before = self.counters();
+            assert_eq!(format!("{answer:?}"), format!("{:?}", search()));
+            self.totals.set(before);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::physics::{RayTest, penetration, sweep};
+    use crate::random_scenes::{Purpose, bodies};
+    use crate::{Ctx, Node, RayQuery, Rect2, Script, vec2};
+
+    /// `from..to` in this environment variable, for longer runs by hand.
+    fn range(variable: &str, usual: std::ops::Range<u64>) -> std::ops::Range<u64> {
+        let Ok(text) = std::env::var(variable) else {
+            return usual;
+        };
+        let (from, to) = text.split_once("..").expect("from..to");
+        from.parse().unwrap()..to.parse().unwrap()
+    }
+
+    /// Nothing may change when all shapes are compared with all others instead.
+    #[test]
+    fn boxes_leave_out_nothing_that_matters() {
+        let seeds = range("RGE_SPACE_SCENES", 2000..2064);
+        let is_by_hand = std::env::var_os("RGE_SPACE_SCENES").is_some();
+        let compare = |seed: u64| {
+            let [with_boxes, with_everything] = [false, true].map(|everything| {
+                let tree = SceneTree::new();
+                tree.space.borrow_mut().everything = everything;
+                let purpose = Purpose {
+                    every_kind: true,
+                    all_details: is_by_hand,
+                };
+                bodies::play(tree, seed, purpose)
+            });
+            for (frame, (a, b)) in with_boxes.iter().zip(&with_everything).enumerate() {
+                for (a, b) in a.lines().zip(b.lines()) {
+                    assert_eq!(a, b, "scene {seed}, frame {frame}");
+                }
+            }
+            assert!(with_boxes == with_everything);
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        std::thread::scope(|s| {
+            for i in 0..threads {
+                let seeds = seeds.clone();
+                s.spawn(move || seeds.skip(i).step_by(threads).for_each(compare));
+            }
+        });
+    }
+
+    struct Random(u64);
+
+    impl Random {
+        /// From 0 up to 1.
+        fn unit(&mut self) -> f32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 40) as f32 / (1u64 << 24) as f32
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.unit() * n as f32) as usize
+        }
+
+        /// From `low` to `high`, each power of ten as often.
+        fn scaled(&mut self, low: f32, high: f32) -> f32 {
+            low * (high / low).powf(self.unit())
+        }
+
+        fn sign(&mut self) -> f32 {
+            [-1.0, 1.0][self.below(2)]
+        }
+
+        fn direction(&mut self) -> Vec2 {
+            match self.below(4) {
+                0 => [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y][self.below(4)],
+                1 => {
+                    // Almost along an axis.
+                    let little = self.sign() * self.scaled(1e-8, 1e-2);
+                    let d = vec2(self.sign(), little);
+                    if self.below(2) == 0 {
+                        d
+                    } else {
+                        vec2(d.y, d.x)
+                    }
+                }
+                _ => Vec2::from_angle(self.unit() * 7.0),
+            }
+        }
+
+        fn shape(&mut self) -> Shape2D {
+            let size = self.scaled(1e-2, 1e5);
+            let other = match self.below(3) {
+                0 => size * self.scaled(1e-5, 1.0),
+                _ => size * self.scaled(0.1, 1.0),
+            };
+            match self.below(4) {
+                0 => Shape2D::Circle { radius: size * 0.5 },
+                1 => Shape2D::Rect {
+                    size: vec2(size, other),
+                },
+                2 => Shape2D::Rect {
+                    size: vec2(other, size),
+                },
+                _ => {
+                    let points: Vec<Vec2> = (0..3 + self.below(6))
+                        .map(|_| vec2(self.unit() * size, self.unit() * other))
+                        .collect();
+                    Shape2D::convex(&points).unwrap_or(Shape2D::Circle { radius: size })
+                }
+            }
+        }
+
+        fn place(&mut self) -> Affine2 {
+            let far = self.scaled(1.0, 1e6);
+            let at = vec2(self.unit() - 0.5, self.unit() - 0.5) * 2.0 * far;
+            let angle = match self.below(3) {
+                0 => 0.0,
+                1 => self.sign() * self.scaled(1e-7, 1e-2),
+                _ => self.unit() * 7.0,
+            };
+            let scale = match self.below(3) {
+                0 => vec2(self.scaled(0.1, 10.0), self.sign() * self.scaled(0.1, 10.0)),
+                _ => Vec2::ONE,
+            };
+            Affine2::from_scale_angle_translation(scale, angle, at)
+        }
+
+        /// Not turned.
+        fn mover(&mut self, near: Vec2, size: f32) -> WorldShape {
+            let size = match self.below(3) {
+                0 => self.scaled(1e-2, 1e3),
+                _ => size * self.scaled(1e-2, 1.0),
+            };
+            let shape = match self.below(2) {
+                0 => Shape2D::Circle { radius: size * 0.5 },
+                _ => Shape2D::Rect {
+                    size: vec2(size, size * self.scaled(0.01, 1.0)),
+                },
+            };
+            WorldShape::unrotated(shape, &Affine2::from_translation(near))
+        }
+
+        /// A point on the edge of a shape, often a corner.
+        fn on(&mut self, shape: &WorldShape) -> Vec2 {
+            let corners = shape.corners();
+            if let WorldShape::Circle { center, radius } = *shape {
+                return center + self.direction().normalize() * radius;
+            }
+            let i = self.below(corners.len());
+            let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+            match self.below(3) {
+                0 => a,
+                _ => a.lerp(b, self.unit()),
+            }
+        }
+    }
+
+    /// What `intersect_ray` hits on the way down from 100 px above `at`.
+    fn below(tree: &SceneTree, at: Vec2) -> Option<NodeId> {
+        let ray = RayQuery::new(at - vec2(0.0, 100.0), at).with_areas(true);
+        tree.intersect_ray(&ray).map(|hit| hit.collider)
+    }
+
+    /// Adds a node that queries can see.
+    fn add(tree: &mut SceneTree, parent: NodeId, node: Node) -> NodeId {
+        let id = tree.add_child(parent, node);
+        tree.flush_ready();
+        id
+    }
+
+    fn small(name: &str) -> Node {
+        Node::static_body(name, Shape2D::Circle { radius: 5.0 })
+    }
+
+    fn move_to(tree: &mut SceneTree, id: NodeId, at: Vec2) {
+        tree.node_mut(id).unwrap().transform.position = at;
+    }
+
+    const HERE: Vec2 = Vec2::new(300.0, 300.0);
+    const THERE: Vec2 = Vec2::new(-300.0, 300.0);
+
+    #[test]
+    fn what_is_below_a_node_that_moves_moves() {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let top = add(&mut tree, root, Node::node2d("Top"));
+        let middle = add(&mut tree, top, Node::node2d("Middle"));
+        let body = add(&mut tree, middle, small("Body"));
+        let layer = add(&mut tree, root, Node::canvas_layer("Layer", 1));
+        add(&mut tree, layer, small("Still"));
+        tree.update_transforms();
+        assert_eq!(below(&tree, Vec2::ZERO), Some(body));
+        // With and without an update, a question, or both in between.
+        for i in 0..64 {
+            for (id, at) in [(top, HERE), (middle, HERE), (top, THERE), (middle, THERE)] {
+                move_to(&mut tree, id, at);
+                if i & 1 != 0 {
+                    let on = tree.global_transform(body).translation;
+                    assert_eq!(below(&tree, on), Some(body));
+                }
+                if i & 2 != 0 {
+                    tree.update_transforms();
+                }
+                move_to(&mut tree, id, Vec2::ZERO);
+                if i & 4 != 0 {
+                    tree.update_transforms();
+                }
+                if i & 8 != 0 {
+                    let on = tree.global_transform(body).translation;
+                    assert_eq!(below(&tree, on), Some(body));
+                }
+                if i & 16 != 0 {
+                    move_to(&mut tree, id, at);
+                    move_to(&mut tree, if id == top { middle } else { top }, at);
+                }
+                if i & 32 != 0 {
+                    tree.update_transforms();
+                }
+                let on = tree.global_transform(body).translation;
+                assert_eq!(below(&tree, on), Some(body), "{i}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_node_that_moved_before_it_got_a_child() {
+        for is_added in [true, false] {
+            let mut tree = SceneTree::new();
+            let root = tree.root();
+            let parent = add(&mut tree, root, Node::node2d("Parent"));
+            let mut body = add(&mut tree, root, small("Body"));
+            tree.update_transforms();
+            assert_eq!(below(&tree, Vec2::ZERO), Some(body));
+            move_to(&mut tree, parent, HERE);
+            assert_eq!(below(&tree, HERE), None);
+            if is_added {
+                body = add(&mut tree, parent, small("Child"));
+            } else {
+                tree.reparent(body, parent);
+            }
+            assert_eq!(below(&tree, HERE), Some(body));
+            // Back to where the last update stored it.
+            move_to(&mut tree, parent, THERE);
+            assert_eq!(below(&tree, THERE), Some(body));
+            move_to(&mut tree, parent, Vec2::ZERO);
+            assert_eq!(below(&tree, HERE), None);
+            let on = tree.intersect_point(Vec2::ZERO, 1);
+            assert!(on.contains(&body), "{on:?}");
+        }
+    }
+
+    /// Adds a body to its node, which is being freed.
+    struct LeavesOne;
+
+    impl Script for LeavesOne {
+        fn exit_tree(&mut self, ctx: &mut Ctx) {
+            ctx.add_child(small("Late"));
+            // So that it gets a box, though no one can hit it yet.
+            assert!(below(ctx.tree, HERE).is_none());
+        }
+    }
+
+    #[test]
+    fn nodes_that_are_gone_leave_nothing_behind() {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let node = Node::node2d("Dying").with_position(HERE);
+        let dying = add(&mut tree, root, node.with_script(LeavesOne));
+        tree.update_transforms();
+        tree.queue_free(dying);
+        tree.flush_free();
+        assert_eq!(below(&tree, HERE), None);
+        // The slot of a body is used again, by a node that is none, and by a
+        // polygon, whose slot a body gets.
+        let square = [(0.0, 0.0), (9.0, 0.0), (9.0, 9.0), (0.0, 9.0)].map(Vec2::from);
+        for other in [
+            Node::node2d("Other"),
+            Node::collision_polygon("Other", square.to_vec()),
+        ] {
+            let body = add(&mut tree, root, small("Body").with_position(HERE));
+            assert_eq!(below(&tree, HERE), Some(body));
+            tree.queue_free(body);
+            tree.flush_free();
+            let area = add(&mut tree, root, Node::area("Area", Shape2D::EMPTY));
+            let id = add(&mut tree, area, other);
+            assert!(area.index == body.index || id.index == body.index);
+            assert_eq!(below(&tree, HERE), None);
+            // An old handle notes the new node, before that one moves.
+            tree.node_mut(body);
+            move_to(&mut tree, area, HERE);
+            let is_polygon = matches!(tree.node(id).unwrap().kind, NodeKind::CollisionPolygon2D(_));
+            let expected = is_polygon.then_some(area);
+            assert_eq!(below(&tree, HERE + vec2(4.0, 4.0)), expected);
+            tree.queue_free(area);
+            tree.flush_free();
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_window_moves_what_is_anchored() {
+        let mut tree = SceneTree::new();
+        tree.set_window_size(vec2(400.0, 400.0), 1.0);
+        let root = tree.root();
+        let layer = Node::canvas_layer("Layer", 1).with_follow_safe_area(true);
+        let layer = add(&mut tree, root, layer);
+        let inner = add(&mut tree, layer, Node::canvas_layer("Inner", 2));
+        let body = |name| small(name).with_anchor(Vec2::ONE);
+        let bodies = [root, layer, inner].map(|p| add(&mut tree, p, body("Body")));
+        for body in bodies {
+            assert!(tree.intersect_point(vec2(400.0, 400.0), 1).contains(&body));
+        }
+        let corner = vec2(300.0, 350.0);
+        tree.set_window_safe_area(Some(Rect2::new(Vec2::ZERO, corner)));
+        let at = |tree: &SceneTree, p| tree.intersect_point(p, 1);
+        assert_eq!(at(&tree, corner), [bodies[1]]);
+        tree.set_window_size(vec2(1000.0, 1000.0), 1.0);
+        for body in bodies {
+            let on = tree.global_transform(body).translation;
+            assert!(at(&tree, on).contains(&body));
+        }
+    }
+
+    #[test]
+    fn many_shapes_are_packed_and_found_again() {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let place = |i: usize| vec2((i % 50) as f32, (i / 50) as f32) * 20.0;
+        let mut ids: Vec<NodeId> = (0..2500)
+            .map(|i| add(&mut tree, root, small("Body").with_position(place(i))))
+            .collect();
+        for round in 0..6 {
+            for (i, &id) in ids.iter().enumerate() {
+                let by = match round {
+                    0 => Vec2::ZERO,
+                    // Within the room of its box, or far beyond it.
+                    1 | 2 => vec2(0.5, 0.0),
+                    _ if i % 3 == 0 => vec2(4000.0, 0.0),
+                    _ => Vec2::ZERO,
+                };
+                tree.node_mut(id).unwrap().transform.position += by;
+            }
+            assert!(below(&tree, vec2(0.0, -10.0)).is_none());
+            for &id in ids.iter().step_by(97) {
+                let on = tree.global_transform(id).translation;
+                let before = tree.counters();
+                assert_eq!(tree.intersect_point(on, 1), [id]);
+                let looked = tree.counters().since(before).boxes_tested;
+                assert!(looked < 600, "round {round}: looked at {looked} boxes");
+            }
+            // Those that go must not come back.
+            for id in ids.split_off(ids.len() * 3 / 4) {
+                let on = tree.global_transform(id).translation;
+                tree.queue_free(id);
+                tree.flush_free();
+                assert_eq!(tree.intersect_point(on, 1), []);
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_of_equal_hits_is_the_first_in_the_tree() {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let size = vec2(100.0, 10.0);
+        let floor = |name| Node::static_body(name, Shape2D::Rect { size }).with_position(HERE);
+        let [a, b, c] = ["A", "B", "C"].map(|name| add(&mut tree, root, floor(name)));
+        assert_eq!(below(&tree, HERE), Some(a));
+        assert_eq!(tree.intersect_point(HERE, 1), [a, b, c]);
+        tree.move_child(a, 2);
+        assert_eq!(below(&tree, HERE), Some(b));
+        assert_eq!(tree.intersect_point(HERE, 1), [b, c, a]);
+        // Keys change, and not every node was noted.
+        tree.make_room();
+        tree.move_child(b, 1);
+        assert_eq!(below(&tree, HERE), Some(c));
+        assert_eq!(tree.intersect_point(HERE, 1), [c, b, a]);
+        // The own shape comes before the pieces, which come in order.
+        let outline = [(-50.0, -5.0), (50.0, -5.0), (50.0, 5.0), (-50.0, 5.0)].map(Vec2::from);
+        let polygon = || Node::collision_polygon("Piece", outline.to_vec());
+        tree.reparent(a, c);
+        add(&mut tree, c, polygon());
+        let body = add(&mut tree, a, polygon());
+        tree.move_child(body, 0);
+        tree.make_room();
+        assert_eq!(below(&tree, HERE), Some(c));
+        assert_eq!(tree.intersect_point(HERE, 1), [c, b]);
+    }
+
+    /// Whatever the exact tests take for a hit, the boxes must let through.
+    #[test]
+    fn boxes_have_room_for_rounding() {
+        // How often a test hit, so that this does not test nothing.
+        let mut hits = [0u64; 6];
+        for seed in range("RGE_ROUNDING_CASES", 0..100_000) {
+            let r = &mut Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let (shape, g) = (r.shape(), r.place());
+            let world = WorldShape::new(shape, &g);
+            let reach = reach_of(shape, &g, false);
+            let target = r.on(&world);
+            let size = match world {
+                WorldShape::Circle { radius, .. } => radius * 2.0,
+                _ => Bounds::around(&world.corners()).longer_side(),
+            };
+            // Nearly on the edge: often a little less or more than touching.
+            let coarse = size + target.abs().max_element();
+            let off = match r.below(7) {
+                // Thin polygons may hold points far away.
+                6 => size * r.scaled(1e-2, 10.0),
+                i => coarse * [0.0, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3][i],
+            };
+            let outward = (target - world.center()).normalize_or(Vec2::X);
+            let off = off
+                * match r.below(3) {
+                    0 => outward,
+                    _ => r.direction(),
+                };
+            let about = || format!("case {seed}: {shape:?} at {g}, {off} off {target}");
+
+            // A ray that grazes the edge there, or ends there.
+            let dir = r.direction() * r.scaled(1e-2, 1e5);
+            let from = target + off - dir * r.unit();
+            let to = match r.below(3) {
+                0 => target + off,
+                _ => from + dir,
+            };
+            let line = Segment::new(from, to);
+            if world.ray(from, to - from) != RayTest::Miss {
+                hits[0] += 1;
+                assert!(!line.misses(&reach), "{}: ray {from} {to}", about());
+            }
+
+            let point = target + off;
+            let near = Bounds::around(&[point]);
+            if world.contains(point) {
+                hits[1] += 1;
+                let near = near.grow(near.slack());
+                assert!(!near.is_apart(&reach), "{}: point", about());
+            }
+
+            // A mover that just reaches the edge.
+            let mover = r.mover(target + off, size);
+            let toward = r.on(&mover) - mover.center();
+            let motion = match r.below(4) {
+                0 => r.direction() * r.scaled(1e-3, 1e4),
+                _ => toward * r.scaled(1e-3, 1e2),
+            };
+            let back = toward + motion * [0.0, 0.5, 1.0][r.below(3)];
+            let shift = |s: WorldShape, by: Vec2| match s {
+                WorldShape::Circle { center, radius } => WorldShape::Circle {
+                    center: center + by,
+                    radius,
+                },
+                WorldShape::Rect { min, max } => WorldShape::Rect {
+                    min: min + by,
+                    max: max + by,
+                },
+                other => other,
+            };
+            let mover = shift(mover, -back);
+            if let Some(hit) = sweep(&mover, motion, &world) {
+                hits[2] += 1;
+                let near = mover.reach_along(motion);
+                assert!(
+                    !near.is_apart(&reach),
+                    "{}: {mover:?} along {motion}: {hit:?}",
+                    about()
+                );
+            }
+            let near = mover.reach_along(Vec2::ZERO);
+            if penetration(&mover, &world).is_some() {
+                hits[3] += 1;
+                assert!(!near.is_apart(&reach), "{}: {mover:?} inside", about());
+            }
+
+            // Another shape that touches there.
+            let (other, mut h) = (r.shape(), r.place());
+            let on_other = r.on(&WorldShape::new(other, &h));
+            h.translation += target + off - on_other;
+            let other_world = WorldShape::new(other, &h);
+            let other_reach = reach_of(other, &h, false);
+            if world.overlaps(&other_world) || other_world.overlaps(&world) {
+                hits[4] += 1;
+                assert!(!reach.is_apart(&other_reach), "{}: {other:?} {h}", about());
+            }
+            let boxes = |s, g| {
+                [false, true].map(|is_upright| {
+                    let (min, max) = placed(s, g, is_upright).aabb();
+                    Bounds { min, max }
+                })
+            };
+            let (reach, other_reach) = (reach_of(shape, &g, true), reach_of(other, &h, true));
+            for a in boxes(shape, &g) {
+                for b in boxes(other, &h) {
+                    if !a.is_apart(&b) {
+                        hits[5] += 1;
+                        assert!(!reach.is_apart(&other_reach), "{}: {other:?} {h}", about());
+                    }
+                }
+            }
+        }
+        println!("{hits:?} hits");
+        assert!(hits.iter().all(|&n| n > 1000), "{hits:?} hits");
+    }
+}
