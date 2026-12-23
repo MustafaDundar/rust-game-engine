@@ -535,3 +535,75 @@ fn values_as_text() {
     assert_eq!(literal::to_color("\"red\""), None);
     assert!(node_type("Node2D").is_some());
 }
+
+/// Many random edits: every path that led to a node still does, and undoing
+/// all of them gives the file again.
+#[test]
+fn random_edits_keep_paths_and_can_be_undone() {
+    let mut seed = 0x1234_5678_u64;
+    let mut below = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as usize % n.max(1)
+    };
+    let scenes = concat!(env!("CARGO_MANIFEST_DIR"), "/../rge/examples/scenes/");
+    let file = |name: &str| std::fs::read_to_string(format!("{scenes}{name}")).expect("readable");
+    for text in [
+        LEVEL.to_owned(),
+        file("coin.ron"),
+        file("torch.ron"),
+        file("level.ron"),
+    ] {
+        let mut d = open(&text);
+        let lost = dangling(d.scene()).len();
+        for step in 0..120 {
+            let nodes: Vec<NodeUid> = d.scene().nodes().map(|n| n.uid()).collect();
+            let node = nodes[below(nodes.len())];
+            let other = nodes[below(nodes.len())];
+            let edit = match below(4) {
+                0 => Edit::Rename {
+                    node,
+                    name: ["A", "B", "Coin", "Body"][below(4)].into(),
+                },
+                1 => Edit::Move {
+                    nodes: vec![node, nodes[below(nodes.len())]],
+                    parent: other,
+                    index: below(6),
+                    changes: vec![FieldChange::new(node, "position", "(1, 2)")],
+                },
+                2 => Edit::Add {
+                    parent: other,
+                    index: below(6),
+                    // Not the ones with paths, which start somewhere else then.
+                    text: "(name: \"Coin\", type: \"Node2D\", position: (3, 4))".into(),
+                },
+                _ => Edit::Set(vec![FieldChange::new(
+                    node,
+                    "z_index",
+                    below(9).to_string(),
+                )]),
+            };
+            // Into itself, for example. Such an edit does nothing.
+            let before = d.scene().print();
+            match d.apply(edit.clone(), "Random", None, 0.0) {
+                Ok(_) => {
+                    let found = dangling(d.scene());
+                    assert_eq!(
+                        found.len(),
+                        lost,
+                        "step {step}: {edit:?} {found:?}\n{before}"
+                    );
+                }
+                Err(_) => assert_eq!(d.scene().print(), before),
+            }
+            if below(5) == 0 {
+                d.undo();
+            }
+        }
+        let end = d.scene().print();
+        assert_eq!(read_scene(&end), Ok(d.scene().desc()));
+        while d.undo() {}
+        assert_eq!(d.scene().print(), text);
+    }
+}
