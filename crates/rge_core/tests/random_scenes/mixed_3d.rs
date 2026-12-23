@@ -110,7 +110,8 @@ impl World {
 
     fn kind(&self) -> NodeKind {
         match self.below(12) {
-            0..7 => NodeKind::Node3D,
+            0..6 => NodeKind::Node3D,
+            6 => NodeKind::Camera3D(Camera3D::default()),
             7 | 8 => NodeKind::Node2D,
             9 => NodeKind::CanvasLayer {
                 layer: 1,
@@ -161,8 +162,8 @@ impl World {
 fn random_node(w: &Shared, depth: usize) -> Node {
     let kind = w.kind();
     let mut node = match kind.is_3d() {
-        true if w.one_in(4) => Node::node3d("N"),
-        true => Node::node3d("N").with_transform_3d(w.transform()),
+        true if w.one_in(4) => Node::new("N", kind),
+        true => Node::new("N", kind).with_transform_3d(w.transform()),
         false => Node::new("N", kind).with_position(w.vec2()),
     };
     if w.one_in(2) {

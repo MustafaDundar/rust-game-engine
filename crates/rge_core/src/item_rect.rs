@@ -101,6 +101,7 @@ impl SceneTree {
             NodeKind::Node
             | NodeKind::Node2D
             | NodeKind::Node3D
+            | NodeKind::Camera3D(_)
             | NodeKind::Camera2D(_)
             | NodeKind::AnimationPlayer(_)
             | NodeKind::AnimationTree(_)
