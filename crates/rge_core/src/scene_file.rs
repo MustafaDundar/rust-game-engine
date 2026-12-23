@@ -1698,7 +1698,13 @@ impl PackedScene {
     /// Every file this scene reads: instanced scenes (recursively) and assets.
     /// Useful for hot reloading with [`crate::FileWatcher`].
     pub fn dependencies(&self) -> Vec<PathBuf> {
-        fn walk(d: &NodeDesc, base: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+        fn walk(
+            d: &NodeDesc,
+            base: &Path,
+            out: &mut Vec<PathBuf>,
+            scenes: &mut Vec<PathBuf>,
+            depth: usize,
+        ) {
             let mut add = |p: &Option<String>| {
                 if let Some(p) = p {
                     out.push(base.join(p));
@@ -1721,22 +1727,24 @@ impl PackedScene {
             add(&d.theme);
             if let Some(inst) = &d.instance {
                 let path = base.join(inst);
-                if depth < 32
-                    && !out.contains(&path)
-                    && let Ok(sub) = PackedScene::load(&path)
-                {
-                    out.push(path);
-                    walk(&sub.root, &sub.base_dir, out, depth + 1);
-                } else if !out.contains(&path) {
+                // Each file once, whatever way leads to it.
+                let file = crate::fs::normalize(&path);
+                if !scenes.contains(&file) {
+                    scenes.push(file);
+                    if depth < MAX_INSTANCE_DEPTH
+                        && let Ok(sub) = PackedScene::load(&path)
+                    {
+                        walk(&sub.root, &sub.base_dir, out, scenes, depth + 1);
+                    }
                     out.push(path);
                 }
             }
             for c in &d.children {
-                walk(c, base, out, depth);
+                walk(c, base, out, scenes, depth);
             }
         }
         let mut out = Vec::new();
-        walk(&self.root, &self.base_dir, &mut out, 0);
+        walk(&self.root, &self.base_dir, &mut out, &mut Vec::new(), 0);
         out.sort();
         out.dedup();
         out
@@ -1971,13 +1979,19 @@ fn build(
     Ok(node)
 }
 
+/// Scenes inside of scenes go no deeper than this.
+const MAX_INSTANCE_DEPTH: usize = 48;
+
 /// Builds the root of an instanced scene file.
 fn instance(path: PathBuf, tree: &mut SceneTree, state: &mut Building) -> Result<Node, SceneError> {
-    if state.files.contains(&path) {
+    // `../b/b.ron` and `../a/a.ron` make the path longer each time around, and
+    // links can hide that a file is the same.
+    let file = crate::fs::normalize(&path);
+    if state.files.contains(&file) || state.files.len() >= MAX_INSTANCE_DEPTH {
         return Err(SceneError::Recursive(path));
     }
     let sub = PackedScene::load(&path)?;
-    state.files.push(path);
+    state.files.push(file);
     let inner = build(&sub.root, tree, &sub.base_dir, state);
     state.files.pop();
     inner

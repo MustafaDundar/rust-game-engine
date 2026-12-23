@@ -181,6 +181,51 @@ fn sub_scenes_are_instanced_with_overrides_and_cycles_are_rejected() {
 }
 
 #[test]
+fn scenes_that_instance_each_other_are_an_error() {
+    let dir = std::env::temp_dir().join(format!("rge_scene_circle_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["a", "b"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+    // Each round makes the path longer: a/../b/../a/...
+    write(
+        "a/a.ron",
+        r#"(name: "A", children: [(name: "B", instance: "../b/b.ron"), (name: "B2", instance: "../b/b.ron")])"#,
+    );
+    write(
+        "b/b.ron",
+        r#"(name: "B", children: [(name: "A", instance: "../a/a.ron"), (name: "A2", instance: "../a/a.ron")])"#,
+    );
+    let scene = PackedScene::load(dir.join("a/a.ron")).unwrap();
+    let err = scene.instantiate(&mut tree()).err().unwrap();
+    assert!(matches!(err, SceneError::Recursive(_)), "{err}");
+    let (_, problems) = scene.instantiate_lenient(&mut tree());
+    assert_eq!(problems.len(), 8);
+    assert!(
+        problems
+            .iter()
+            .all(|p| matches!(p.error, SceneError::Recursive(_)))
+    );
+    assert!(scene.dependencies().len() < 8);
+
+    // Through a link every path is a new one; the system stops at some depth.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(".", dir.join("again")).unwrap();
+        write(
+            "link.ron",
+            r#"(name: "L", children: [(name: "M", instance: "again/link.ron")])"#,
+        );
+        let scene = PackedScene::load(dir.join("link.ron")).unwrap();
+        assert!(scene.instantiate(&mut tree()).is_err());
+        assert_eq!(scene.instantiate_lenient(&mut tree()).1.len(), 1);
+        assert!(scene.dependencies().len() < 60);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn packing_a_live_tree_round_trips() {
     let mut original = tree();
     let level = original.add_child(
