@@ -101,6 +101,11 @@ pub enum ColorValue {
 }
 
 impl ColorValue {
+    /// The color, or `None` if the text is not one.
+    pub fn color(&self) -> Option<Color> {
+        self.to_color("").ok()
+    }
+
     fn to_color(&self, node: &str) -> Result<Color, SceneError> {
         match self {
             ColorValue::Rgb(r, g, b) => Ok(Color::rgb(*r, *g, *b)),
@@ -131,7 +136,8 @@ impl ColorValue {
         }
     }
 
-    fn from_color(c: Color) -> Self {
+    /// `"#rrggbb"` or `"#rrggbbaa"` where that is exact, otherwise numbers.
+    pub fn from_color(c: Color) -> Self {
         let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let close = |v: f32| ((b(v) as f32 / 255.0) - v).abs() < 1e-4;
         if [c.r, c.g, c.b, c.a].into_iter().all(close) {
@@ -450,6 +456,7 @@ pub struct TerrainDesc {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TileSetDesc {
+    /// The atlas; `""` for none yet.
     pub texture: String,
     pub tile_size: (u32, u32),
     /// Atlas size in tiles; defaults to the texture size divided by `tile_size`.
@@ -1708,7 +1715,8 @@ impl PackedScene {
                 items.extend(&item.children);
             }
             add(&d.stream);
-            add(&d.tile_set.as_ref().map(|t| t.texture.clone()));
+            let tiles = d.tile_set.as_ref().map(|t| t.texture.clone());
+            add(&tiles.filter(|t| !t.is_empty()));
             add(&d.material.as_ref().and_then(|m| m.shader.clone()));
             add(&d.theme);
             if let Some(inst) = &d.instance {
@@ -2833,8 +2841,11 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             if ts.tile_size.0 == 0 || ts.tile_size.1 == 0 {
                 return Err(bad("tile_size must be at least (1, 1)"));
             }
-            let tex_path = base.join(&ts.texture);
-            let tex = load_texture(tree, &tex_path, d.pixelated.unwrap_or(true))?;
+            let tex = match ts.texture.as_str() {
+                // Not chosen yet, or (in a packed scene) not from a file.
+                "" => TextureId::WHITE,
+                file => load_texture(tree, &base.join(file), d.pixelated.unwrap_or(true))?,
+            };
             let atlas_size = ts.atlas_size.unwrap_or_else(|| {
                 let (w, h) = tree
                     .textures
@@ -3132,6 +3143,8 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.size = Some(t2(s.size));
             d.hframes = Some(s.hframes);
             d.vframes = Some(s.vframes);
+            d.color = (s.modulate != Color::WHITE).then(|| ColorValue::from_color(s.modulate));
+            d.centered = (!s.centered).then_some(false);
             d.flip_h = s.flip_h.then_some(true);
             d.animations = s
                 .animations
@@ -3599,6 +3612,8 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.step = (s.step != 1.0).then_some(s.step);
             d.value = Some(s.value);
             d.size = Some(t2(s.size));
+            let def = crate::Slider::new(0.0, 1.0, 0.0, 1.0).fill_color;
+            d.color = (s.fill_color != def).then(|| ColorValue::from_color(s.fill_color));
         }
         NodeKind::TouchScreenButton(b) => {
             let def = crate::touch::touch_button(b.shape, None);

@@ -429,3 +429,12 @@ fn normal_maps_are_dependencies() {
         [PathBuf::from("art/a.png"), PathBuf::from("art/a_n.png")]
     );
 }
+
+#[test]
+fn color_values() {
+    use rge_core::scene_file::ColorValue;
+    let red = ColorValue::from_color(Color::rgb(1.0, 0.0, 0.0));
+    assert_eq!(red, ColorValue::Hex("#ff0000".into()));
+    assert_eq!(red.color(), Some(Color::rgb(1.0, 0.0, 0.0)));
+    assert_eq!(ColorValue::Hex("reddish".into()).color(), None);
+}

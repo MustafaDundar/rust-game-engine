@@ -41,6 +41,8 @@ mod math;
 mod msdf;
 mod navigation;
 mod node;
+#[cfg(feature = "scene")]
+mod node_types;
 mod particles;
 mod physics;
 mod raycast;
@@ -107,6 +109,11 @@ pub use navigation::{
 };
 pub use node::{
     AnimatedSprite, Button, ButtonStyle, Node, NodeData, NodeKind, Shape2D, SpriteAnimation,
+};
+#[cfg(feature = "scene")]
+pub use node_types::{
+    INSTANCE_OVERRIDES, NodeTypeInfo, PropertyInfo, PropertyKind, PropertySection, node_type,
+    node_types,
 };
 pub use particles::{EmissionShape, Particles};
 pub use physics::CollisionPolygon;
