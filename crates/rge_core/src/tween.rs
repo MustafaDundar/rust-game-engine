@@ -181,7 +181,10 @@ pub fn ease(trans: Trans, ease: Ease, t: f32) -> f32 {
 }
 
 /// A value a tween can animate.
+///
+/// More types will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum TweenValue {
     Float(f32),
     Vec2(Vec2),
@@ -234,7 +237,10 @@ impl TweenValue {
 }
 
 /// Animatable node properties, named like Godot's property paths.
+///
+/// More will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TweenProperty {
     /// `"position"` (Vec2)
     Position,

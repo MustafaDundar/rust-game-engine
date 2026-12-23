@@ -74,7 +74,11 @@ impl Keyframe {
     }
 }
 
+/// What a [`Track`] does.
+///
+/// More kinds will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum TrackKind {
     Value {
         property: TweenProperty,
