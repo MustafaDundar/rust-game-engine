@@ -1,15 +1,19 @@
 //! Random scenes whose scripts edit the tree from inside their callbacks, and
 //! a log of everything that happens. The unit tests use them too (see `lib.rs`).
 
+pub mod reference;
+
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
 use std::rc::Rc;
 
 use rge_core::prelude::*;
 use rge_core::{
-    NavigationAgent, NavigationObstacle, Particles, StyleBox, Theme, ThemeId, TileCollision,
-    TileMapLayer, TileSet,
+    NavigationAgent, NavigationObstacle, Particles, Spatial2D, StyleBox, Theme, ThemeId,
+    TileCollision, TileMapLayer, TileSet,
 };
+
+use reference::{check_current, check_stored};
 
 const DT: f32 = 1.0 / 60.0;
 pub const FRAMES: usize = 40;
@@ -64,6 +68,13 @@ impl World {
         self.log.borrow_mut().push('\n');
     }
 
+    /// A random node of the tree for which `f` returns true.
+    fn node_with(&self, tree: &SceneTree, f: impl Fn(&NodeKind) -> bool) -> Option<NodeId> {
+        let mut ids = tree.tree_order();
+        ids.retain(|&id| f(&tree.node(id).unwrap().kind));
+        (!ids.is_empty()).then(|| ids[self.below(ids.len())])
+    }
+
     /// A node in the tree, or now and then one that was freed long ago.
     fn node(&self, tree: &SceneTree) -> NodeId {
         let ids = self.ids.borrow();
@@ -115,7 +126,13 @@ fn random_kind(w: &World) -> NodeKind {
         vec2(0.0, 25.0),
     ];
     let name = "";
-    let node = match w.below(if w.purpose.every_kind { 60 } else { 48 }) {
+    let kinds = if w.purpose.every_kind { 60 } else { 48 };
+    // More of those that place their children in another way.
+    let kind = match w.one_in(8) {
+        true => 100 + w.below(5),
+        false => w.below(kinds),
+    };
+    let node = match kind {
         0 => Node::node(name),
         1..4 => Node::node2d(name),
         4..8 => Node::rect(name, size, color),
@@ -191,6 +208,10 @@ fn random_kind(w: &World) -> NodeKind {
             let tree = AnimationTree::new(state).with_animation("a", an_animation());
             Node::animation_tree(name, tree)
         }
+        100 | 101 => Node::canvas_layer(name, 0).with_follow_safe_area(true),
+        102 => Node::canvas_layer(name, 0),
+        103 => Node::audio_player(name, SoundId(0)),
+        104 => Node::audio_player_2d(name, SoundId(0)),
         _ => Node::animated_sprite(name, TextureId::WHITE, size, 4, 1).with_animation(
             "a",
             [0, 1, 2],
@@ -233,6 +254,17 @@ fn a_form() -> Node {
         .with_child(Node::vbox("Fields").with_children(fields))
 }
 
+/// Exact on every machine, like all numbers here.
+fn random_scale(w: &World) -> Vec2 {
+    let one = || [0.5, 1.0, 2.0, -1.0][w.below(4)];
+    vec2(one(), one())
+}
+
+fn random_anchor(w: &World) -> Vec2 {
+    let one = || [0.0, 0.5, 1.0][w.below(3)];
+    vec2(one(), one())
+}
+
 fn random_node(w: &Shared, depth: usize) -> Node {
     if w.purpose.every_kind && w.one_in(12) {
         let at = vec2(w.below(200) as f32, w.below(150) as f32);
@@ -244,6 +276,12 @@ fn random_node(w: &Shared, depth: usize) -> Node {
         .with_z_index([0, 0, 0, 1, -1][w.below(5)]);
     if w.purpose.every_kind && w.one_in(6) {
         node = node.with_rotation(0.4);
+    }
+    if w.one_in(5) {
+        node = node.with_scale(random_scale(w));
+    }
+    if w.one_in(4) {
+        node = node.with_anchor(random_anchor(w));
     }
     if w.one_in(2) {
         node = node.with_script(Actor(w.clone()));
@@ -291,7 +329,10 @@ impl Script for Actor {
             self.0.write("nested step".into());
             match self.0.below(3) {
                 0 => ctx.tree.flush_ready(),
-                1 => ctx.tree.process_step(DT),
+                1 => {
+                    ctx.tree.process_step(DT);
+                    check_stored(ctx.tree);
+                }
                 _ => ctx.tree.physics_step(DT),
             }
             self.0.nested.set(false);
@@ -330,7 +371,7 @@ fn edit(w: &Shared, tree: &mut SceneTree) {
     let other = w.node(tree);
     // The root keeps its kind and stays visible, or little would happen.
     let is_root = id == tree.root();
-    let mut what = w.below(31);
+    let mut what = w.below(45);
     // Neither grow forever nor run empty.
     match tree.node_count() {
         n if n > 130 && what < 5 => what = 5,
@@ -444,8 +485,150 @@ fn edit(w: &Shared, tree: &mut SceneTree) {
             tree.set_button_pressed(id, true);
             tree.set_current_tab(id, 1);
         }
+        29 | 30 => {
+            if let Some(n) = tree.node_mut(id) {
+                n.anchor = (!w.one_in(3)).then(|| random_anchor(w));
+            }
+        }
+        31 => {
+            if let Some(n) = tree.node_mut(id) {
+                n.transform.scale = random_scale(w);
+                if w.purpose.every_kind {
+                    n.transform.rotation = w.below(4) as f32 * 0.3;
+                }
+            }
+        }
+        32 | 33 => drop(random_window(w, tree)),
+        34 | 35 => toggle(tree, w.node_with(tree, has_switch)),
+        36 => {
+            tree.update_transforms();
+            check_stored(tree);
+        }
+        37 => {
+            tree.force_raycast_update(id);
+            check_stored(tree);
+        }
+        38 => tree.move_child(id, w.below(4) as i32 - 1),
+        39..43 => change_and_back(w, tree, id, other),
         _ => questions(w, tree),
     }
+    for id in [id, other].into_iter().chain([0; 4].map(|_| w.node(tree))) {
+        look(w, tree, id);
+    }
+}
+
+/// Checks and logs both places of a node: where the last update left it, and
+/// where it is with all changes since.
+fn look(w: &World, tree: &SceneTree, id: NodeId) {
+    check_current(tree, id);
+    let stored = tree.node(id).map(|n| n.global_position().to_string());
+    let current = tree.global_transform(id);
+    let stored = stored.unwrap_or_default();
+    w.write(format!("at {} {stored} {current}", short(id)));
+}
+
+/// Changes the window, the content scale or the safe area. Returns how to
+/// change it back.
+fn random_window(w: &World, tree: &mut SceneTree) -> Box<dyn FnOnce(&mut SceneTree)> {
+    match w.below(3) {
+        0 => {
+            // Nothing else here has a scale factor other than 1.
+            let old = tree.stretch().window;
+            let size = [vec2(260.0, 200.0), vec2(320.0, 200.0), vec2(240.0, 256.0)];
+            tree.set_window_size(size[w.below(3)], 1.0);
+            Box::new(move |tree| tree.set_window_size(old, 1.0))
+        }
+        1 => {
+            let old = tree.content_scale();
+            let new = match w.below(3) {
+                0 => ContentScale::canvas_items(256.0, 128.0),
+                1 => ContentScale::default().with_factor(2.0),
+                _ => ContentScale::default(),
+            };
+            tree.set_content_scale(new);
+            Box::new(move |tree| tree.set_content_scale(old))
+        }
+        _ => {
+            let old = tree.display_safe_area();
+            let new = Rect2::new(vec2(w.below(3) as f32 * 8.0, 4.0), vec2(180.0, 128.0));
+            tree.set_window_safe_area((!w.one_in(4)).then_some(new));
+            Box::new(move |tree| tree.set_window_safe_area(Some(old)))
+        }
+    }
+}
+
+/// Whether `toggle` does something to a node of this kind.
+fn has_switch(kind: &NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::CanvasLayer { .. } | NodeKind::AudioStreamPlayer { .. }
+    )
+}
+
+/// Switches whether a layer follows the safe area, or a sound has a place.
+fn toggle(tree: &mut SceneTree, id: Option<NodeId>) {
+    match id.and_then(|id| tree.node_mut(id)).map(|n| &mut n.kind) {
+        Some(NodeKind::CanvasLayer {
+            follow_safe_area, ..
+        }) => *follow_safe_area = !*follow_safe_area,
+        Some(NodeKind::AudioStreamPlayer { spatial, .. }) => {
+            *spatial = match spatial {
+                Some(_) => None,
+                None => Some(Box::new(Spatial2D::default())),
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Changes something that places nodes, then places one, and changes it back:
+/// at the next update nothing looks changed.
+fn change_and_back(w: &Shared, tree: &mut SceneTree, id: NodeId, other: NodeId) {
+    let is_layer = |kind: &NodeKind| matches!(kind, NodeKind::CanvasLayer { .. });
+    let layer = w.node_with(tree, is_layer);
+    // Mostly somewhere below a layer.
+    let mut parent = layer.filter(|_| !w.one_in(4)).unwrap_or(id);
+    while let Some(&child) = tree.node(parent).and_then(|n| n.children().last())
+        && w.one_in(2)
+    {
+        parent = child;
+    }
+    let back = if w.one_in(3) {
+        toggle(tree, layer);
+        Box::new(move |tree: &mut SceneTree| toggle(tree, layer))
+    } else {
+        random_window(w, tree)
+    };
+    let character = |kind: &NodeKind| matches!(kind, NodeKind::CharacterBody2D(_));
+    let placed = match w.below(3) {
+        0 if tree.is_alive(parent) && tree.node_count() < 130 => {
+            let node = Node::rect("Placed", vec2(4.0, 4.0), Color::WHITE)
+                .with_anchor(random_anchor(w))
+                .with_child(Node::rect("Below", vec2(2.0, 2.0), Color::WHITE));
+            let added = tree.add_child(parent, node);
+            let below = tree.node(added).unwrap().children()[0];
+            w.ids.borrow_mut().extend([added, below]);
+            Some(added)
+        }
+        1 if w.purpose.every_kind => {
+            let body = w.node_with(tree, character);
+            if let Some(body) = body {
+                tree.body_mut(body).unwrap().velocity = vec2(90.0, 60.0);
+                tree.move_and_slide(body, DT);
+            }
+            body
+        }
+        _ => {
+            tree.reparent(other, parent);
+            Some(other)
+        }
+    };
+    let Some(placed) = placed else {
+        return back(tree);
+    };
+    look(w, tree, placed);
+    back(tree);
+    look(w, tree, placed);
 }
 
 /// Everything the tree can be asked for that depends on its order.
@@ -549,6 +732,7 @@ pub fn play(mut tree: SceneTree, seed: u64, purpose: Purpose) -> Vec<String> {
             tree.physics_step(DT);
             w.write("--".into());
             tree.process_step(DT);
+            check_stored(&tree);
             questions(&w, &tree);
             w.write(format!("focus {:?}", tree.focused().map(short)));
             w.write(format!("count {}", tree.node_count()));
