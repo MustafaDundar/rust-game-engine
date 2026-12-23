@@ -12,6 +12,7 @@ use crate::order::Order;
 use crate::pass::Pass;
 use crate::physics::WorldShape;
 use crate::script::downcast_mut;
+use crate::transforms::{Area, Areas, Inputs, Role, Transforms};
 use crate::{
     Audio, Color, Ctx, DrawItem, DrawList, DrawShape, Fonts, Input, Node, NodeData, NodeKind,
     Script, Textures, Transform2D, Variant,
@@ -87,6 +88,7 @@ pub struct SceneTree {
     pub(crate) lists: RefCell<Lists>,
     names: RefCell<Names>,
     pub(crate) pass: Pass,
+    pub(crate) transforms: Transforms,
     connections: Connections,
     signal_queue: VecDeque<PendingCall>,
     /// Connections from `Node::with_connection`, resolved at the end of `add_child`.
@@ -205,11 +207,13 @@ impl SceneTree {
             children: Vec::new(),
             freed_children: None,
             global: Affine2::IDENTITY,
+            inputs: Inputs::UNKNOWN,
+            below: Area::Whole,
             is_ready: true,
             queued_for_free: false,
         };
         static TREES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self {
+        let mut tree = Self {
             source: TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             canvas_view: None,
             scene_textures: Vec::new(),
@@ -228,6 +232,7 @@ impl SceneTree {
             lists: RefCell::new(Lists::new()),
             names: RefCell::default(),
             pass: Pass::default(),
+            transforms: Transforms::default(),
             connections: Connections::default(),
             signal_queue: VecDeque::new(),
             pending_connections: Vec::new(),
@@ -284,7 +289,9 @@ impl SceneTree {
             render_errors: Vec::new(),
             screenshot_requests: Vec::new(),
             totals: Default::default(),
-        }
+        };
+        tree.update_transforms();
+        tree
     }
 
     // ------------------------------------------------------------------
@@ -320,11 +327,15 @@ impl SceneTree {
         // The caller may change the kind, the groups or the name.
         self.lists.get_mut().touch(id.index);
         self.names.get_mut().touch(id.index);
+        // Or its place.
+        self.transforms.touch(id.index);
         self.untouched_mut(id)
     }
 
-    /// `node_mut` for changes that no list depends on: anything but the kind
-    /// (its fields may change), the groups, the name, `processing` and `is_ready`.
+    /// `node_mut` for changes that nothing kept depends on: anything but the
+    /// kind (its fields may change, except those that move nodes:
+    /// `follow_safe_area` and `spatial`), the groups, the name, `processing`,
+    /// `is_ready`, `transform` and `anchor`.
     pub(crate) fn untouched_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
         self.slot_mut(id).and_then(|s| s.node.as_mut())
     }
@@ -445,6 +456,8 @@ impl SceneTree {
             children: Vec::new(),
             freed_children: None,
             global: Affine2::IDENTITY,
+            inputs: Inputs::UNKNOWN,
+            below: Area::Whole,
             is_ready: false,
             queued_for_free: false,
         };
@@ -836,30 +849,191 @@ impl SceneTree {
         parent * local
     }
 
-    /// Recomputes cached global transforms for `id` and its subtree.
+    /// Recomputes the stored global transforms of `id` and its subtree now, from
+    /// what is stored in its parent. The next update corrects them if that is
+    /// out of date.
     pub(crate) fn refresh_globals(&mut self, id: NodeId) {
-        let parent_global = self
-            .node(id)
-            .and_then(|n| n.parent)
-            .and_then(|p| self.node(p))
-            .map(|p| p.global)
-            .unwrap_or(Affine2::IDENTITY);
-        let (full, safe) = (self.viewport_rect(), self.viewport_safe_area());
-        let mut stack = vec![(id, parent_global, self.anchor_area(id))];
-        let (mut visited, mut updated) = (0, 0);
-        while let Some((n, parent_global, area)) = stack.pop() {
-            visited += 1;
-            let Some(d) = self.untouched_mut(n) else {
+        let parent = self.node(id).and_then(|n| n.parent);
+        let is_settled = parent.is_none_or(|p| self.is_settled(p));
+        let area = if is_settled {
+            debug_assert_eq!(self.area_below(parent), self.area_of(id));
+            self.area_below(parent)
+        } else {
+            self.area_of(id)
+        };
+        self.place_branch(id, area, self.areas());
+        if !is_settled && let Some(n) = self.untouched_mut(id) {
+            // The area is the one of this moment. If it changes back until the
+            // next update, nothing else would tell.
+            n.inputs.role = Role::Unknown;
+            self.transforms.touch(id.index);
+        }
+    }
+
+    /// Computes and stores the global transforms of `top`, which is placed in
+    /// `area`, and of all nodes below it. Nothing else stores them.
+    fn place_branch(&mut self, top: NodeId, area: Area, areas: Areas) {
+        let mut stack = std::mem::take(&mut self.transforms.stack);
+        let mut placed = 0;
+        stack.push(top);
+        while let Some(id) = stack.pop() {
+            let Some(n) = self.node(id) else { continue };
+            let parent = n.parent.and_then(|p| self.node(p));
+            let above = parent.map_or(Affine2::IDENTITY, |p| p.global);
+            let area = match parent {
+                Some(p) if id != top => p.below,
+                _ => area,
+            };
+            let Some(n) = self.untouched_mut(id) else {
                 continue;
             };
-            updated += 1;
-            d.global = match d.kind {
+            n.inputs = Inputs::of(n);
+            n.below = n.inputs.role.below(area);
+            n.global = match n.inputs.role {
+                Role::Layer | Role::SafeLayer => n.local_affine(areas.whole),
+                Role::Spatial => above * n.local_affine(areas.rect(area)),
+                Role::Plain | Role::Unknown => Affine2::IDENTITY,
+            };
+            stack.extend(&n.children);
+            placed += 1;
+        }
+        self.transforms.stack = stack;
+        self.totals.add_nodes(placed);
+        self.totals.add_transforms(placed);
+    }
+
+    /// Whether what is stored for `id` holds now: nothing that places it has
+    /// changed since the last update, neither its own nor further up.
+    fn is_settled(&self, id: NodeId) -> bool {
+        let areas = self.areas();
+        if areas != self.transforms.areas || !self.order.is_in_tree(id.index) {
+            return false;
+        }
+        let has_insets = areas.has_insets();
+        let mut at = Some(id);
+        let mut from_layer = false;
+        while let Some(id) = at {
+            let Some(n) = self.node(id) else { return false };
+            let role = n.inputs.role;
+            if role == Role::Unknown || self.transforms.is_touched(id.index) && n.is_pending() {
+                return false;
+            }
+            // A layer is stored where it is in the whole viewport, but
+            // `global_transform` places it like other nodes.
+            if from_layer && has_insets && n.below != Area::Whole {
+                return false;
+            }
+            from_layer = role.is_layer();
+            at = n.parent;
+        }
+        true
+    }
+
+    fn areas(&self) -> Areas {
+        Areas {
+            whole: self.viewport_rect(),
+            safe: self.viewport_safe_area(),
+        }
+    }
+
+    /// The area for the children of `parent`, as it is stored.
+    fn area_below(&self, parent: Option<NodeId>) -> Area {
+        let parent = parent.and_then(|p| self.node(p));
+        parent.map_or(Area::Whole, |p| p.below)
+    }
+
+    /// The area that `id` is placed and anchored in: the safe area when its
+    /// nearest `CanvasLayer` ancestor follows it, otherwise the whole viewport.
+    /// Only a layer's direct children are moved to the area's corner.
+    fn area_of(&self, id: NodeId) -> Area {
+        let mut cur = self.node(id).and_then(|n| n.parent);
+        let mut direct = true;
+        while let Some(p) = cur {
+            let Some(n) = self.node(p) else { break };
+            if let NodeKind::CanvasLayer {
+                follow_safe_area, ..
+            } = n.kind
+            {
+                return match (follow_safe_area, direct) {
+                    (true, true) => Area::Safe,
+                    (true, false) => Area::InSafe,
+                    _ => Area::Whole,
+                };
+            }
+            direct = false;
+            cur = n.parent;
+        }
+        Area::Whole
+    }
+
+    pub(crate) fn anchor_area(&self, id: NodeId) -> crate::Rect2 {
+        self.areas().rect(self.area_of(id))
+    }
+
+    /// Updates every cached global transform. Called automatically each step.
+    pub fn update_transforms(&mut self) {
+        let areas = self.areas();
+        if areas != self.transforms.areas {
+            self.transforms.areas = areas;
+            self.place_branch(self.root, Area::Whole, areas);
+        }
+        let mut touched = std::mem::take(&mut self.transforms.touched);
+        let mut branches = std::mem::take(&mut self.transforms.branches);
+        let looked = touched.len();
+        touched.retain(|&slot| {
+            self.transforms.is_touched[slot as usize] = false;
+            let Some((_, n)) = self.node_at(slot) else {
+                return false;
+            };
+            if !n.is_pending() || !self.order.is_in_tree(slot) {
+                return false;
+            }
+            if !n.children.is_empty() {
+                branches.push((self.order.key(slot), slot));
+            }
+            n.children.is_empty()
+        });
+        // Parents first, so that no node is placed twice.
+        branches.sort_unstable();
+        let slots = branches.iter().map(|&(_, slot)| slot);
+        for slot in slots.chain(touched.iter().copied()) {
+            // One further up may have placed it.
+            if let Some((id, n)) = self.node_at(slot)
+                && n.is_pending()
+            {
+                self.place_branch(id, self.area_below(n.parent), areas);
+            }
+        }
+        self.totals.add_nodes(looked);
+        touched.clear();
+        branches.clear();
+        (self.transforms.touched, self.transforms.branches) = (touched, branches);
+        #[cfg(debug_assertions)]
+        self.check_transforms();
+    }
+
+    /// Computes all global transforms anew and compares them with the stored ones.
+    #[cfg(debug_assertions)]
+    fn check_transforms(&self) {
+        let (full, safe) = (self.viewport_rect(), self.viewport_safe_area());
+        let mut stack = vec![(self.root, Affine2::IDENTITY, full)];
+        while let Some((id, parent_global, area)) = stack.pop() {
+            let Some(d) = self.node(id) else { continue };
+            let global = match d.kind {
                 NodeKind::CanvasLayer { .. } => d.local_affine(full),
                 _ if d.kind.is_2d() => parent_global * d.local_affine(area),
                 _ => Affine2::IDENTITY,
             };
-            // Children of a layer that follows the safe area are placed in it;
-            // deeper nodes are already inside through their parents.
+            let path = || self.path_of(id);
+            assert!(
+                crate::transforms::is_same(d.global, global),
+                "{}: {} is stored, not {global}",
+                path(),
+                d.global
+            );
+            let is_pending = d.is_pending() || self.transforms.is_touched(id.index);
+            assert!(!is_pending, "{} is pending after an update", path());
+            assert!(self.order.is_in_tree(id.index), "{} has no place", path());
             let child_area = match d.kind {
                 NodeKind::CanvasLayer {
                     follow_safe_area: true,
@@ -868,45 +1042,8 @@ impl SceneTree {
                 NodeKind::CanvasLayer { .. } => full,
                 _ => crate::Rect2::new(Vec2::ZERO, area.size),
             };
-            let g = d.global;
-            stack.extend(d.children.iter().map(|&c| (c, g, child_area)));
+            stack.extend(d.children.iter().map(|&c| (c, global, child_area)));
         }
-        self.totals.add_nodes(visited);
-        self.totals.add_transforms(updated);
-    }
-
-    /// The area that `id` is placed and anchored in: the safe area when its
-    /// nearest `CanvasLayer` ancestor follows it, otherwise the whole viewport.
-    /// Only a layer's direct children are moved to the area's corner.
-    pub(crate) fn anchor_area(&self, id: NodeId) -> crate::Rect2 {
-        let mut cur = self.node(id).and_then(|n| n.parent);
-        let mut direct = true;
-        while let Some(p) = cur {
-            let Some(n) = self.node(p) else { break };
-            if let NodeKind::CanvasLayer {
-                follow_safe_area: true,
-                ..
-            } = n.kind
-            {
-                let safe = self.viewport_safe_area();
-                return if direct {
-                    safe
-                } else {
-                    crate::Rect2::new(Vec2::ZERO, safe.size)
-                };
-            }
-            if matches!(n.kind, NodeKind::CanvasLayer { .. }) {
-                break;
-            }
-            direct = false;
-            cur = n.parent;
-        }
-        self.viewport_rect()
-    }
-
-    /// Updates every cached global transform. Called automatically each step.
-    pub fn update_transforms(&mut self) {
-        self.refresh_globals(self.root);
     }
 
     // ------------------------------------------------------------------

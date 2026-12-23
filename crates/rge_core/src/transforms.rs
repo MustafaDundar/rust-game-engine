@@ -1,0 +1,255 @@
+//! What the stored global transforms were computed from, and which nodes may
+//! have changed since. The functions that compute them are in `scene.rs`.
+//!
+//! Every node in the tree is *pending* or placed. Placed means that
+//! `NodeData::global` and `below` follow from those stored in its parent, from
+//! its own `inputs` and from `Transforms::areas`. Pending nodes are in
+//! `Transforms::touched`; the next update places them.
+
+use crate::{NodeData, NodeId, NodeKind, Rect2, Vec2};
+
+/// What a node's kind means for its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// Pending, whatever else is stored.
+    Unknown,
+    /// At the origin, wherever its parent is.
+    Plain,
+    Spatial,
+    Layer,
+    /// A layer that follows the safe area.
+    SafeLayer,
+}
+
+impl Role {
+    fn of(kind: &NodeKind) -> Self {
+        match kind {
+            NodeKind::CanvasLayer {
+                follow_safe_area: true,
+                ..
+            } => Role::SafeLayer,
+            NodeKind::CanvasLayer { .. } => Role::Layer,
+            _ if kind.is_2d() => Role::Spatial,
+            _ => Role::Plain,
+        }
+    }
+
+    pub fn is_layer(self) -> bool {
+        matches!(self, Role::Layer | Role::SafeLayer)
+    }
+
+    /// The area for the children of a node that is itself in `area`.
+    pub fn below(self, area: Area) -> Area {
+        match (self, area) {
+            (Role::SafeLayer, _) => Area::Safe,
+            (Role::Layer, _) | (_, Area::Whole) => Area::Whole,
+            // They are inside already, through their parents.
+            (_, Area::Safe | Area::InSafe) => Area::InSafe,
+        }
+    }
+}
+
+/// What nodes are placed and anchored in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Area {
+    /// The whole viewport.
+    Whole,
+    Safe,
+    /// As large as the safe area, but at the origin.
+    InSafe,
+}
+
+/// All of a node's own that its global transform depends on. Numbers are kept
+/// as bits: 0 and -0 differ, and NaN is itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Inputs {
+    numbers: [u32; 7],
+    pub role: Role,
+}
+
+impl Inputs {
+    pub const UNKNOWN: Self = Self {
+        numbers: [0; 7],
+        role: Role::Unknown,
+    };
+
+    pub fn of(node: &NodeData) -> Self {
+        let t = &node.transform;
+        let anchor = node.anchor.unwrap_or(Vec2::ZERO);
+        let numbers = [
+            t.position.x,
+            t.position.y,
+            t.rotation,
+            t.scale.x,
+            t.scale.y,
+            anchor.x,
+            anchor.y,
+        ];
+        Self {
+            numbers: numbers.map(f32::to_bits),
+            role: Role::of(&node.kind),
+        }
+    }
+}
+
+impl NodeData {
+    /// Whether the stored global transform is not the one for its inputs.
+    pub(crate) fn is_pending(&self) -> bool {
+        self.inputs != Inputs::of(self)
+    }
+}
+
+/// The viewport and its safe area. Equal means the same bits.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Areas {
+    pub whole: Rect2,
+    pub safe: Rect2,
+}
+
+impl Areas {
+    pub fn rect(&self, area: Area) -> Rect2 {
+        match area {
+            Area::Whole => self.whole,
+            Area::Safe => self.safe,
+            Area::InSafe => Rect2::new(Vec2::ZERO, self.safe.size),
+        }
+    }
+
+    /// Whether the safe area is not the whole viewport.
+    pub fn has_insets(&self) -> bool {
+        bits(self.whole) != bits(self.safe)
+    }
+}
+
+impl PartialEq for Areas {
+    fn eq(&self, other: &Self) -> bool {
+        bits(self.whole) == bits(other.whole) && bits(self.safe) == bits(other.safe)
+    }
+}
+
+fn bits(r: Rect2) -> [u32; 4] {
+    [r.position.x, r.position.y, r.size.x, r.size.y].map(f32::to_bits)
+}
+
+/// Whether two transforms have the same bits; NaN is NaN.
+#[cfg(debug_assertions)]
+pub(crate) fn is_same(a: crate::Affine2, b: crate::Affine2) -> bool {
+    let numbers = a.to_cols_array().into_iter().zip(b.to_cols_array());
+    numbers
+        .into_iter()
+        .all(|(a, b)| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan())
+}
+
+#[derive(Default)]
+pub(crate) struct Transforms {
+    /// The slots of nodes that may have changed since the last update.
+    pub touched: Vec<u32>,
+    /// By slot: whether it is in `touched`.
+    pub is_touched: Vec<bool>,
+    /// As they were at the last update.
+    pub areas: Areas,
+    /// Empty between uses, like `branches`; kept for their memory.
+    pub stack: Vec<NodeId>,
+    /// Touched nodes with children: their places in the tree order and slots.
+    pub branches: Vec<(u64, u32)>,
+}
+
+impl Transforms {
+    /// The node in this slot may change in a way that matters here.
+    pub fn touch(&mut self, slot: u32) {
+        let i = slot as usize;
+        if self.is_touched.len() <= i {
+            self.is_touched.resize(i + 1, false);
+        }
+        if !std::mem::replace(&mut self.is_touched[i], true) {
+            self.touched.push(slot);
+        }
+    }
+
+    pub fn is_touched(&self, slot: u32) -> bool {
+        self.is_touched.get(slot as usize) == Some(&true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Node, SceneTree};
+
+    #[test]
+    fn only_children_of_a_layer_are_moved_to_the_corner() {
+        let plain = Role::Spatial;
+        for area in [Area::Whole, Area::Safe, Area::InSafe] {
+            assert_eq!(Role::SafeLayer.below(area), Area::Safe);
+            assert_eq!(Role::Layer.below(area), Area::Whole);
+            assert_eq!(plain.below(area), Role::Plain.below(area));
+        }
+        assert_eq!(plain.below(Area::Whole), Area::Whole);
+        assert_eq!(plain.below(Area::Safe), Area::InSafe);
+        assert_eq!(plain.below(Area::InSafe), Area::InSafe);
+    }
+
+    #[test]
+    fn areas_compare_bits() {
+        let rect = |x| Rect2::new(Vec2::new(x, 0.0), Vec2::ONE);
+        let areas = |x| Areas {
+            whole: rect(0.0),
+            safe: rect(x),
+        };
+        assert!(areas(0.0) == areas(0.0) && !areas(0.0).has_insets());
+        assert!(areas(0.0) != areas(-0.0));
+        assert!(areas(f32::NAN) == areas(f32::NAN));
+        assert!(areas(5.0).has_insets());
+        let inside = areas(5.0).rect(Area::InSafe);
+        assert_eq!(inside, rect(0.0));
+    }
+
+    #[test]
+    fn a_slot_is_noted_once() {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let mut ids = Vec::new();
+        for i in 0..100 {
+            // Never updated, and most slots are used again and again.
+            let id = tree.add_child(root, Node::node2d("N"));
+            tree.node_mut(id).unwrap().transform.position.x = 1.0;
+            tree.node_mut(id).unwrap().transform.position.y = 1.0;
+            ids.push(id);
+            if i % 10 != 0 {
+                tree.queue_free(id);
+                tree.flush_free();
+            }
+        }
+        assert_eq!(tree.transforms.touched.len(), 11);
+        tree.update_transforms();
+        assert!(tree.transforms.touched.is_empty());
+        assert!(!tree.transforms.is_touched.contains(&true));
+        // Handles to nodes that are gone, and of another tree.
+        for &id in &ids {
+            SceneTree::new().node_mut(id);
+            tree.node_mut(id);
+        }
+        tree.update_transforms();
+        assert!(tree.transforms.touched.is_empty());
+    }
+
+    /// A parent that was moved without `node_mut` knowing, and its child.
+    #[cfg(debug_assertions)]
+    fn missed_change() -> (SceneTree, NodeId) {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let parent = tree.add_child(root, Node::node2d("Parent"));
+        let child = tree.add_child(parent, Node::node2d("Child"));
+        tree.update_transforms();
+        tree.untouched_mut(parent).unwrap().transform.position.x = 1.0;
+        (tree, child)
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic = "/root/Parent"]
+    fn an_update_notices_a_missed_change() {
+        let (mut tree, _) = missed_change();
+        tree.update_transforms();
+    }
+}

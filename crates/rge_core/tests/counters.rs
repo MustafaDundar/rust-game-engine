@@ -4,8 +4,10 @@ use rge_core::prelude::*;
 use rge_core::{Counters, RayQuery};
 
 const DT: f32 = 1.0 / 60.0;
-/// How often a frame visits every node: for the transforms, and to draw.
-const WALKS: u64 = 5;
+/// How often a frame visits every node: to draw.
+const WALKS: u64 = 1;
+/// The first is that of a new tree.
+const WINDOWS: [Vec2; 2] = [vec2(1280.0, 720.0), vec2(333.0, 1000.0)];
 
 fn count(tree: &mut SceneTree, f: impl FnOnce(&mut SceneTree)) -> Counters {
     let before = tree.counters();
@@ -54,7 +56,7 @@ fn frame(tree: &mut SceneTree) -> Counters {
 }
 
 #[test]
-fn idle_nodes_are_only_visited_for_transforms_and_drawing() {
+fn idle_nodes_are_only_visited_for_drawing() {
     let idle = 1000;
     let mut tree = with_nodes(idle);
     let whole = idle as u64 + 2;
@@ -233,5 +235,51 @@ fn transforms_are_counted() {
     // One walk each, however far up.
     assert_eq!((c.transforms_updated, c.transforms_walked), (0, 2));
     let update = count(&mut tree, |t| t.update_transforms());
-    assert!((1..=12).contains(&update.transforms_updated), "{update:?}");
+    // Looked at and placed.
+    assert_eq!((update.nodes_visited, update.transforms_updated), (2, 1));
+}
+
+#[test]
+fn only_what_moved_is_updated() {
+    for window in WINDOWS {
+        let mut tree = with_nodes(1000);
+        tree.set_viewport_size(window);
+        // Once, if the window is another.
+        frame(&mut tree);
+        assert_eq!(frame(&mut tree).transforms_updated, 0);
+        let moves = |tree: &mut SceneTree, path: &str| {
+            let id = tree.get_node(path).unwrap();
+            tree.node_mut(id).unwrap().transform.position.x += 1.0;
+            frame(tree).transforms_updated
+        };
+        assert_eq!(moves(&mut tree, "Group/N500"), 1);
+        let root = tree.root();
+        let nodes = (0..100).map(|i| Node::node2d(format!("N{i}")));
+        tree.add_child(root, Node::node2d("Other").with_children(nodes));
+        frame(&mut tree);
+        assert_eq!(moves(&mut tree, "Other"), 101);
+        // Changed, but not its place.
+        let id = tree.get_node("Other").unwrap();
+        tree.node_mut(id).unwrap().visible = false;
+        assert_eq!(frame(&mut tree).transforms_updated, 0);
+    }
+}
+
+#[test]
+fn every_node_is_updated_once() {
+    let mut tree = SceneTree::new();
+    let mut chain = vec![tree.root()];
+    for _ in 0..100 {
+        let id = tree.add_child(chain[chain.len() - 1], Node::node2d("N"));
+        chain.push(id);
+    }
+    frame(&mut tree);
+    // The deepest first, and one more than once.
+    for &id in chain[1..].iter().rev().chain([&chain[50]]) {
+        tree.node_mut(id).unwrap().transform.position.x += 1.0;
+    }
+    let update = count(&mut tree, |t| t.update_transforms());
+    assert_eq!(update.transforms_updated, 100);
+    let at = tree.node(chain[100]).unwrap().global_position();
+    assert_eq!(at, vec2(101.0, 0.0));
 }
