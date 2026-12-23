@@ -267,7 +267,7 @@ impl Outline {
         if kind == FieldKind::Outline {
             painter.edges.iter_mut().for_each(|e| e.channels = 1);
             painter.distances();
-            for texel in painter.values.chunks_exact_mut(4) {
+            for texel in painter.values.as_chunks_mut::<4>().0 {
                 let plain = texel[3];
                 texel[..3].fill(plain);
             }
