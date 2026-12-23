@@ -210,9 +210,13 @@ fn the_last_words_are_kept() {
 fn a_program_of_the_project_starts_from_its_folder() {
     let folder = std::env::temp_dir().join(format!("rge_editor_tool_{}", std::process::id()));
     std::fs::create_dir_all(folder.join("tools")).unwrap();
-    std::fs::write(folder.join("tools/run.sh"), "#!/bin/sh\npwd\n").unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(folder.join("tools/run.sh"), mode).unwrap();
+    // Not written by this process: a program that another test starts meanwhile
+    // would hold the open file for a moment, and Linux does not run a file that
+    // is open for writing.
+    let write = r"printf '#!/bin/sh\npwd\n' > tools/run.sh && chmod 755 tools/run.sh";
+    let mut sh = std::process::Command::new("sh");
+    let wrote = sh.args(["-c", write]).current_dir(&folder).status();
+    assert!(wrote.unwrap().success());
     let start = Start::command("tools/run.sh {scene}", &folder, Path::new("a.ron")).unwrap();
     let mut runner = Runner::default();
     runner.start(&start).unwrap();
