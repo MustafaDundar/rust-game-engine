@@ -115,7 +115,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 - **UI containers and focus**: `VBoxContainer`, `HBoxContainer`, `MarginContainer`,
   `CenterContainer` and `PanelContainer` lay out buttons, labels and sliders (with separation,
   alignment and fill like Godot's defaults); `HSlider` with `value_changed`; `CheckBox`, `CheckButton` and radio groups; `LineEdit` text
-  fields (with the on-screen keyboard on Android, iOS and in mobile browsers); `ProgressBar`; keyboard/gamepad focus
+  fields (with the on-screen keyboard on Android, iOS and in mobile browsers); `TextEdit` for text of many
+  lines, with undo; `Tree` for items inside items, with columns; `ProgressBar`; keyboard/gamepad focus
   that moves to the nearest control with `ui_up/down/left/right` and presses with `ui_accept`
 - **Instanced wgpu renderer** that batches by texture and draws anti-aliased circles, z-index
   ordering, tiling sprites and pixel-art filtering
@@ -153,6 +154,7 @@ cargo run --example scene_file       # level loaded from .ron, particles, save/r
 cargo run --example platformer       # menu, physics, tweens, moving platform
 cargo run --example stretch          # one 320x180 design in any window size; resize it
 cargo run --example ui               # settings screen: tabs, scrolling list, save slots, text field, check boxes
+cargo run --example notebook         # pages in a Tree, written in a TextEdit, saved to user://
 cargo run --example dialogue         # NPC conversation: rich text, effects, typewriter, choices
 cargo run --example pathfinding      # AStarGrid2D maze: click to walk, slimes chase you
 cargo run --example shaders          # materials: flash, outline, dissolve, wave, blend modes
@@ -947,7 +949,8 @@ silent; `tree.set_tree_selected`, `set_tree_item_collapsed`, `propagate_tree_che
 look by theme item names. Unlike in Godot, the right button selects too unless `allow_rmb_select` is
 off. Files hold about 30 levels of items; saving a deeper tree is an error. Not supported yet:
 buttons in cells, range and custom-drawn cells, editing several lines, drag and drop, tooltips,
-searching by typing, and Shift+arrows in `Multi` mode.
+searching by typing, and Shift+arrows in `Multi` mode. The `notebook` example keeps its pages in a
+`Tree` and saves them, texts included, as a scene file.
 
 ### Check boxes, text fields and progress bars
 
@@ -1232,7 +1235,7 @@ handler never runs while another script is mutably borrowed.
 - [x] Path finding: `AStarGrid2D` (with jump point search) and `AStar2D`
 - [x] Materials: custom WGSL fragment shaders with uniforms, Godot's blend and light modes
 - [x] Themes: Godot-style `Theme`, type variations, overrides, `StyleBoxFlat`
-- [ ] More UI widgets (`Tree`, `TextEdit`)
+- [x] `Tree` (columns, check boxes, editing in place) and `TextEdit` (selection, undo, word wrap)
 - [ ] Crisp zoomed text (SDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
@@ -1287,6 +1290,7 @@ Desteklenenler:
 - Yol bulma: Godot'daki gibi `AStarGrid2D` (köşegen modları, ağırlıklar, jump point search) ve `AStar2D`; tilemap'ten hazır ızgara (`pathfinding` örneği: labirentte kovalayan slime'lar)
 - Godot'daki gibi `RichTextLabel`: BBCode ile renkli, kalın, eğik, altı çizili yazı; dalga, sallanma, gökkuşağı, nabız, solma efektleri; daktilo gibi harf harf gösterme; tıklanabilir seçenekler (`dialogue` örneği: NPC konuşması)
 - Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi, metin seçme, kopyala/kes/yapıştır), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
+- Godot'daki gibi `Tree`: iç içe açılıp kapanan, sütunlu liste (onay kutuları, simgeler, yerinde düzenleme, 10 000 öğe) ve `TextEdit`: çok satırlı yazı alanı (geri al/yinele, seçme, sözcük kaydırma, satır numaraları) — `notebook` örneği: sayfaları iç içe duran, kendini kaydeden not defteri
 - 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile gölgeler (kasalar, platformlar duvara gölge düşürür), Godot'daki gibi yumuşak gölge kenarları (PCF) ve ışığı engelleyen tile'lar (tilemap örneğinde N ile gece modu); normal map'ler (tuğlalar ve kalkanlar ışığa göre kabartmalı görünür, yükseklik haritasından normal map üretme) ve güneş gibi `DirectionalLight2D` ile uzun gölgeler — `lights` örneği
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android, iOS ve web'de çalışır
@@ -1308,6 +1312,7 @@ cargo run --example scene_file
 cargo run --example platformer
 cargo run --example stretch
 cargo run --example ui
+cargo run --example notebook
 cargo run --example dialogue
 cargo run --example pathfinding
 cargo run --example shaders

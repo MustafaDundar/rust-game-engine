@@ -1784,6 +1784,7 @@ impl SceneTree {
                 Some(NodeKind::TextEdit(e)) => (Vec2::ZERO, e.size),
                 Some(NodeKind::OptionButton(o)) => (Vec2::ZERO, o.size),
                 Some(NodeKind::ItemList(l)) => (Vec2::ZERO, l.size),
+                Some(NodeKind::Tree(t)) => (Vec2::ZERO, t.size),
                 Some(NodeKind::Container(c)) if c.kind == ContainerKind::Panel => {
                     (c.top_left(), c.size)
                 }
