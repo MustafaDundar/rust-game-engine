@@ -148,6 +148,81 @@ fn stop_ends_a_program_and_its_children() {
     until(&mut Runner::default(), |_| (!runs(child)).then_some(()));
 }
 
+/// Runs a line of the shell.
+#[cfg(unix)]
+fn shell(runner: &mut Runner, line: &str) {
+    let start = Start {
+        program: "sh".to_owned(),
+        args: vec!["-c".to_owned(), line.to_owned()],
+        folder: Path::new("."),
+        scene: Path::new("a.ron"),
+    };
+    runner.start(&start).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_does_not_listen_is_killed() {
+    let mut runner = Runner::default();
+    shell(
+        &mut runner,
+        "trap 'echo no' TERM; echo ready; while :; do sleep 0.05; done",
+    );
+    let wrote = |text: &'static str| {
+        move |r: &mut Runner| {
+            assert_eq!(r.poll(), None);
+            r.lines().any(|l| l == text).then_some(())
+        }
+    };
+    until(&mut runner, wrote("ready"));
+    let from = Instant::now();
+    runner.stop();
+    until(&mut runner, wrote("no"));
+    assert_eq!(until(&mut runner, Runner::poll), Ok(()), "it was stopped");
+    let took = from.elapsed().as_secs_f32();
+    assert!((1.5..10.0).contains(&took), "{took}");
+}
+
+#[cfg(unix)]
+#[test]
+fn children_do_not_outlive_a_program_that_ends() {
+    let mut runner = Runner::default();
+    shell(&mut runner, "sleep 100 > /dev/null 2>&1 & echo child $!");
+    assert_eq!(until(&mut runner, Runner::poll), Ok(()));
+    let mut lines = runner.lines();
+    let child = lines.find_map(|l| l.strip_prefix("child ")?.parse().ok());
+    let child: u32 = child.expect("it said so");
+    until(&mut Runner::default(), |_| (!runs(child)).then_some(()));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_last_words_are_kept() {
+    let mut runner = Runner::default();
+    shell(&mut runner, "seq 6000; echo the error; exit 1");
+    assert!(until(&mut runner, Runner::poll).is_err());
+    let lines: Vec<&str> = runner.lines().collect();
+    assert_eq!(lines[lines.len() - 2], "the error");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_of_the_project_starts_from_its_folder() {
+    let folder = std::env::temp_dir().join(format!("rge_editor_tool_{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("tools")).unwrap();
+    std::fs::write(folder.join("tools/run.sh"), "#!/bin/sh\npwd\n").unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(folder.join("tools/run.sh"), mode).unwrap();
+    let start = Start::command("tools/run.sh {scene}", &folder, Path::new("a.ron")).unwrap();
+    let mut runner = Runner::default();
+    runner.start(&start).unwrap();
+    let how = until(&mut runner, Runner::poll);
+    let name = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(how, Ok(()));
+    assert!(runner.lines().any(|l| l.ends_with(&name)));
+}
+
 /// Whether a process is there and has not ended.
 fn runs(process: u32) -> bool {
     let process = process.to_string();

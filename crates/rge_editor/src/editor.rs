@@ -4,6 +4,7 @@
 //! [`Document`]. What changed then goes one way: the document, the stage, the
 //! picture and the panels.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use rge::rge_core::{FileWatcher, TextEvent, fs};
@@ -282,8 +283,8 @@ pub struct Editor {
     recovery_failed: bool,
     runner: Runner,
     output_open: bool,
-    /// How many lines of output the window shows.
-    output_shown: usize,
+    /// The lines of output in the window, counted from the first one ever.
+    output_shown: Range<usize>,
     watcher: FileWatcher,
     events: Vec<Event>,
     status: String,
@@ -361,7 +362,7 @@ pub fn setup(tree: &mut SceneTree, options: Options) -> NodeId {
         recovery_failed: false,
         runner: Runner::default(),
         output_open: false,
-        output_shown: 0,
+        output_shown: 0..0,
         watcher: FileWatcher::new(Vec::<PathBuf>::new()),
         events: Vec::new(),
         status: String::new(),
@@ -1578,18 +1579,47 @@ impl Editor {
         }
     }
 
+    /// Shows new lines of output and takes out those that are not kept. The
+    /// view stays where somebody reads or selects something, and otherwise
+    /// follows at the end.
     fn show_output(&mut self, ctx: &mut Ctx) {
-        if !self.output_open || self.output_shown == self.runner.count() {
+        let shown = self.output_shown.clone();
+        let count = self.runner.count();
+        let now = count - self.runner.lines().count()..count;
+        if !self.output_open || shown == now {
             return;
         }
-        self.output_shown = self.runner.count();
-        let text = self.runner.lines().collect::<Vec<_>>().join("\n");
-        ctx.tree.set_text_edit_text(self.nodes.output, &text);
-        if let Some(output) = ctx.tree.text_edit_mut(self.nodes.output) {
-            output.clear_undo_history();
-            let last = output.line_count().saturating_sub(1);
-            output.set_caret(last, 0);
+        self.output_shown = now.clone();
+        let Some(output) = ctx.tree.text_edit_mut(self.nodes.output) else {
+            return;
+        };
+        let mut lines = self.runner.lines();
+        if now.start >= shown.end {
+            // Nothing of it is left.
+            let text = lines.collect::<Vec<_>>().join("\n");
+            output.set_text(&text);
+            output.set_caret(output.line_count() - 1, 0);
             output.adjust_viewport_to_caret();
+            return;
+        }
+        let row = output.scroll_vertical();
+        let end = output.total_row_count() as f32 - output.visible_line_count() as f32;
+        let follow = row + 1.0 >= end && !output.has_selection();
+        let old = now.start - shown.start;
+        if old > 0 {
+            output.remove_text(0, 0, old, 0);
+        }
+        let new: String = lines
+            .by_ref()
+            .skip(shown.end - now.start)
+            .flat_map(|line| ["\n", line])
+            .collect();
+        output.insert_text(&new, usize::MAX, usize::MAX);
+        if follow {
+            output.set_caret(output.line_count() - 1, 0);
+            output.adjust_viewport_to_caret();
+        } else {
+            output.set_scroll_vertical(row - old as f32);
         }
     }
 }

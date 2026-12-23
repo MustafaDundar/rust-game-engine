@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 pub const MAX_LINES: usize = 2000;
 /// Longer lines are cut.
 const MAX_LINE: usize = 4000;
+/// So much is taken in one frame. A program that writes more has to wait.
+const MAX_BYTES: usize = 128 * 1024;
+const MAX_NEW_LINES: usize = 500;
 /// How long a program gets to end by itself.
 const PATIENCE: Duration = Duration::from_secs(2);
 
@@ -69,12 +72,21 @@ pub fn words(command: &str) -> Result<Vec<String>, String> {
 impl<'a> Start<'a> {
     /// A command from the project's settings, run in the project's folder.
     /// `{scene}` in it stands for the path of the scene.
+    /// A program with a path of its own starts in the folder too: which one is
+    /// meant is not the same on all systems otherwise.
     pub fn command(command: &str, folder: &'a Path, scene: &'a Path) -> Result<Self, String> {
         let path = scene.to_string_lossy();
         let words = words(command)?;
         let mut words = words.into_iter().map(|w| w.replace("{scene}", &path));
+        let program = words.next().ok_or("the command is empty")?;
+        // Without a folder it is one of the programs that are installed.
+        let has_folder = Path::new(&program).components().count() > 1;
+        let program = match has_folder {
+            true => folder.join(&program).to_string_lossy().into_owned(),
+            false => program,
+        };
         Ok(Self {
-            program: words.next().ok_or("the command is empty")?,
+            program,
             args: words.collect(),
             folder,
             scene,
@@ -101,23 +113,20 @@ impl Runner {
         self.lines.iter().map(String::as_str)
     }
 
-    /// Goes up with every line, also when old ones are dropped.
+    /// How many lines there were in all, also in the runs before. The last of
+    /// them are those of [`Self::lines`].
     pub fn count(&self) -> usize {
         self.count
     }
 
-    /// Adds a line of the editor's own.
-    pub fn say(&mut self, line: impl Into<String>) {
-        self.count += 1;
-        self.lines.push_back(line.into());
-        if self.lines.len() > MAX_LINES {
-            self.lines.pop_front();
+    /// Adds lines of the editor's own.
+    pub fn say(&mut self, text: impl Into<String>) {
+        for line in text.into().split('\n') {
+            self.count += 1;
+            self.lines.push_back(line.to_owned());
         }
-    }
-
-    pub fn clear(&mut self) {
-        self.lines.clear();
-        self.count += 1;
+        let extra = self.lines.len().saturating_sub(MAX_LINES);
+        self.lines.drain(..extra);
     }
 
     /// Starts a program after the last one was ended.
@@ -162,7 +171,15 @@ impl Runner {
     pub fn poll(&mut self) -> Option<Result<(), String>> {
         let running = self.child.as_mut()?;
         // Not all at once: a program can write faster than this reads.
-        let lines: Vec<String> = running.output.try_iter().take(MAX_LINES).collect();
+        let mut lines: Vec<String> = Vec::new();
+        let mut bytes = 0;
+        while lines.len() < MAX_NEW_LINES
+            && bytes < MAX_BYTES
+            && let Ok(line) = running.output.try_recv()
+        {
+            bytes += line.len();
+            lines.push(line);
+        }
         let status = running.process.try_wait();
         let stopped = running.kill_at.is_some();
         if running.kill_at.is_some_and(|at| Instant::now() >= at) {
@@ -184,8 +201,11 @@ impl Runner {
             Some(_) => {
                 let output = &running.output;
                 let until = Instant::now() + Duration::from_millis(100);
-                let next = || output.recv_timeout(until - Instant::now().min(until));
-                std::iter::from_fn(|| next().ok()).take(MAX_LINES).collect()
+                let next = || {
+                    let left = until.checked_duration_since(Instant::now())?;
+                    output.recv_timeout(left).ok()
+                };
+                std::iter::from_fn(next).collect()
             }
             None => Vec::new(),
         };
@@ -194,7 +214,8 @@ impl Runner {
         }
         let ended = ended?;
         if let Some(running) = self.child.take() {
-            // Its own children do not outlive it.
+            // Its own children do not outlive it. Windows only knows them while
+            // it runs: those that are left after a normal end go on there.
             signal(running.process.id(), true);
         }
         Some(match ended {
@@ -314,6 +335,16 @@ mod tests {
         assert_eq!(start.args, ["--scene=/my scenes/a.ron", "x"]);
         assert_eq!(start.text(), "run \"--scene=/my scenes/a.ron\" x");
         assert!(Start::command(" ", folder, scene).is_err());
+
+        let program = |command| {
+            Start::command(command, folder, scene)
+                .expect("good")
+                .program
+        };
+        assert_eq!(program("cargo run"), "cargo");
+        assert_eq!(Path::new(&program("bin/game")), folder.join("bin/game"));
+        assert_eq!(Path::new(&program("./game")), folder.join("./game"));
+        assert_eq!(program("/usr/bin/game x"), "/usr/bin/game");
     }
 
     #[test]

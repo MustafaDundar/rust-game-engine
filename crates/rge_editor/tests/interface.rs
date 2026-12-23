@@ -1283,3 +1283,75 @@ fn what_the_gpu_refuses_is_a_problem() {
     w.button("Problems");
     assert_eq!(w.dialog(), None);
 }
+
+#[cfg(unix)]
+#[test]
+fn output_can_be_read_while_it_comes() {
+    let folder = Folder::new("output");
+    let path = folder.file("main.ron", "(name: \"Main\")");
+    let mut w = Window::open("output", Some(&path));
+    // Slowly from here on: more lines than are kept come after that.
+    let command = "sh -c \"i=0; while :; do i=$((i+1)); echo line $i; \
+                   [ $i -gt 1900 ] && sleep 0.002; done\"";
+    w.button("Setup");
+    w.retype(command);
+    w.key(Key::Enter);
+    w.key(Key::F5);
+    assert!(w.editor().is_running(), "{:?}", w.editor().status());
+    let output = w.tree.get_node("Editor/Output").unwrap();
+    let from = std::time::Instant::now();
+    let until = |w: &mut Window, number: usize| loop {
+        let last = w.editor().output().last().map(str::to_owned);
+        let last = last.and_then(|l| l.strip_prefix("line ")?.parse().ok());
+        if last.is_some_and(|n: usize| n >= number) {
+            break;
+        }
+        assert!(from.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        w.frames(1);
+    };
+    until(&mut w, 1950);
+    let edit = |w: &Window| w.tree.text_edit(output).unwrap().clone();
+    let e = edit(&w);
+    let row = e.scroll_vertical() as usize;
+    assert!(
+        row + e.visible_line_count() >= e.line_count() - 1,
+        "it follows"
+    );
+    // Reading further up: the lines stay, also when others before them go.
+    let e = w.tree.text_edit_mut(output).unwrap();
+    e.set_scroll_vertical(1000.0);
+    w.frames(1);
+    let top = |w: &Window| {
+        let e = edit(w);
+        e.get_line(e.first_visible_line())
+    };
+    let read = top(&w);
+    until(&mut w, 2100);
+    assert_eq!(edit(&w).line_count(), rge_editor::run::MAX_LINES);
+    assert_eq!(top(&w), read);
+    // So does a selection at the end.
+    let e = w.tree.text_edit_mut(output).unwrap();
+    let last = e.line_count() - 1;
+    e.select(last - 1, 0, last, 0);
+    let selected = e.selected_text();
+    assert!(selected.starts_with("line "));
+    e.adjust_viewport_to_caret();
+    w.frames(1);
+    until(&mut w, 2200);
+    assert_eq!(edit(&w).selected_text(), selected);
+    // What is shown is what there is.
+    w.key(Key::F8);
+    while w.editor().is_running() {
+        w.frames(1);
+    }
+    w.frames(2);
+    let all: Vec<String> = w.editor().output().map(str::to_owned).collect();
+    assert_eq!(w.tree.text_edit_text(output).unwrap(), all.join("\n"));
+    // Another run starts again.
+    w.key(Key::F5);
+    w.frames(3);
+    let text = w.tree.text_edit_text(output).unwrap();
+    assert!(text.starts_with("> sh -c"), "{text}");
+    w.key(Key::F8);
+}
