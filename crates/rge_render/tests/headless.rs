@@ -2,14 +2,22 @@
 //! without one the tests fail in CI and say that they are skipped elsewhere.
 
 use std::io::Write;
+use std::sync::{Mutex, MutexGuard};
 
 use rge_core::prelude::*;
 use rge_core::{DrawList, Image};
 use rge_render::Renderer;
 
-fn renderer(width: u32, height: u32) -> Option<Renderer> {
+/// Tests run in parallel, but the Vulkan loader (`libvulkan`) can crash when one
+/// thread opens or closes a renderer while another one uses its own.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Keep the guard until the renderer is dropped: `(_guard, renderer)` does, as
+/// the last variable is dropped first.
+fn renderer(width: u32, height: u32) -> Option<(MutexGuard<'static, ()>, Renderer)> {
+    let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     match pollster::block_on(Renderer::new_headless(width, height, true)) {
-        Ok(renderer) => Some(renderer),
+        Ok(renderer) => Some((guard, renderer)),
         Err(e) => {
             let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false");
             assert!(!ci, "no software graphics driver: {e}");
@@ -41,7 +49,7 @@ fn draws_into_an_image() {
     const RED: [u8; 4] = [255, 0, 0, 255];
     const BLUE: [u8; 4] = [0, 0, 255, 255];
     // 70 pixels: a row of the read-back buffer is longer than one of the image.
-    let Some(mut renderer) = renderer(70, 40) else {
+    let Some((_guard, mut renderer)) = renderer(70, 40) else {
         return;
     };
     assert!(renderer.adapter_name().contains("software"));
@@ -69,7 +77,7 @@ fn draws_into_an_image() {
 
 #[test]
 fn quads_with_one_texture_share_a_draw_call() {
-    let Some(mut renderer) = renderer(64, 64) else {
+    let Some((_guard, mut renderer)) = renderer(64, 64) else {
         return;
     };
     let mut list = scene(vec2(64.0, 64.0));
