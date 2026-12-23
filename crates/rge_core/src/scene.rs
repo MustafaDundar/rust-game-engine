@@ -13,7 +13,7 @@ use crate::pass::Pass;
 use crate::physics::WorldShape;
 use crate::script::downcast_mut;
 use crate::touched::{LISTS, NAMES, TRANSFORMS, Touched};
-use crate::transforms::{Area, Areas, Inputs, Role, Transforms};
+use crate::transforms::{Area, Areas, Role, Transforms};
 use crate::{
     Audio, Color, Ctx, DrawItem, DrawList, DrawShape, Fonts, Input, Node, NodeData, NodeKind,
     Script, Textures, Transform2D, Variant,
@@ -209,7 +209,7 @@ impl SceneTree {
             children: Vec::new(),
             freed_children: None,
             global: Affine2::IDENTITY,
-            inputs: Inputs::UNKNOWN,
+            role: Role::Unknown,
             below: Area::Whole,
             is_ready: true,
             queued_for_free: false,
@@ -475,7 +475,7 @@ impl SceneTree {
             children: Vec::new(),
             freed_children: None,
             global: Affine2::IDENTITY,
-            inputs: Inputs::UNKNOWN,
+            role: Role::Unknown,
             below: Area::Whole,
             is_ready: false,
             queued_for_free: false,
@@ -898,7 +898,7 @@ impl SceneTree {
         if !is_settled && let Some(n) = self.untouched_mut(id) {
             // The area is the one of this moment. If it changes back until the
             // next update, nothing else would tell.
-            n.inputs.role = Role::Unknown;
+            n.role = Role::Unknown;
             self.touch(id, TRANSFORMS);
         }
     }
@@ -908,10 +908,9 @@ impl SceneTree {
     /// at them again.
     fn place_branch(&mut self, top: NodeId, area: Area, areas: Areas, is_update: bool) {
         let place = |tree: &mut Self, id, above, area| {
-            let Some(n) = tree.untouched_mut(id) else {
+            let Some(n) = tree.store_place(id, above, area, &areas) else {
                 return 0;
             };
-            n.place(Inputs::of(n), above, area, &areas);
             if !n.children.is_empty() {
                 tree.transforms.stack.push(id);
             }
@@ -942,6 +941,20 @@ impl SceneTree {
         self.totals.add_transforms(placed);
     }
 
+    fn store_place(
+        &mut self,
+        id: NodeId,
+        above: Affine2,
+        area: Area,
+        areas: &Areas,
+    ) -> Option<&NodeData> {
+        let slot = self.slots.get_mut(id.index as usize);
+        let slot = slot.filter(|s| s.generation == id.generation)?;
+        let node = slot.node.as_mut()?;
+        self.transforms.place(id.index, node, above, area, areas);
+        Some(node)
+    }
+
     /// Whether what is stored for `id` holds now: nothing that places it has
     /// changed since the last update, neither its own nor further up.
     fn is_settled(&self, id: NodeId) -> bool {
@@ -955,8 +968,8 @@ impl SceneTree {
         while let Some(id) = at {
             // Outside the tree, one further up is gone.
             let Some(n) = self.node(id) else { return false };
-            let role = n.inputs.role;
-            if role == Role::Unknown || self.touched.has(id.index, TRANSFORMS) && n.is_pending() {
+            let is_touched = self.touched.has(id.index, TRANSFORMS);
+            if n.role == Role::Unknown || is_touched && self.transforms.is_pending(id.index, n) {
                 return false;
             }
             // A layer is stored where it is in the whole viewport, but
@@ -964,7 +977,7 @@ impl SceneTree {
             if from_layer && has_insets && n.below != Area::Whole {
                 return false;
             }
-            from_layer = role.is_layer();
+            from_layer = n.role.is_layer();
             at = n.parent;
         }
         debug_assert!(self.order.is_in_tree(id.index), "{}", self.path_of(id));
@@ -1013,11 +1026,10 @@ impl SceneTree {
     }
 
     /// The node in a slot, if it is in the tree and what is stored for it is out
-    /// of date, with its present inputs.
-    fn pending_at(&self, slot: u32) -> Option<(NodeId, &NodeData, Inputs)> {
+    /// of date.
+    fn pending_at(&self, slot: u32) -> Option<(NodeId, &NodeData)> {
         let (id, n) = self.node_at(slot)?;
-        let inputs = Inputs::of(n);
-        (n.inputs != inputs && self.order.is_in_tree(slot)).then_some((id, n, inputs))
+        (self.transforms.is_pending(slot, n) && self.order.is_in_tree(slot)).then_some((id, n))
     }
 
     /// Updates every cached global transform. Called automatically each step.
@@ -1053,7 +1065,7 @@ impl SceneTree {
             if !self.touched.remove(slot, TRANSFORMS) {
                 continue;
             }
-            let Some((id, n, inputs)) = self.pending_at(slot) else {
+            let Some((id, n)) = self.pending_at(slot) else {
                 continue;
             };
             let parent = n.parent.and_then(|p| self.node(p));
@@ -1062,8 +1074,8 @@ impl SceneTree {
             if !n.children.is_empty() {
                 // Added since it was noted.
                 self.place_branch(id, area, areas, true);
-            } else if let Some(n) = self.untouched_mut(id) {
-                n.place(inputs, above, area, &areas);
+            } else {
+                self.store_place(id, above, area, &areas);
                 placed += 1;
             }
         }
@@ -1095,8 +1107,9 @@ impl SceneTree {
                 path(),
                 d.global
             );
-            let is_pending = d.is_pending() || self.touched.has(id.index, TRANSFORMS);
-            assert!(!is_pending, "{} is pending after an update", path());
+            let is_pending = self.transforms.is_pending(id.index, d);
+            let is_touched = self.touched.has(id.index, TRANSFORMS);
+            assert!(!is_pending && !is_touched, "{} is still pending", path());
             assert!(self.order.is_in_tree(id.index), "{} has no place", path());
             let child_area = match d.kind {
                 NodeKind::CanvasLayer {
