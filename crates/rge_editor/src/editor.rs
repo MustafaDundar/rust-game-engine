@@ -21,7 +21,7 @@ use crate::refs::dangling;
 use crate::run::{Runner, Start};
 use crate::scene_panel::{ScenePanel, shown_name};
 use crate::settings::{Project, Settings, project_folder};
-use crate::stage::Stage;
+use crate::stage::{Stage, Sync};
 use crate::text::NodeUid;
 use crate::ui::{self, FIELD, button, label, place, set_disabled, set_text, show};
 use crate::view::{keep_place, topmost};
@@ -296,6 +296,9 @@ pub struct Editor {
     pub(crate) stale: bool,
     /// What is wrong with the scene.
     pub(crate) problems: Vec<(NodeUid, String)>,
+    /// What the GPU could not draw of the scene, and all that was said of it.
+    drawing: Vec<String>,
+    told: Vec<String>,
     /// The time in seconds.
     pub(crate) now: f64,
     title: String,
@@ -367,6 +370,8 @@ pub fn setup(tree: &mut SceneTree, options: Options) -> NodeId {
         failed_at: 0.0,
         stale: true,
         problems: Vec::new(),
+        drawing: Vec::new(),
+        told: Vec::new(),
         now: 0.0,
         title: String::new(),
         options,
@@ -457,6 +462,7 @@ impl Script for Editor {
             self.drag_splitter(ctx);
             self.canvas_input(ctx, delta);
         }
+        self.take_render_errors(ctx);
         self.watch_files(ctx, delta);
         self.update_recovery();
         if self.stale {
@@ -893,6 +899,8 @@ impl Editor {
         let mut stage = Stage::new(self.project.size);
         (stage.lights, stage.shapes) = (self.stage.lights, self.stage.shapes);
         self.stage = stage;
+        self.drawing.clear();
+        self.told.clear();
         self.document = Some(document);
         self.changed(ctx);
         self.arrange(ctx);
@@ -1097,6 +1105,19 @@ impl Editor {
         }
     }
 
+    fn take_render_errors(&mut self, ctx: &mut Ctx) {
+        for error in ctx.tree.take_render_errors() {
+            if !self.told.contains(&error) {
+                self.fail(error.clone());
+                self.told.push(error.clone());
+            }
+            if !self.drawing.contains(&error) {
+                self.drawing.push(error);
+                self.stale = true;
+            }
+        }
+    }
+
     fn watch_files(&mut self, ctx: &mut Ctx, delta: f32) {
         let changed = self.watcher.poll(delta);
         let Some(document) = self.document.as_mut().filter(|_| !changed.is_empty()) else {
@@ -1191,7 +1212,14 @@ impl Editor {
         let Some(document) = &self.document else {
             return;
         };
-        self.stage.sync(document.scene(), document.base_dir());
+        let how = self.stage.sync(document.scene(), document.base_dir());
+        if !self.drawing.is_empty() && !matches!(how, Sync::Same | Sync::Patch) {
+            // They come again if they are still true: with new files, the GPU
+            // gets everything again.
+            self.drawing.clear();
+            self.stage.files_changed();
+            self.stage.sync(document.scene(), document.base_dir());
+        }
         let mut files = rge::PackedScene {
             root: document.scene().desc(),
             base_dir: document.base_dir().to_path_buf(),
@@ -1718,6 +1746,9 @@ impl Editor {
         if let Some(document) = &self.document {
             self.problems
                 .extend(dangling(document.scene(), document.base_dir()));
+            let root = document.scene().root().uid();
+            let drawing = self.drawing.iter().map(|e| (root, e.clone()));
+            self.problems.extend(drawing);
         }
         self.show_panel(ctx);
         self.show_inspector(ctx);
@@ -1833,6 +1864,11 @@ impl Editor {
         } else if hovered(self.nodes.zoom) {
             hint = Some(ctrl!("Show the scene in its own size", "0"));
         }
+        let name = match hint {
+            None if self.dialog.is_none() => self.panel.cut_name(tree),
+            _ => None,
+        };
+        let hint = hint.or(name.as_deref());
         // What was just done comes before it, for as long as it takes to read.
         let news = !self.status.is_empty() && self.now < self.status_at + 4.0;
         let (text, style) = match hint {

@@ -22,6 +22,9 @@ const PROBLEM: Color = Color::rgba(1.0, 0.54, 0.5, 1.0);
 const HIDDEN: Color = Color::rgba(0.6, 0.63, 0.72, 0.75);
 /// The mouse goes this far before a row is dragged.
 const DRAG: f32 = 6.0;
+/// The room that is left for the icon and name of the deepest nodes. If there
+/// is less, the tree can be scrolled to the side.
+const NAME_ROOM: f32 = 130.0;
 
 /// The control and what it shows.
 pub struct ScenePanel {
@@ -45,6 +48,7 @@ pub struct ScenePanel {
 struct Row {
     uid: NodeUid,
     parent: Option<NodeUid>,
+    depth: usize,
     name: String,
     icon: String,
     marks: String,
@@ -76,7 +80,6 @@ impl ScenePanel {
         let mut control = Tree::new(Vec2::ONE);
         control.set_columns(3);
         control.select_mode = TreeSelectMode::Multi;
-        control.scroll_horizontal_enabled = false;
         control.font_size = ui::FONT_SIZE;
         for column in [NAME, MARKS, VISIBLE] {
             control.set_column_clip_content(column, true);
@@ -137,6 +140,44 @@ impl ScenePanel {
             .tree_view(self.tree)?
             .item_area_rect(self.items[i], None)?;
         Some(Rect2::new(self.rect.position + rect.position, rect.size))
+    }
+
+    /// The name under the mouse, if there is no room for all of it.
+    pub(crate) fn cut_name(&self, tree: &mut SceneTree) -> Option<String> {
+        let mouse = tree.input.mouse_position();
+        let view = tree.tree_view(self.tree)?;
+        let item = view.item_at_position(mouse - self.rect.position)?;
+        let row = &self.rows[self.items.iter().position(|&i| i == item)?];
+        let column = view.item_area_rect(item, Some(NAME))?;
+        // Behind the lines, the arrow and the icon.
+        let start = column.position.x + view.item_margin * (row.depth + 1) as f32 + 28.0;
+        let end = column.end().x.min(self.rect.size.x);
+        let cut = start < 0.0 || start + ui::text_width(tree, &row.name) > end;
+        cut.then(|| row.name.clone())
+    }
+
+    /// Scrolls to a row, and to the side if its name is not seen.
+    fn scroll_to(&self, control: &mut Tree, i: usize) {
+        control.scroll_to_item(self.items[i], false);
+        let mut to = control.scroll_offset();
+        let start = self.rows[i].depth as f32 * control.item_margin;
+        to.x = to.x.max(start + NAME_ROOM - self.rect.size.x).min(start);
+        control.set_scroll_offset(to);
+    }
+
+    /// How deep the rows are that are not folded away.
+    fn deepest(&self) -> usize {
+        let mut hidden: HashSet<NodeUid> = HashSet::new();
+        let mut deepest = 0;
+        for row in &self.rows {
+            let is_hidden = |p| hidden.contains(&p) || self.folded.contains(&p);
+            if row.parent.is_some_and(is_hidden) {
+                hidden.insert(row.uid);
+            } else {
+                deepest = deepest.max(row.depth);
+            }
+        }
+        deepest
     }
 
     fn node_of(&self, item: TreeItemId) -> Option<NodeUid> {
@@ -252,7 +293,9 @@ impl ScenePanel {
         let at = mouse - self.rect.position;
         let scene = document.scene();
         let root = scene.root();
+        let scrolled = control.scroll_offset().x;
         let line = |y: f32, left: f32| {
+            let left = (left - scrolled).clamp(0.0, self.rect.size.x * 0.8);
             let from = self.rect.position + Vec2::new(left, y - 1.0);
             Rect2::new(from, Vec2::new(self.rect.size.x - left - 6.0, 2.0))
         };
@@ -293,7 +336,10 @@ impl ScenePanel {
             _ => Target {
                 parent: node,
                 index: count,
-                mark: Rect2::new(self.rect.position + area.position, area.size),
+                mark: {
+                    let from = self.rect.position + Vec2::new(0.0, area.position.y);
+                    Rect2::new(from, Vec2::new(self.rect.size.x, area.size.y))
+                },
             },
         })
     }
@@ -304,6 +350,7 @@ fn rows(document: &Document, problems: &HashSet<NodeUid>) -> Vec<Row> {
     fn add(
         node: &NodeText,
         parent: Option<NodeUid>,
+        depth: usize,
         problems: &HashSet<NodeUid>,
         out: &mut Vec<Row>,
     ) {
@@ -321,6 +368,7 @@ fn rows(document: &Document, problems: &HashSet<NodeUid>) -> Vec<Row> {
         out.push(Row {
             uid: node.uid(),
             parent,
+            depth,
             name: shown_name(node),
             icon: icon.to_owned(),
             marks: marks.join("  "),
@@ -328,11 +376,11 @@ fn rows(document: &Document, problems: &HashSet<NodeUid>) -> Vec<Row> {
             problem: problems.contains(&node.uid()),
         });
         for child in node.children() {
-            add(child, Some(node.uid()), problems, out);
+            add(child, Some(node.uid()), depth + 1, problems, out);
         }
     }
     let mut out = Vec::new();
-    add(document.scene().root(), None, problems, &mut out);
+    add(document.scene().root(), None, 0, problems, &mut out);
     out
 }
 
@@ -376,6 +424,10 @@ impl Editor {
         }
         let icons = &self.icons;
         panel.fill(control, rows, |name| icons.get(name));
+        let names = panel.deepest() as f32 * control.item_margin + NAME_ROOM;
+        if control.column_custom_minimum_width(NAME) != names {
+            control.set_column_custom_minimum_width(NAME, names);
+        }
         let selected = self.document.as_ref().map(|d| d.selection().to_vec());
         let selected = selected.unwrap_or_default();
         panel.mark_selected(control, &selected);
@@ -383,7 +435,7 @@ impl Editor {
             && let Some(last) = selected.last()
             && let Some(i) = panel.rows.iter().position(|r| r.uid == *last)
         {
-            control.scroll_to_item(panel.items[i], false);
+            panel.scroll_to(control, i);
         }
     }
 
@@ -520,6 +572,8 @@ impl Editor {
                             true => self.panel.folded.insert(node),
                             false => self.panel.folded.remove(&node),
                         };
+                        // The names may need more or less room.
+                        self.stale = true;
                     }
                 }
                 _ => {}

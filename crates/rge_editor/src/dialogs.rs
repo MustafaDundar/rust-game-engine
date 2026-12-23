@@ -87,6 +87,8 @@ pub struct Dialog {
     /// A list and how high it would like to be.
     list: Option<(NodeId, f32)>,
     message: NodeId,
+    /// What the message says, before it is divided into lines.
+    said: String,
     buttons: Vec<NodeId>,
     width: f32,
     error: bool,
@@ -135,6 +137,14 @@ impl Purpose {
     }
 }
 
+/// So many lines of a text.
+fn first_lines(text: String, most: usize) -> String {
+    match text.lines().count() > most {
+        true => text.lines().take(most).collect::<Vec<_>>().join("\n") + "…",
+        false => text,
+    }
+}
+
 impl Dialog {
     /// The control to type in or to choose from, for tests.
     pub fn field(&self, index: usize) -> Option<NodeId> {
@@ -149,6 +159,11 @@ impl Dialog {
         self.buttons.get(index).copied()
     }
 
+    /// The line above the buttons.
+    pub fn message(&self) -> &str {
+        &self.said
+    }
+
     fn typed(&self, tree: &SceneTree, index: usize) -> String {
         let id = self.field(index);
         let text = id.and_then(|id| tree.line_edit_text(id));
@@ -157,7 +172,7 @@ impl Dialog {
 
     fn say(&mut self, tree: &mut SceneTree, text: &str, error: bool) {
         self.error = error;
-        set_text(tree, self.message, text);
+        text.clone_into(&mut self.said);
         ui::set_style(
             tree,
             self.message,
@@ -172,14 +187,26 @@ impl Dialog {
         let width = self.width.min(window.x - 60.0).max(120.0);
         let line = |y: f32, h: f32| Rect2::new(Vec2::new(0.0, y), Vec2::new(width, h));
         let mut y = 0.0;
+        // What was said has room for a line, and for more if it is the point.
+        let least = if matches!(self.kind, Kind::Problems) {
+            64.0
+        } else {
+            22.0
+        };
+        let said = ui::wrap(tree, &self.said, width);
+        let said = first_lines(said, 6);
+        set_text(tree, self.message, &said);
+        let height = ui::text_height(tree, &said).max(22.0);
+        let said = height.max(least);
+        // Everything that is below the text and always there, with the margins.
+        let list = f32::from(self.list.is_some()) * 68.0;
+        let below = self.fields.len() as f32 * (FIELD + 9.0) + list + said + 38.0 + 36.0;
         place(tree, self.heading, line(y, 24.0));
         y += 34.0;
         if !self.words.is_empty() {
-            let mut text = ui::wrap(tree, &self.words, width);
-            let most = ((window.y - 200.0) / 18.0).max(2.0) as usize;
-            if text.lines().count() > most {
-                text = text.lines().take(most).collect::<Vec<_>>().join("\n") + "…";
-            }
+            let text = ui::wrap(tree, &self.words, width);
+            let most = (window.y - y - below - 14.0) / ui::text_height(tree, "X").max(1.0);
+            let text = first_lines(text, most.max(1.0) as usize);
             set_text(tree, self.text, &text);
             let height = ui::text_height(tree, &text);
             place(tree, self.text, line(y, height));
@@ -201,13 +228,13 @@ impl Dialog {
         }
         if let Some((list, height)) = self.list {
             // What is below it has to fit as well.
-            let room = window.y - y - 150.0;
+            let room = window.y - y - said - 38.0 - 36.0 - 8.0 - 20.0;
             let height = height.min(room).max(60.0);
             place(tree, list, line(y, height));
             y += height + 8.0;
         }
-        place(tree, self.message, line(y, 22.0));
-        y += 30.0;
+        place(tree, self.message, line(y, height));
+        y += said + 8.0;
         let mut x = width;
         for &id in &self.buttons {
             let text = match tree.node(id).map(|n| &n.kind) {
@@ -426,6 +453,7 @@ impl Editor {
             fields: fields.into_iter().map(|(name, id, _)| (name, id)).collect(),
             list,
             message,
+            said: String::new(),
             buttons,
             width: plan.width,
             error: false,
@@ -620,19 +648,25 @@ impl Editor {
             Kind::Problems => {
                 let scene = self.document.as_ref().map(|d| d.scene());
                 let mut plan = Plan::new("Problems", "", &["Show", "Close"]);
+                // What is wrong is at the end: the folder is in the text below.
+                let folder = self.document.as_ref().map(|d| d.base_dir());
+                let folder = folder.map(|f| f.join("").display().to_string());
+                let folder = folder.filter(|f| !f.is_empty()).unwrap_or("\n".to_owned());
                 let lines = self.problems.iter().map(|(node, text)| {
                     let node = scene.and_then(|s| s.node(*node));
                     let name = node.map(|n| shown_name(n)).unwrap_or_default();
-                    format!("{name}: {}", text.replace('\n', " "))
+                    let text = text.replace(&folder, "").replace('\n', " ");
+                    format!("{name}: {text}")
                 });
                 let lines: Vec<String> = lines.collect();
                 plan.width = 760.0;
                 let height = lines.len() as f32 * 26.0 + 10.0;
                 let list = Node::item_list("Problems", lines, Vec2::ONE);
-                plan.list = Some((
-                    list.with_item_list(|l| l.font_size = 14.0),
-                    height.min(420.0),
-                ));
+                let list = list.with_item_list(|l| {
+                    l.font_size = 14.0;
+                    l.select(0, true);
+                });
+                plan.list = Some((list, height.min(420.0)));
                 plan
             }
             Kind::Recovered => {
@@ -765,6 +799,14 @@ impl Editor {
                 {
                     // There is no room for it in the list.
                     dialog.say(tree, info.description, false);
+                }
+            }
+            Kind::Problems => {
+                let list = dialog.list().and_then(|id| tree.item_list(id));
+                let i = list.map_or(0, |l| l.current().max(0)) as usize;
+                let text = self.problems.get(i).map_or("", |p| &*p.1);
+                if dialog.said != text {
+                    dialog.say(tree, text, false);
                 }
             }
             _ => {}

@@ -801,6 +801,7 @@ fn fits_many_windows() {
     let path = folder.file("main.ron", SCENE);
     for (i, (size, scale)) in [
         (vec2(640.0, 400.0), 1.0),
+        (vec2(640.0, 480.0), 1.0),
         (vec2(1000.0, 640.0), 1.0),
         (vec2(1440.0, 900.0), 2.0),
         (vec2(2560.0, 1300.0), 1.5),
@@ -833,6 +834,13 @@ fn fits_many_windows() {
             assert!(at.x > 0.0 && at.x < size.x, "{size}: {name}");
         }
         // Dialogs fit too.
+        w.button("Setup");
+        for button in [0, 1] {
+            let id = w.editor().dialog().unwrap().button(button).unwrap();
+            let end = w.tree.global_transform(id).translation + vec2(80.0, 30.0);
+            assert!(end.cmple(size).all(), "{size}: {end}");
+        }
+        w.key(Key::Escape);
         w.button("Add");
         let dialog = w.editor().dialog().unwrap();
         let ok = dialog.button(0).unwrap();
@@ -1173,4 +1181,105 @@ fn a_group_is_framed_with_what_is_in_it() {
         assert!(view.has_point(at), "{at}");
     }
     assert!(w.editor().canvas().view.zoom > 0.3);
+}
+
+#[test]
+fn deep_names_can_be_read() {
+    let folder = Folder::new("deep");
+    let mut text = "(name: \"Main\"".to_owned();
+    for i in 1..=30 {
+        text += &format!(", children: [(name: \"Node number {i}\"");
+    }
+    text += &")]".repeat(30);
+    text += ")";
+    let path = folder.file("main.ron", &text);
+    let mut w = Window::open("deep", Some(&path));
+    let tree = w.editor().panel().control();
+    assert!(w.tree.tree_view(tree).unwrap().shows_bars().0);
+    // The deepest one is hidden, and a click in the view finds it.
+    let deepest = w.on_canvas(0.0, 0.0);
+    w.click(deepest);
+    w.frames(3);
+    let (id, scroll) = (
+        w.selected(),
+        w.tree.tree_view(tree).unwrap().scroll_offset(),
+    );
+    assert_eq!(id, ["Node number 30"]);
+    let r = w.editor().rects().tree;
+    let name = 30.0 * 16.0 - scroll.x;
+    assert!(name >= 0.0 && name + 130.0 <= r.size.x, "{name}");
+
+    // A name without room is shown at the bottom.
+    let text = r#"(name: "Main", children: [(name: "A name that is much longer than this panel is wide"),
+        (name: "Short")])"#;
+    let path = folder.file("long.ron", text);
+    let mut w = Window::open("long", Some(&path));
+    w.frames(300);
+    let at = w.row(&[0]);
+    w.move_to(at);
+    w.frames(2);
+    let status = w.tree.get_node("Editor/Status").unwrap();
+    let shown = |w: &Window| match &w.tree.node(status).unwrap().kind {
+        rge::NodeKind::Label { text, .. } => text.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(
+        shown(&w),
+        "A name that is much longer than this panel is wide"
+    );
+    let at = w.row(&[1]);
+    w.move_to(at);
+    w.frames(2);
+    assert_ne!(shown(&w), "Short");
+    let tree = w.editor().panel().control();
+    assert!(!w.tree.tree_view(tree).unwrap().shows_bars().0);
+}
+
+#[test]
+fn problems_say_why() {
+    let folder = Folder::new("problems");
+    let text = r#"(name: "Main", type: "Node2D", children: [
+        (name: "Lost", type: "Sprite2D", texture: "nothere.png"),
+        (name: "Pin", type: "PinJoint2D", node_a: "../Nobody"),
+    ])"#;
+    let path = folder.file("main.ron", text);
+    let mut w = Window::open("problems", Some(&path));
+    w.button("Problems");
+    let list = w.editor().dialog().unwrap().list().unwrap();
+    let lines: Vec<String> = {
+        let items = &w.tree.item_list(list).unwrap().items;
+        items.iter().map(|i| i.text.clone()).collect()
+    };
+    assert!(lines[0].starts_with("Lost: nothere.png: "), "{lines:?}");
+    // All of it is below the list, also the folder.
+    let all = path.with_file_name("nothere.png").display().to_string();
+    let message = |w: &mut Window| w.editor().dialog().unwrap().message().to_owned();
+    assert!(message(&mut w).starts_with(&all));
+    let second = w.tree.global_transform(list).translation + vec2(60.0, 40.0);
+    w.click(second);
+    assert!(message(&mut w).contains("../Nobody"));
+    w.key(Key::Enter);
+    assert_eq!(w.selected(), ["Pin"]);
+}
+
+#[test]
+fn what_the_gpu_refuses_is_a_problem() {
+    let folder = Folder::new("gpu");
+    let path = folder.file("main.ron", "(children: [(name: \"A\"), (name: \"B\")])");
+    let mut w = Window::open("gpu", Some(&path));
+    w.button("Problems");
+    assert_eq!(w.dialog(), None);
+    let error = "waves.wgsl cannot be used:\nno such binding".to_owned();
+    w.tree.add_render_errors(vec![error.clone(), error.clone()]);
+    w.frames(2);
+    assert_eq!(w.editor().status(), (&*error, true));
+    w.button("Problems");
+    assert_eq!(w.editor().dialog().unwrap().message(), error);
+    w.key(Key::Escape);
+    // It is told again only if it is still true for the next picture.
+    let at = w.row(&[1]);
+    w.click(at);
+    w.key(Key::Delete);
+    w.button("Problems");
+    assert_eq!(w.dialog(), None);
 }
