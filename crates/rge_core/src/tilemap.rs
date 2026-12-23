@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::Vec2;
 
+use crate::boxes::{Blocks, Bounds};
 use crate::{TextureId, Variant};
 
 /// Map (cell) coordinates.
@@ -367,7 +368,21 @@ pub struct TileMapLayer {
     pub collision_layer: u32,
     pub modulate: crate::Color,
     cells: HashMap<Cell, CellData>,
-    colliders: OnceCell<Vec<TileCollider>>,
+    colliders: OnceCell<Colliders>,
+}
+
+/// The rectangles of a layer, with boxes to find those that are near.
+#[derive(Clone, PartialEq)]
+struct Colliders {
+    list: Vec<TileCollider>,
+    /// In the order of the list, which goes through the map row by row.
+    blocks: Blocks,
+}
+
+impl std::fmt::Debug for Colliders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.list.fmt(f)
+    }
 }
 
 impl TileMapLayer {
@@ -663,7 +678,26 @@ impl TileMapLayer {
 
     /// Merged collision rectangles in local space (cached until the map changes).
     pub fn colliders(&self) -> &[TileCollider] {
-        self.colliders.get_or_init(|| self.build_colliders())
+        &self.colliders_and_blocks().list
+    }
+
+    /// The boxes of the [`colliders`](Self::colliders), where the map has them.
+    pub(crate) fn blocks(&self) -> &Blocks {
+        &self.colliders_and_blocks().blocks
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_built_colliders(&self) -> bool {
+        self.colliders.get().is_some()
+    }
+
+    fn colliders_and_blocks(&self) -> &Colliders {
+        self.colliders.get_or_init(|| {
+            let list = self.build_colliders();
+            let boxes = list.iter().map(|c| Bounds::new(c.min, c.max)).collect();
+            let blocks = Blocks::new(boxes);
+            Colliders { list, blocks }
+        })
     }
 
     fn build_colliders(&self) -> Vec<TileCollider> {
