@@ -15,8 +15,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 | ![Tilemap demo](docs/tilemap.png) | ![Debug overlay](docs/debug_overlay.png) |
 | **Platformer** | **Start menu** (a `VBoxContainer`; the volume slider has gamepad/keyboard focus) |
 | ![Platformer demo](docs/platformer.png) | ![Platformer menu](docs/platformer_menu.png) |
-| **Scene file** (level, particles and one-way platforms from `.ron`) | |
-| ![Scene file demo](docs/scene_file.png) | |
+| **Scene file** (level, particles and one-way platforms from `.ron`) | **Scene editor**, itself made with RGE |
+| ![Scene file demo](docs/scene_file.png) | ![Scene editor](docs/editor.png) |
 | **In the browser** (WebAssembly, WebGL2 fallback) | **Stretch modes**: one 320×180 design, 4:3 with bars and ultra-wide with `Expand` |
 | ![Tilemap demo running in Chrome](docs/web.png) | ![Stretch demo](docs/stretch.png) |
 | **Touch controls** (phone-sized browser, two fingers: run + jump) | **RigidBody2D** (the `physics` example after Space blasted the pyramid) |
@@ -40,6 +40,9 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   instanced inside other scenes, and a live tree can be saved back with `PackedScene::pack`.
   Scripts are referenced by name, and scripts read per-node settings with `ctx.meta_f32("speed",
   …)`. Typos in field names are reported as errors instead of being silently ignored
+- **Scene editor** for Linux, Windows and macOS: scene tree, zoomable view, properties, undo and
+  a Run button. It is an RGE application itself, and keeps the comments and layout of your files.
+  See [Scene editor](#scene-editor)
 - **Particles**: `CPUParticles2D` follows Godot's emission timing (`amount`, `lifetime`,
   `explosiveness`, `one_shot`). Particles can be emitted from a point, circle, rectangle or ring,
   and have spread, gravity, damping, spin, and a color and size ramp over their lifetime. One-shot
@@ -346,6 +349,66 @@ let level = tree.load_scene(tree.root(), "level.ron")?;
 // ...later, write the live tree back to disk:
 PackedScene::pack(&tree, level, "scenes").unwrap().save("saved.ron")?;
 ```
+
+### Scene editor
+
+```bash
+cargo run -p rge_editor                                            # or with a scene:
+cargo run -p rge_editor -- crates/rge/examples/scenes/level.ron
+```
+
+![Scene editor](docs/editor.png)
+
+It opens and saves the same `.ron` files that games load with `load_scene`. The scene in it is a
+picture: no physics, animations, sounds or scripts run while you edit.
+
+- **Scene tree** (left): add, delete, rename (F2 or a double click) and drag nodes to reorder them
+  or give them another parent. A node stays where it is on the screen then; hold Alt to keep its
+  numbers instead. The eye hides a node. Node paths in signal connections, joints and animations
+  follow renamed and moved nodes.
+- **View** (middle): click to select, click again for the node below, drag to move, drag from an
+  empty place to select what is inside a rectangle. The wheel zooms, the middle button or Space
+  and a drag pans. *Lights* off shows night scenes in full color, *Shapes* shows collision shapes.
+- **Properties** (right): values in the file are bright, defaults are dimmed, × goes back to the
+  default. Enter or leaving a field takes the value over; one that cannot be used turns red and
+  leaves the scene as it is. Lists, shapes and everything without a field of its own are edited as
+  RON text.
+- **Files stay yours**: only the text of what you change is replaced. Comments, layout, unknown
+  scripts, metadata and missing files stay as they are, and undoing everything gives the same
+  bytes again. A failed save leaves the old file alone, changes by other programs are noticed, and
+  unsaved work is offered again after a crash.
+- **Run** (F5) saves the scene and starts it in a process of its own; what it prints is shown
+  below the view. Scripts are in your game's program, so tell the editor in *Setup* how to start
+  it, once per project (the nearest folder with a `Cargo.toml`). The path of the scene replaces
+  `{scene}` in the command and is in the variable `RGE_SCENE`:
+
+  ```text
+  cargo run -- {scene}
+  cargo run -p rge --example scene_file
+  ```
+
+  ```rust
+  let scene = std::env::var("RGE_SCENE").unwrap_or("scenes/level.ron".into());
+  ```
+
+  Without a command the scene is shown without its scripts.
+
+| Keys (Cmd instead of Ctrl on a Mac) | |
+|---|---|
+| Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S | New, open, save, save as |
+| Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo |
+| Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+D | Cut, copy, paste (nodes are text on the clipboard), duplicate |
+| Ctrl+Shift+A, F2, Delete | Add a node, rename, delete |
+| Alt+Up, Alt+Down | Move among the siblings |
+| Arrows, with Shift | Move by 1, or by a step of the grid |
+| Shift or Ctrl and a click | Select more nodes |
+| F, Shift+F, Ctrl+0, G | Show the selection, show all, 100 %, snap to the grid |
+| F5, F8, Esc | Run, stop, cancel or select nothing |
+
+Not there yet: handles to turn, scale and resize; changing several nodes' properties at once;
+editing the inside of an instance in place (*Open scene* opens its file); a color picker; signals
+other than as text; painting tile maps; editing animations and scripts. Copies of joints and
+other nodes with paths still point to the original nodes.
 
 ### Stretch modes (multiple resolutions)
 
@@ -1206,6 +1269,7 @@ impl Script for Main {
 | `rge_core`   | Scene tree, nodes, scripts, signals, input, areas, text layout, animation and the audio API. No GPU or audio device needed |
 | `rge_render` | wgpu renderer that turns a `DrawList` into instanced draw calls, with separate world and screen projections |
 | `rge`        | Window and main loop (winit), audio playback (kira), plus re-exports. This is the crate games use. Natively and in the browser |
+| `rge_editor` | The scene editor, an application made with `rge`. Games do not depend on it |
 
 How a frame runs:
 
@@ -1273,7 +1337,8 @@ handler never runs while another script is mutably borrowed.
 - [x] iOS (app bundle, simulator in CI, touch, on-screen keyboard, safe area)
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
-- [ ] An editor
+- [x] A scene editor
+- [ ] Tile map, animation and script editing in the editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -1302,6 +1367,7 @@ Desteklenenler:
 - F3/F4 hata ayıklama katmanı
 - Alttan geçilebilen platformlar
 - `.ron` sahne dosyaları: Godot'daki `.tscn` gibi; seviyeler kod yazmadan düzenlenebilir
+- Sahne editörü (Linux, Windows, macOS): `cargo run -p rge_editor` ile açılır ve kendisi de RGE ile yazılmıştır. Sahne ağacı, yakınlaştırılabilen görünüm, özellik paneli, geri al/yinele ve sahneyi çalıştırma düğmesi vardır; dosyalardaki yorumları ve düzeni korur
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
