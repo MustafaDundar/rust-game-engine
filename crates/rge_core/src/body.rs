@@ -2,9 +2,11 @@
 
 use glam::{Affine2, Vec2};
 
+use crate::boxes::Bounds;
 use crate::lists::Tag;
 use crate::physics::{WorldShape, penetration, sweep};
-use crate::{NodeId, NodeKind, SceneTree, Shape2D};
+use crate::space2d::Rank;
+use crate::{NodeData, NodeId, NodeKind, SceneTree, Shape2D};
 
 /// How `move_and_slide` interprets collisions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -170,86 +172,82 @@ enum Surface {
     Ceiling,
 }
 
+/// The solid shapes around a moving body.
+struct Near {
+    /// In the order they are compared in: of equal hits, the first one counts.
+    /// The last value tells one-way platforms.
+    solids: Vec<(Rank, NodeId, WorldShape, bool)>,
+    /// Where none is missing.
+    region: Bounds,
+}
+
 impl SceneTree {
-    /// Solid shapes a body with `mask` can hit, excluding `except`, with their one-way flag.
-    fn solids(&self, mask: u32, except: NodeId) -> Vec<(NodeId, WorldShape, bool)> {
-        let kinds = [
-            Tag::TileMapLayer,
-            Tag::StaticBody2D,
-            Tag::CharacterBody2D,
-            Tag::RigidBody2D,
-        ];
-        self.nodes_of(kinds)
-            .iter()
-            .copied()
-            .filter(|&id| id != except)
-            .filter_map(|id| {
-                let n = self.node(id)?;
-                if !n.is_ready || n.queued_for_free {
-                    return None;
-                }
-                if let NodeKind::TileMapLayer(t) = &n.kind {
-                    if !t.collision_enabled || t.collision_layer & mask == 0 {
-                        return None;
-                    }
-                    let g = self.global_transform(id);
-                    return Some(
-                        t.colliders()
-                            .iter()
-                            .map(|c| {
-                                let (a, b) = (g.transform_point2(c.min), g.transform_point2(c.max));
-                                (
-                                    id,
-                                    WorldShape::Rect {
-                                        min: a.min(b),
-                                        max: a.max(b),
-                                    },
-                                    c.one_way,
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    );
-                }
-                let (shape, layer, one_way) = match &n.kind {
-                    NodeKind::StaticBody2D {
-                        shape,
-                        collision_layer,
-                        one_way,
-                    } => (*shape, *collision_layer, *one_way),
-                    NodeKind::CharacterBody2D(b) => (b.shape, b.collision_layer, false),
-                    // Characters can stand on and bump into rigid bodies.
-                    NodeKind::RigidBody2D(b) => {
-                        return (b.collision_layer & mask != 0).then(|| {
-                            vec![(
-                                id,
-                                WorldShape::new(b.shape, &self.global_transform(id)),
-                                false,
-                            )]
-                        });
-                    }
-                    _ => return None,
-                };
-                (layer & mask != 0).then(|| {
-                    let mut v = Vec::new();
-                    if !shape.is_empty() {
-                        v.push((
-                            id,
-                            WorldShape::new(shape, &self.global_transform(id)),
-                            one_way,
-                        ));
-                    }
-                    if matches!(n.kind, NodeKind::StaticBody2D { .. }) {
-                        v.extend(
-                            self.polygon_pieces(id)
-                                .into_iter()
-                                .map(|s| (id, s, one_way)),
-                        );
-                    }
-                    v
-                })
-            })
-            .flatten()
-            .collect()
+    /// The solid shapes in `region` that a body with `mask` can hit, excluding
+    /// `except`.
+    fn solids_near(&self, mask: u32, except: NodeId, region: Bounds) -> Near {
+        #[cfg(test)]
+        let region = match self.space.borrow().everything {
+            true => Bounds::EVERYWHERE,
+            false => region,
+        };
+        let mut solids = Vec::new();
+        let misses = |b: &Bounds| region.is_apart(b);
+        let is_active = |n: &NodeData| n.is_ready && !n.queued_for_free;
+        for &id in self.nodes_of(Tag::TileMapLayer).iter() {
+            if let Some(n) = self.node(id).filter(|n| is_active(n) && id != except)
+                && let NodeKind::TileMapLayer(t) = &n.kind
+                && t.collision_enabled
+                && t.collision_layer & mask != 0
+            {
+                let g = self.global_transform(id);
+                self.tiles_near((id, t, &g), misses, |found, c, shape| {
+                    solids.push((self.rank_of(&found), id, shape, c.one_way));
+                });
+            }
+        }
+        self.near(misses, |found| {
+            let id = found.collider;
+            let Some(n) = self.node(id).filter(|n| is_active(n) && id != except) else {
+                return;
+            };
+            let (shape, layer, one_way) = match &n.kind {
+                NodeKind::StaticBody2D {
+                    shape,
+                    collision_layer,
+                    one_way,
+                } => (*shape, *collision_layer, *one_way),
+                NodeKind::CharacterBody2D(b) => (b.shape, b.collision_layer, false),
+                // Characters can stand on and bump into rigid bodies.
+                NodeKind::RigidBody2D(b) => (b.shape, b.collision_layer, false),
+                _ => return,
+            };
+            if layer & mask == 0 {
+                return;
+            }
+            let may_be_empty = matches!(n.kind, NodeKind::RigidBody2D(_));
+            let shape = match found.polygon {
+                Some(polygon) => self.polygon_piece(polygon, found.piece),
+                None if shape.is_empty() && !may_be_empty => None,
+                None => Some(WorldShape::new(shape, &self.global_transform(id))),
+            };
+            if let Some(shape) = shape {
+                solids.push((self.rank_of(&found), id, shape, one_way));
+            }
+        });
+        solids.sort_unstable_by_key(|&(rank, ..)| rank);
+        Near { solids, region }
+    }
+
+    /// Checks that nothing that is not in the list would be hit.
+    #[cfg(test)]
+    fn check_left_out(&self, near: &Near, body: (u32, NodeId), hits: impl Fn(&WorldShape) -> bool) {
+        self.check_answer(|| {
+            let all = self.solids_near(body.0, body.1, Bounds::EVERYWHERE);
+            for (rank, id, solid, _) in all.solids {
+                let is_known = near.solids.iter().any(|s| s.0 == rank);
+                assert!(is_known || !hits(&solid), "{} left out", self.path_of(id));
+            }
+        });
     }
 
     /// Moves a `CharacterBody2D` by its `velocity * delta`, sliding along what it
@@ -262,7 +260,6 @@ impl SceneTree {
         };
         let mut body = (**body).clone();
         let global = self.global_transform(id);
-        let solids = self.solids(body.collision_mask, id);
         let shape = body.shape;
         let shape_at = |pos: Vec2| {
             WorldShape::unrotated(
@@ -298,40 +295,71 @@ impl SceneTree {
         // 1. Get out of anything we already overlap (e.g. a platform moved into us).
         //    One-way platforms only push up, and only if we are barely inside them;
         //    deeper means we are jumping through from below.
+        let mask = body.collision_mask;
+        let mut motion = body.velocity * delta;
+        // With room for all of the motion, so that this is mostly asked once.
+        let room = 1.01 * motion.length() + body.floor_snap_length + body.safe_margin + 8.0;
+        let near_to = |needed: Bounds| self.solids_near(mask, id, needed.grow(room.max(8.0)));
+        let mut me = shape_at(pos);
+        let mut near = near_to(me.reach_along(Vec2::ZERO));
         for _ in 0..4 {
             let mut pushed = false;
-            self.totals.add_pairs(solids.len());
-            for (_, solid, one_way) in &solids {
-                if let Some((n, depth)) = penetration(&shape_at(pos), solid) {
-                    if *one_way && !(one_way_ok(n) && depth <= ONE_WAY_MARGIN + body.safe_margin) {
-                        continue;
-                    }
-                    pos += n * (depth + 0.001);
-                    pushed = true;
+            let (mut next, mut tested) = (0, 0);
+            #[cfg(test)]
+            self.check_left_out(&near, (mask, id), |s| penetration(&me, s).is_some());
+            while let Some(&(rank, _, solid, one_way)) = near.solids.get(next) {
+                next += 1;
+                tested += 1;
+                let Some((n, depth)) = penetration(&me, &solid) else {
+                    continue;
+                };
+                if one_way && !(one_way_ok(n) && depth <= ONE_WAY_MARGIN + body.safe_margin) {
+                    continue;
                 }
+                pos += n * (depth + 0.001);
+                pushed = true;
+                me = shape_at(pos);
+                let needed = me.reach_along(Vec2::ZERO);
+                if !near.region.contains(&needed) {
+                    // Go on with the first one after this.
+                    near = near_to(needed);
+                    next = near.solids.partition_point(|s| s.0 <= rank);
+                }
+                #[cfg(test)]
+                self.check_left_out(&near, (mask, id), |s| penetration(&me, s).is_some());
             }
+            self.totals.add_pairs(tested);
             if !pushed {
                 break;
             }
         }
 
-        // 2. Move, sliding along each surface we hit.
-        let mut motion = body.velocity * delta;
-        for _ in 0..body.max_slides.max(1) {
-            if motion.length_squared() < 1e-10 {
-                break;
-            }
+        // The first solid that the body hits on its way from `pos`.
+        let mut first_hit = |pos: Vec2, motion: Vec2| {
             let me = shape_at(pos);
-            self.totals.add_pairs(solids.len());
-            let first = solids
+            let needed = me.reach_along(motion);
+            if !near.region.contains(&needed) {
+                near = near_to(needed);
+            }
+            #[cfg(test)]
+            self.check_left_out(&near, (mask, id), |s| sweep(&me, motion, s).is_some());
+            self.totals.add_pairs(near.solids.len());
+            near.solids
                 .iter()
-                .filter_map(|(sid, solid, one_way)| {
+                .filter_map(|(_, sid, solid, one_way)| {
                     sweep(&me, motion, solid)
                         .filter(|h| !one_way || one_way_ok(h.normal))
                         .map(|h| (*sid, h))
                 })
-                .min_by(|a, b| a.1.toi.total_cmp(&b.1.toi));
-            let Some((collider, hit)) = first else {
+                .min_by(|a, b| a.1.toi.total_cmp(&b.1.toi))
+        };
+
+        // 2. Move, sliding along each surface we hit.
+        for _ in 0..body.max_slides.max(1) {
+            if motion.length_squared() < 1e-10 {
+                break;
+            }
+            let Some((collider, hit)) = first_hit(pos, motion) else {
                 pos += motion;
                 break;
             };
@@ -402,17 +430,7 @@ impl SceneTree {
             && body.floor_snap_length > 0.0
         {
             let snap = -up * (body.floor_snap_length + body.safe_margin);
-            let me = shape_at(pos);
-            self.totals.add_pairs(solids.len());
-            let first = solids
-                .iter()
-                .filter_map(|(sid, solid, one_way)| {
-                    sweep(&me, snap, solid)
-                        .filter(|h| !one_way || one_way_ok(h.normal))
-                        .map(|h| (*sid, h))
-                })
-                .min_by(|a, b| a.1.toi.total_cmp(&b.1.toi));
-            if let Some((sid, hit)) = first
+            if let Some((sid, hit)) = first_hit(pos, snap)
                 && body.classify(hit.normal) == Surface::Floor
             {
                 snapped_to = Some(sid);
@@ -508,6 +526,95 @@ impl SceneTree {
         match self.node_mut(id).map(|n| &mut n.kind) {
             Some(NodeKind::CharacterBody2D(b)) => Some(b),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Counters, Node, vec2};
+
+    /// A rectangle: its size, and where it is.
+    type Block = (Vec2, Vec2);
+
+    /// Slides a square of 10 px from the origin, once with boxes and once
+    /// without, which must give the same.
+    fn slide(blocks: &[Block], velocity: Vec2) -> (Vec2, Vec<String>, Counters) {
+        let [with_boxes, with_everything] = [false, true].map(|everything| {
+            let mut tree = SceneTree::new();
+            tree.space.borrow_mut().everything = everything;
+            tree.space.borrow_mut().is_checked = !everything;
+            let root = tree.root();
+            for (i, &(size, at)) in blocks.iter().enumerate() {
+                let block = Node::static_body(i.to_string(), Shape2D::Rect { size });
+                tree.add_child(root, block.with_position(at));
+            }
+            let size = Vec2::splat(10.0);
+            let mut body = CharacterBody::new(Shape2D::Rect { size });
+            body.velocity = velocity;
+            let kind = NodeKind::CharacterBody2D(Box::new(body));
+            let id = tree.add_child(root, Node::new("Body", kind));
+            tree.flush_ready();
+            let before = tree.counters();
+            tree.move_and_slide(id, 1.0);
+            let work = tree.counters().since(before);
+            let hits = tree.body_mut(id).unwrap().collisions.clone();
+            let hits = hits
+                .iter()
+                .map(|c| tree.node(c.collider).unwrap().name.clone());
+            (tree.global_transform(id).translation, hits.collect(), work)
+        });
+        let short = |(at, hits, _): &(Vec2, Vec<String>, Counters)| format!("{at:?} {hits:?}");
+        assert_eq!(short(&with_boxes), short(&with_everything));
+        with_boxes
+    }
+
+    fn far_away(count: usize) -> Vec<Block> {
+        let at = |i: usize| vec2(5000.0 + 50.0 * (i % 20) as f32, 50.0 * (i / 20) as f32);
+        (0..count).map(|i| (Vec2::splat(20.0), at(i))).collect()
+    }
+
+    /// Each overlap pushes by up to the size of the body, so that a heap pushes
+    /// it far beyond where it asked first, which is 8 px around it.
+    #[test]
+    fn a_body_pushed_out_of_a_heap_meets_what_is_there() {
+        let mut seed = 1u32;
+        let mut below = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 8) % n) as f32
+        };
+        let mut far = 0;
+        for _ in 0..1000 {
+            let mut block = |_| {
+                let at = vec2(below(100) - 50.0, below(100) - 50.0);
+                (vec2(4.0 + below(40), 4.0 + below(40)), at)
+            };
+            let blocks: Vec<Block> = (0..30).map(&mut block).collect();
+            let (at, ..) = slide(&blocks, Vec2::ZERO);
+            far += usize::from(at.length() > 30.0);
+        }
+        assert!(far > 20, "{far} went far");
+    }
+
+    #[test]
+    fn a_fast_body_stops_at_the_first_wall() {
+        let mut blocks = far_away(1000);
+        blocks.push((vec2(1.0, 100.0), vec2(3000.0, 0.0)));
+        let (at, hits, _) = slide(&blocks, vec2(1e6, 0.0));
+        assert_eq!(hits, ["1000"]);
+        assert!((at.x - 2994.5).abs() < 1.0, "{at}");
+    }
+
+    #[test]
+    fn velocities_that_are_no_numbers_ask_for_everything_once() {
+        let blocks = far_away(1000);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for velocity in [vec2(bad, 1.0), vec2(1.0, bad), Vec2::splat(bad)] {
+                let (.., work) = slide(&blocks, velocity);
+                // Going through all boxes and their blocks looks at 1145.
+                assert!(work.boxes_tested < 1500, "{velocity}: {work:?}");
+            }
         }
     }
 }

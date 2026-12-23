@@ -238,7 +238,10 @@ impl SceneTree {
         let line = Segment::new(query.from, query.to);
         let hit = self.first_hit(query, |b| line.misses(b));
         #[cfg(test)]
-        self.compare_unless_everything(&hit, || self.first_hit(query, |_| false));
+        self.check_answer(|| {
+            let all = self.first_hit(query, |_| false);
+            assert_eq!(format!("{hit:?}"), format!("{all:?}"));
+        });
         hit
     }
 
@@ -284,7 +287,7 @@ impl SceneTree {
         let near = near.grow(near.slack());
         let found = self.all_at(point, collision_mask, |b| near.is_apart(b));
         #[cfg(test)]
-        self.compare_unless_everything(&found, || self.all_at(point, collision_mask, |_| false));
+        self.check_answer(|| assert_eq!(found, self.all_at(point, collision_mask, |_| false)));
         found
     }
 
