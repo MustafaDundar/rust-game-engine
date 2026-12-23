@@ -378,3 +378,27 @@ fn slides_and_rays_do_not_walk_up_for_each_body() {
         );
     }
 }
+
+#[test]
+fn asking_for_the_own_position_is_no_change() {
+    struct Asks(bool);
+    impl Script for Asks {
+        fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
+            if self.0 {
+                assert_eq!(ctx.position(), Vec2::ZERO);
+                assert_eq!(ctx.global_position(), Vec2::ZERO);
+            }
+        }
+    }
+    let [quiet, asking] = [false, true].map(|asks| {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        for i in 0..100 {
+            tree.add_child(root, Node::node2d(format!("N{i}")).with_script(Asks(asks)));
+        }
+        frame(&mut tree);
+        frame(&mut tree)
+    });
+    assert_eq!(quiet, asking);
+    assert_eq!(asking.transforms_updated, 0);
+}

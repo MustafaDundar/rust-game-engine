@@ -49,7 +49,12 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn position(&mut self) -> Vec2 {
-        self.node().transform.position
+        // Not `self.node()`, which notes a change.
+        self.tree
+            .node(self.id)
+            .expect("a script's own node is alive while its callback runs")
+            .transform
+            .position
     }
 
     pub fn set_position(&mut self, position: Vec2) {
