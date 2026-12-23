@@ -20,7 +20,7 @@ use glam::Vec2;
 
 use crate::ui::{word_at, word_left, word_right};
 use crate::{Color, FontId, Fonts, Key, MouseButton, NodeId, NodeKind, SceneTree, TextEvent};
-use crate::{StyleBox, Variant};
+use crate::{PlacedGlyph, StyleBox, Variant};
 
 /// Whether long lines wrap (Godot's `TextEdit.LineWrappingMode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -262,7 +262,7 @@ pub(crate) struct Piece {
     pub(crate) size: Vec2,
     pub(crate) color: Color,
     /// Set for glyphs: their place in the font atlas.
-    pub(crate) uv: Option<[f32; 4]>,
+    pub(crate) glyph: Option<PlacedGlyph>,
     clip: Clip,
 }
 
@@ -276,11 +276,12 @@ impl Piece {
             return None;
         }
         if (a, b) != (self.offset, end) {
-            if let Some([u0, v0, u1, v1]) = self.uv {
+            if let Some(g) = &mut self.glyph {
+                let [u0, v0, u1, v1] = g.uv;
                 let (from, to) = (Vec2::new(u0, v0), Vec2::new(u1, v1));
                 let uv = |p: Vec2| from + (to - from) * (p - self.offset) / self.size;
                 let (from, to) = (uv(a), uv(b));
-                self.uv = Some([from.x, from.y, to.x, to.y]);
+                g.uv = [from.x, from.y, to.x, to.y];
             }
             (self.offset, self.size) = (a, b - a);
         }
@@ -488,7 +489,7 @@ fn layout_line(chars: &[char], fonts: &mut Fonts, key: &LayoutKey, generation: u
 }
 
 /// Adds a character's quad with the pen at `pen` (on the baseline), on whole
-/// screen pixels.
+/// screen pixels (MSDF fonts anywhere, so that they zoom smoothly).
 fn push_glyph(
     out: &mut Vec<Piece>,
     fonts: &mut Fonts,
@@ -499,11 +500,15 @@ fn push_glyph(
     clip: Clip,
 ) {
     if let (_, Some(q)) = fonts.char_glyph(font, c, size, oversample) {
+        let mut offset = pen + q.position;
+        if !fonts.is_msdf(font) {
+            offset = (offset * oversample).round() / oversample;
+        }
         out.push(Piece {
-            offset: ((pen + q.position) * oversample).round() / oversample,
+            offset,
             size: q.size,
             color,
-            uv: Some(q.uv),
+            glyph: Some(q),
             clip,
         });
     }
@@ -1522,7 +1527,11 @@ impl TextEdit {
 
     /// Measures the lines in view and some of the others.
     fn prepare(&mut self, fonts: &mut Fonts) {
-        let size = self.font_size.round().max(1.0);
+        let size = if fonts.is_msdf(self.font) {
+            self.font_size.max(1.0)
+        } else {
+            self.font_size.round().max(1.0)
+        };
         let c = &mut self.cache;
         c.row_height = (fonts.line_height(self.font, size) + self.line_spacing)
             .round()
@@ -1652,6 +1661,8 @@ impl TextEdit {
         } = self.view();
         let k = oversample.clamp(0.25, 8.0);
         let face = (self.font, self.font_size, k);
+        let msdf = fonts.is_msdf(self.font);
+        let snap = |x: f32| if msdf { x } else { x.round() };
         let row_height = self.cache.row_height;
         let baseline = (self.line_spacing * 0.5 + self.cache.ascent).round();
         let mut back = Vec::new();
@@ -1660,7 +1671,7 @@ impl TextEdit {
             offset,
             size,
             color,
-            uv: None,
+            glyph: None,
             clip,
         };
 
@@ -1731,7 +1742,7 @@ impl TextEdit {
                         .max(4.0)
                         .min(row_height);
                     caret = Some(rect(
-                        Vec2::new((left + x).round(), y + ((row_height - h) * 0.5).round()),
+                        Vec2::new(snap(left + x), y + ((row_height - h) * 0.5).round()),
                         Vec2::new(CARET_WIDTH, h),
                         self.caret_color,
                         Clip::Text,
@@ -1770,7 +1781,7 @@ impl TextEdit {
                         // The line break shows as a bit of space.
                         x1 += (self.font_size * 0.35).round();
                     }
-                    let (x0, x1) = ((left + x0).round(), (left + x1).round());
+                    let (x0, x1) = (snap(left + x0), snap(left + x1));
                     back.push(rect(
                         Vec2::new(x0, y),
                         Vec2::new(x1 - x0, row_height),

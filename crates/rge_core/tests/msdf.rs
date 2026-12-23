@@ -328,6 +328,27 @@ fn every_text_path_draws_with_fields() {
     tree.queue_free(button);
     tree.queue_free(edit);
 
+    // A text edit (in part outside its box) and a tree with a title.
+    let notes = Node::text_edit("N", "", vec2(60.0, 40.0)).with_font(msdf);
+    let notes = tree.add_child(root, notes);
+    tree.set_text_edit_text(notes, "a\tb wide line");
+    let items = Node::tree("I", vec2(100.0, 80.0)).with_font(msdf);
+    let items = tree.add_child(
+        root,
+        items.with_tree(|t| {
+            t.column_titles_visible = true;
+            t.set_column_title(0, "xyz");
+            t.add_item(None, ["item"]);
+        }),
+    );
+    tree.process_step(1.0 / 60.0);
+    let drawn = msdf_items(&mut tree);
+    // "abwideline" is cut at the edge of the box; the tree draws 7 letters.
+    assert!(drawn.len() > 9 && drawn.len() < 17, "{}", drawn.len());
+    assert!(drawn.iter().all(|i| i.texture != TextureId::WHITE));
+    tree.queue_free(notes);
+    tree.queue_free(items);
+
     // A theme's font, and sizes that follow it.
     let mut theme = Theme::new();
     theme.set_default_font(Some(msdf));
@@ -398,6 +419,10 @@ fn scene_files_can_ask_for_msdf() {
         r#"(name: "H", type: "ItemList", items: ["x"], font: "f.ttf", msdf: true)"#,
         r#"(name: "I", type: "ProgressBar", msdf: true)"#,
         r#"(name: "J", type: "TouchScreenButton", text: "x", shape: Circle(radius: 9), msdf: true)"#,
+        r#"(name: "K", type: "TextEdit", text: "x", msdf: true)"#,
+        r#"(name: "L", type: "Tree", msdf: true)"#,
+        // Only the column titles.
+        r#"(name: "M", type: "Tree", title_msdf: true)"#,
     ];
     let source = format!("(name: \"Root\", children: [{}])", nodes.join(", "));
     let msdf_of = |tree: &SceneTree, root: NodeId, name: &str| {
@@ -406,6 +431,15 @@ fn scene_files_can_ask_for_msdf() {
             NodeKind::Label { font, .. } => *font,
             NodeKind::Button(b) => b.font,
             NodeKind::LineEdit(e) => e.font,
+            NodeKind::TextEdit(e) => e.font,
+            NodeKind::Tree(t) if name == "M" => {
+                assert!(!tree.fonts.is_msdf(t.font));
+                t.title_font
+            }
+            NodeKind::Tree(t) => {
+                assert!(!tree.fonts.is_msdf(t.title_font));
+                t.font
+            }
             NodeKind::RichTextLabel(l) => l.font,
             NodeKind::OptionButton(o) => o.font,
             NodeKind::ItemList(l) => l.font,
@@ -421,7 +455,7 @@ fn scene_files_can_ask_for_msdf() {
     let mut root = tree.instantiate_scene(tree.root(), &scene).unwrap();
     // As written, then packed, saved as text and loaded again.
     for _ in 0..2 {
-        for name in ["A", "D", "E", "F", "G", "I", "J"] {
+        for name in ["A", "D", "E", "F", "G", "I", "J", "K", "L", "M"] {
             assert_eq!(msdf_of(&tree, root, name), (true, false), "{name}");
         }
         for name in ["B", "H"] {
@@ -432,7 +466,7 @@ fn scene_files_can_ask_for_msdf() {
             .unwrap()
             .to_ron()
             .unwrap();
-        assert_eq!(text.matches("msdf: true").count(), 9, "{text}");
+        assert_eq!(text.matches("msdf: true").count(), 12, "{text}");
         let again = PackedScene::parse(&text, &dir).unwrap();
         tree = SceneTree::new();
         root = tree.instantiate_scene(tree.root(), &again).unwrap();

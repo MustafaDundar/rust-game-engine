@@ -8,7 +8,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 `process` / `physics_process` callbacks, and connect nodes with **signals**.
 
 **Try it in the browser:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
-(15 demos, built and published by CI on every push).
+(17 demos, built and published by CI on every push).
 
 | Tilemap (auto-tiled terrain, painted with the mouse, hot reloaded) | Debug overlay: F3 stats, F4 collision shapes |
 |---|---|
@@ -901,7 +901,7 @@ zooms in or its node is scaled. `Fonts::msdf` returns a variant of a font that d
 fields instead, like Godot's `multichannel_signed_distance_field` import option: edges and corners
 stay sharp at any zoom, rotation or stretch, and one small picture of each glyph serves every size.
 The variant works wherever a font does (`Label`, `Button`, `LineEdit`, `RichTextLabel` with its
-effects, `TabContainer` titles, themes) and measures like the original, which stays available for
+effects, `Tree`, `TextEdit`, `TabContainer` titles, themes) and measures like the original, which stays available for
 the HUD: plain text at its own size is a little crisper there, as its glyphs sit on whole pixels.
 Any node with a `font` in a scene file, and theme files, can say `msdf: true`. A `[outline_size]`
 comes from the distances too, up to 0.6 times the font size: round, without gaps, and one quad per
@@ -1265,7 +1265,7 @@ handler never runs while another script is mutably borrowed.
 - [x] Materials: custom WGSL fragment shaders with uniforms, Godot's blend and light modes
 - [x] Themes: Godot-style `Theme`, type variations, overrides, `StyleBoxFlat`
 - [x] `Tree` (columns, check boxes, editing in place) and `TextEdit` (selection, undo, word wrap)
-- [ ] Crisp zoomed text (SDF fonts)
+- [x] Crisp zoomed text (MSDF fonts)
 - [x] Web (WASM): WebGPU with a WebGL2 fallback, embedded files
 - [x] Android (APK, touch, back button, suspend/resume)
 - [x] Save data (`user://`, `ConfigFile`, serde helpers)
@@ -1284,7 +1284,7 @@ düğümlerden (node) oluşan bir sahne ağacıyla kurulur. Düğümlere `ready`
 `physics_process` çağrıları alan script'ler eklenir, düğümler birbiriyle sinyallerle konuşur.
 
 **Tarayıcıda dene:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
-(15 demo; her güncellemede CI tarafından otomatik yayınlanır).
+(17 demo; her güncellemede CI tarafından otomatik yayınlanır).
 
 Desteklenenler:
 
@@ -1320,6 +1320,7 @@ Desteklenenler:
 - Godot'daki gibi `RichTextLabel`: BBCode ile renkli, kalın, eğik, altı çizili yazı; dalga, sallanma, gökkuşağı, nabız, solma efektleri; daktilo gibi harf harf gösterme; tıklanabilir seçenekler (`dialogue` örneği: NPC konuşması)
 - Arayüz: kaydırılabilir liste (ScrollContainer: tekerlek, sürükleme, savurma, kaydırma çubuğu), açılır seçim kutusu (OptionButton), sekmeler (TabContainer), seçilebilir liste (ItemList: tekli, çoklu ve aç/kapa seçim, çift tıklama), VBox/HBox/Margin/Center/Panel konteynerleri, kaydırıcı (HSlider), onay kutusu (CheckBox), anahtar (CheckButton), metin kutusu (LineEdit — Türkçe harfler, Android ve mobil tarayıcıda ekran klavyesi, metin seçme, kopyala/kes/yapıştır), ilerleme çubuğu (ProgressBar), klavye/gamepad ile menüde gezinme
 - Godot'daki gibi `Tree`: iç içe açılıp kapanan, sütunlu liste (onay kutuları, simgeler, yerinde düzenleme, 10 000 öğe) ve `TextEdit`: çok satırlı yazı alanı (geri al/yinele, seçme, sözcük kaydırma, satır numaraları) — `notebook` örneği: sayfaları iç içe duran, kendini kaydeden not defteri
+- Yakınlaştırınca bulanıklaşmayan yazı: MSDF fontlar (`Fonts::msdf`, sahne dosyalarında ve temalarda `msdf: true`); etiketler, düğmeler, zengin metin, `Tree` ve `TextEdit` dahil bütün yazılarda çalışır — `star_map` örneği: yakınlaştırılabilen yıldız haritası
 - 2D ışıklandırma: Godot'daki gibi `CanvasModulate` ile gece karanlığı, `PointLight2D` ile meşale, ay ışığı ve fener; ışıklar animasyonla titreşebilir; `LightOccluder2D` ile gölgeler (kasalar, platformlar duvara gölge düşürür), Godot'daki gibi yumuşak gölge kenarları (PCF) ve ışığı engelleyen tile'lar (tilemap örneğinde N ile gece modu); normal map'ler (tuğlalar ve kalkanlar ışığa göre kabartmalı görünür, yükseklik haritasından normal map üretme) ve güneş gibi `DirectionalLight2D` ile uzun gölgeler — `lights` örneği
 - Ses veriyolları (Master/Music/SFX), döngülü müzik, ses düzeyi ve sessize alma
 - Kayıt sistemi: Godot'daki gibi `user://` klasörü ve `ConfigFile`; masaüstü, Android, iOS ve web'de çalışır
@@ -1342,6 +1343,7 @@ cargo run --example platformer
 cargo run --example stretch
 cargo run --example ui
 cargo run --example notebook
+cargo run --example star_map
 cargo run --example dialogue
 cargo run --example pathfinding
 cargo run --example shaders
