@@ -441,7 +441,12 @@ pub(crate) const FOCUSABLE: [Tag; 8] = [
 impl SceneTree {
     /// Lays out every container (called once per frame before transforms).
     pub(crate) fn update_layout(&mut self) {
-        let containers: Vec<NodeId> = self.nodes_of(Tag::Container).to_vec();
+        let containers: Vec<NodeId> = self
+            .nodes_of(Tag::Container)
+            .iter()
+            .copied()
+            .filter(|&id| matches!(self.node(id).map(|n| &n.kind), Some(NodeKind::Container(_))))
+            .collect();
         for &id in &containers {
             if self.tab_container(id).is_some() {
                 self.sync_tab_pages(id);

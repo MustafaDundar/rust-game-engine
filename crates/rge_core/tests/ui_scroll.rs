@@ -166,6 +166,41 @@ fn dragging_scrolls_flings_and_never_clicks() {
 }
 
 #[test]
+fn dragging_in_a_field_does_not_scroll() {
+    let fields = [
+        ("Slider", Node::hslider("Field", 0.0, 10.0, 5.0, 180.0)),
+        ("LineEdit", Node::line_edit("Field", "", vec2(180.0, 40.0))),
+        ("TextEdit", Node::text_edit("Field", "", vec2(180.0, 40.0))),
+        (
+            "ColorRect",
+            Node::rect("Field", vec2(180.0, 40.0), Color::WHITE),
+        ),
+    ];
+    for (kind, field) in fields {
+        let more = Node::rect("More", vec2(180.0, 400.0), Color::WHITE);
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let ui = tree.add_child(root, Node::canvas_layer("UI", 1));
+        let content = Node::vbox("List").with_children([field, more]);
+        let scroll = Node::scroll_container("Scroll", vec2(200.0, 200.0));
+        let scroll = tree.add_child(ui, scroll.with_child(content));
+        frame(&mut tree);
+        let field = tree.get_node_from(scroll, "List/Field").unwrap();
+        let at = tree.global_transform(field).translation + vec2(20.0, 4.0);
+        tree.input.set_mouse_position(at);
+        tree.input.press(MouseButton::Left);
+        frame(&mut tree);
+        for k in 1..=5 {
+            let up = vec2(0.0, k as f32 * 10.0);
+            tree.input.set_mouse_position(at - up);
+            frame(&mut tree);
+        }
+        let scrolls = scroll_y(&tree, scroll) > 0.0;
+        assert_eq!(scrolls, kind == "ColorRect", "{kind}");
+    }
+}
+
+#[test]
 fn hidden_content_is_clipped_and_not_clickable() {
     let (mut tree, scroll, ids, log) = list();
     // B6 is at y = 50 + 6 * 44 = 314: below the view (50..250). Its screen

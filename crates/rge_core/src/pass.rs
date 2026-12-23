@@ -5,6 +5,8 @@
 //! are visited, so a script that another one attaches during the pass needs
 //! care: that node still has its turn, if it was active and comes later.
 
+use std::collections::BTreeMap;
+
 use crate::lists::Kinds;
 use crate::order::Order;
 use crate::{Ctx, NodeId, SceneTree, Script};
@@ -21,8 +23,8 @@ pub(crate) struct Pass {
     old_keys: Option<Vec<u64>>,
     /// The place of the node whose script runs.
     current: u64,
-    /// Nodes that got their first script in this pass and come later.
-    late: Vec<NodeId>,
+    /// Nodes that got their first script in this pass and come later, by place.
+    late: BTreeMap<u64, NodeId>,
 }
 
 impl Pass {
@@ -88,11 +90,10 @@ impl SceneTree {
         if !self.pass.running || !self.was_active(id) {
             return;
         }
-        let key = |id| self.pass.key(&self.order, id);
-        let own = key(id);
+        let own = self.pass.key(&self.order, id);
         if own > self.pass.current && own < Order::END_OF_TREE {
-            let at = self.pass.late.partition_point(|&l| key(l) < own);
-            self.pass.late.insert(at, id);
+            self.pass.late.insert(own, id);
+            self.totals.add_nodes(1);
         }
     }
 
@@ -119,18 +120,18 @@ impl SceneTree {
         let scripted = self.nodes_of(Kinds::SCRIPTED);
         let mut scripted = scripted.iter().copied().peekable();
         loop {
+            // Freed nodes have no place any more.
             while scripted.next_if(|&id| !self.is_alive(id)).is_some() {}
-            let key = |id| self.pass.key(&self.order, id);
-            let late = self.pass.late.first().copied();
-            let id = match (scripted.peek(), late) {
-                (Some(&next), Some(late)) if key(late) < key(next) => late,
-                (Some(&next), _) => next,
-                (None, Some(late)) => late,
-                (None, None) => break,
+            let next = scripted.peek();
+            let next = next.map(|&id| (self.pass.key(&self.order, id), id));
+            let late = self.pass.late.first_key_value().map(|(&k, &id)| (k, id));
+            let is_late = late.is_some_and(|(l, _)| next.is_none_or(|(n, _)| l < n));
+            let Some((place, id)) = (if is_late { late } else { next }) else {
+                break;
             };
-            self.pass.current = key(id);
-            if late == Some(id) {
-                self.pass.late.remove(0);
+            self.pass.current = place;
+            if is_late {
+                self.pass.late.pop_first();
             } else {
                 scripted.next();
             }
@@ -141,5 +142,48 @@ impl SceneTree {
         self.pass.running = false;
         self.pass.old_keys = None;
         self.pass.late.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::Node;
+
+    #[test]
+    fn new_scripts_have_their_turn_after_make_room() {
+        type Log = Rc<RefCell<Vec<String>>>;
+        struct Says(Log);
+        impl Script for Says {
+            fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
+                self.0.borrow_mut().push(ctx.name().to_owned());
+            }
+        }
+        /// Changes the key of every node, then gives some a script.
+        struct Starts(Log, Vec<NodeId>);
+        impl Script for Starts {
+            fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
+                let before = ctx.tree.order.keys();
+                ctx.tree.make_room();
+                assert!(ctx.tree.order.keys() != before);
+                for &id in &self.1 {
+                    ctx.tree.set_script(id, Says(self.0.clone()));
+                }
+            }
+        }
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let names = ["Passed", "Starts", "Early", "Last", "Later"];
+        let [passed, starts, early, last, later] =
+            names.map(|n| tree.add_child(root, Node::node2d(n)));
+        tree.flush_ready();
+        let log = Log::default();
+        tree.set_script(last, Says(log.clone()));
+        tree.set_script(starts, Starts(log.clone(), vec![later, passed, early]));
+        tree.process_step(0.1);
+        assert_eq!(*log.borrow(), ["Early", "Last", "Later"]);
     }
 }

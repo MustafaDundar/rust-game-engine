@@ -298,7 +298,7 @@ impl SceneTree {
             .nodes_of(Tag::ItemList)
             .iter()
             .copied()
-            .filter(|&id| self.is_visible_in_tree(id))
+            .filter(|&id| self.item_list(id).is_some() && self.is_visible_in_tree(id))
             .collect();
         for id in ids.into_iter().rev() {
             let mouse = if self.is_in_canvas_layer(id) {

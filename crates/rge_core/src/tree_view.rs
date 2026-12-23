@@ -2448,7 +2448,12 @@ impl SceneTree {
     /// Mouse wheel, clicks, scroll bars and hovering of trees (once per frame,
     /// after item lists: whichever is under the mouse takes the wheel).
     pub(crate) fn update_trees(&mut self) {
-        let ids = self.nodes_of(Tag::Tree);
+        let ids: Vec<NodeId> = self
+            .nodes_of(Tag::Tree)
+            .iter()
+            .copied()
+            .filter(|&id| self.tree_view(id).is_some())
+            .collect();
         if ids.is_empty() {
             return;
         }
@@ -2461,7 +2466,7 @@ impl SceneTree {
         let held = self.input.is_mouse_button_pressed(MouseButton::Left);
         let shift =
             self.input.is_key_pressed(Key::LeftShift) || self.input.is_key_pressed(Key::RightShift);
-        for &id in ids.iter().rev() {
+        for id in ids.into_iter().rev() {
             let visible = self.is_visible_in_tree(id);
             // Losing focus or being hidden (the tree, or only the row) ends an
             // edit, keeping its text.

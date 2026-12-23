@@ -837,7 +837,12 @@ impl crate::SceneTree {
 
     /// Effects time, and hovering and clicking `[url]` links.
     pub(crate) fn update_rich_texts(&mut self, delta: f32) {
-        let ids: Vec<crate::NodeId> = self.nodes_of(Tag::RichTextLabel).to_vec();
+        let ids: Vec<crate::NodeId> = self
+            .nodes_of(Tag::RichTextLabel)
+            .iter()
+            .copied()
+            .filter(|&id| self.rich_text(id).is_some())
+            .collect();
         let screen = self.input.mouse_position();
         let world = self.screen_to_world(screen);
         let down = self

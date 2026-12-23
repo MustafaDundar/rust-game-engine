@@ -16,8 +16,8 @@ pub(crate) const FEW: usize = 16;
 pub(crate) struct Names {
     /// By the parent's slot.
     parents: HashMap<u32, Siblings>,
-    /// By slot: the hash of the name that a node is listed under.
-    listed: Vec<u64>,
+    /// By slot: the name that a node is listed under.
+    listed: Vec<Key>,
     /// Slots whose name may have changed since.
     touched: Vec<u32>,
     is_touched: Vec<bool>,
@@ -29,7 +29,61 @@ struct Siblings {
     /// By the hash of the name; whoever uses it compares the names too.
     by_name: HashMap<u64, Same, BuildHasherDefault<Hashed>>,
     /// For names that were taken: where to look for a free number.
-    numbers: HashMap<String, Numbers>,
+    numbers: HashMap<Key, Numbers>,
+}
+
+/// Stands for a name, and still tells which numbers it may have been given:
+/// "Coin12" is number 12 of "Coin", and number 2 of "Coin1".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Key {
+    /// The hash of the name without the digits at its end.
+    stem: u64,
+    /// Those digits as a number, and how many they are.
+    digits: u32,
+    count: u8,
+}
+
+impl Key {
+    /// The `count` of a name with more digits than fit; they are in the stem.
+    const TOO_MANY: u8 = u8::MAX;
+
+    fn new(name: &str) -> Self {
+        let count = name.bytes().rev().take_while(u8::is_ascii_digit).count();
+        let (stem, digits) = name.split_at(name.len() - count);
+        let hash = |s: &str| BuildHasherDefault::<DefaultHasher>::default().hash_one(s);
+        if count > 9 {
+            return Key {
+                stem: hash(name),
+                digits: 0,
+                count: Self::TOO_MANY,
+            };
+        }
+        Key {
+            stem: hash(stem),
+            digits: digits.parse().unwrap_or(0),
+            count: count as u8,
+        }
+    }
+
+    fn hash(self) -> u64 {
+        let digits = u64::from(self.count) << 32 | u64::from(self.digits);
+        self.stem ^ digits.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+
+    /// Each name that this one may be a number of, with the number.
+    fn numbers(self) -> impl Iterator<Item = (Key, u32)> {
+        (1..=self.count).filter_map(move |len| {
+            let place = 10_u32.pow(len.into());
+            let number = self.digits % place;
+            // Numbers begin with 2 and are written without zeros in front.
+            let base = Key {
+                digits: self.digits / place,
+                count: self.count - len,
+                ..self
+            };
+            (number >= 2 && number >= place / 10).then_some((base, number))
+        })
+    }
 }
 
 /// The slots of the children with one name. `add_child` never makes two, but
@@ -62,14 +116,10 @@ impl Hasher for Hashed {
     }
 }
 
-fn hash(name: &str) -> u64 {
-    BuildHasherDefault::<DefaultHasher>::default().hash_one(name)
-}
-
 impl Siblings {
-    fn insert(&mut self, order: &Order, name: u64, child: u32) {
+    fn insert(&mut self, order: &Order, name: Key, child: u32) {
         self.count += 1;
-        match self.by_name.entry(name) {
+        match self.by_name.entry(name.hash()) {
             Entry::Vacant(e) => {
                 e.insert(Same::One(child));
             }
@@ -88,8 +138,9 @@ impl Siblings {
         }
     }
 
-    fn remove(&mut self, order: &Order, name: u64, child: u32) {
-        let Entry::Occupied(mut e) = self.by_name.entry(name) else {
+    /// Its name is free again, unless another child has it too.
+    fn remove(&mut self, order: &Order, name: Key, child: u32) {
+        let Entry::Occupied(mut e) = self.by_name.entry(name.hash()) else {
             return;
         };
         let last = match e.get_mut() {
@@ -103,38 +154,35 @@ impl Siblings {
             e.remove();
         }
         self.count -= 1;
+        self.release(name);
     }
 
     fn find(&self, tree: &SceneTree, name: &str) -> Option<NodeId> {
         let is_it = |&slot: &u32| tree.node_at(slot).is_some_and(|(_, n)| n.name == name);
-        let slot = match self.by_name.get(&hash(name))? {
+        let slot = match self.by_name.get(&Key::new(name).hash())? {
             Same::One(slot) => Some(*slot).filter(is_it),
             Same::Many(all) => all.iter().map(|&(_, slot)| slot).find(is_it),
         };
         tree.node_at(slot?).map(|(id, _)| id)
     }
 
-    /// "Coin12" is free again: as a number of "Coin" and of "Coin1".
-    fn release(&mut self, name: &str) {
+    fn release(&mut self, name: Key) {
         if self.numbers.is_empty() {
             return;
         }
-        let digits = name.bytes().rev().take_while(u8::is_ascii_digit).count();
-        for at in name.len() - digits..name.len() {
-            let (base, number) = name.split_at(at);
-            let Ok(number) = number.parse() else { continue };
-            // Numbers are written without zeros in front.
-            if name.as_bytes()[at] == b'0' || number < 2 {
-                continue;
-            }
-            let Some(n) = self.numbers.get_mut(base) else {
+        if name.count == Key::TOO_MANY {
+            self.numbers.clear();
+            return;
+        }
+        for (base, number) in name.numbers() {
+            let Some(n) = self.numbers.get_mut(&base) else {
                 continue;
             };
             if number < n.next {
                 n.free.insert(number);
                 // Starting over is quicker than remembering so many.
                 if n.free.len() > self.count {
-                    self.numbers.remove(base);
+                    self.numbers.remove(&base);
                 }
             }
         }
@@ -158,6 +206,10 @@ impl Names {
 
     /// Lists touched nodes under their new names.
     fn catch_up(&mut self, tree: &SceneTree) {
+        if self.touched.is_empty() {
+            return;
+        }
+        tree.totals.add_nodes(self.touched.len());
         for slot in std::mem::take(&mut self.touched) {
             self.is_touched[slot as usize] = false;
             let Some((_, node)) = tree.node_at(slot) else {
@@ -168,13 +220,11 @@ impl Names {
                 continue;
             };
             let old = self.listed[slot as usize];
-            let new = hash(&node.name);
+            let new = Key::new(&node.name);
             if old != new {
                 siblings.remove(&tree.order, old, slot);
                 siblings.insert(&tree.order, new, slot);
                 self.listed[slot as usize] = new;
-                // The old name may have been a number that is free now.
-                siblings.numbers.clear();
             }
         }
     }
@@ -186,9 +236,10 @@ impl Names {
         self.parents.entry(parent.index).or_insert_with(|| {
             let mut siblings = Siblings::default();
             let children = tree.node(parent).map_or(&[][..], |n| &n.children);
+            tree.totals.add_nodes(children.len());
             for &c in children {
                 let Some(node) = tree.node(c) else { continue };
-                let name = hash(&node.name);
+                let name = Key::new(&node.name);
                 list(listed, c.index, name);
                 siblings.insert(&tree.order, name, c.index);
             }
@@ -213,7 +264,8 @@ impl Names {
         if siblings.numbers.len() > siblings.count {
             siblings.numbers.clear();
         }
-        let mut numbers = siblings.numbers.remove(&name).unwrap_or(Numbers {
+        let key = Key::new(&name);
+        let mut numbers = siblings.numbers.remove(&key).unwrap_or(Numbers {
             next: 2,
             free: BTreeSet::new(),
         });
@@ -228,7 +280,7 @@ impl Names {
                 break candidate;
             }
         };
-        siblings.numbers.insert(name, numbers);
+        siblings.numbers.insert(key, numbers);
         tree.totals.add_nodes(looked);
         free
     }
@@ -236,25 +288,20 @@ impl Names {
     /// `child` got a parent.
     pub fn added(&mut self, order: &Order, parent: NodeId, child: NodeId, name: &str) {
         if let Some(siblings) = self.parents.get_mut(&parent.index) {
-            let name = hash(name);
+            let name = Key::new(name);
             siblings.insert(order, name, child.index);
             list(&mut self.listed, child.index, name);
         }
     }
 
     /// `child` is about to leave its parent.
-    pub fn removed(&mut self, order: &Order, parent: NodeId, child: NodeId, name: &str) {
+    pub fn removed(&mut self, order: &Order, parent: NodeId, child: NodeId) {
         let Some(siblings) = self.parents.get_mut(&parent.index) else {
             return;
         };
-        let listed = self.listed[child.index as usize];
-        siblings.remove(order, listed, child.index);
+        siblings.remove(order, self.listed[child.index as usize], child.index);
         if siblings.count < FEW / 2 {
             self.parents.remove(&parent.index);
-        } else if hash(name) == listed {
-            siblings.release(name);
-        } else {
-            siblings.numbers.clear();
         }
     }
 
@@ -272,9 +319,9 @@ impl Names {
     }
 }
 
-fn list(listed: &mut Vec<u64>, slot: u32, name: u64) {
+fn list(listed: &mut Vec<Key>, slot: u32, name: Key) {
     if listed.len() <= slot as usize {
-        listed.resize(slot as usize + 1, 0);
+        listed.resize(slot as usize + 1, Key::default());
     }
     listed[slot as usize] = name;
 }

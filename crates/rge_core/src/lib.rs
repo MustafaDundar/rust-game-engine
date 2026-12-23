@@ -68,6 +68,13 @@ pub mod ui;
 mod variant;
 mod watch;
 
+// Scenes for the tests in here and in `tests`.
+#[cfg(test)]
+extern crate self as rge_core;
+#[cfg(test)]
+#[path = "../tests/random_scenes/mod.rs"]
+mod random_scenes;
+
 pub use animation::{
     Animation, AnimationPlayer, AnimationProcess, Interpolation, Keyframe, LoopMode, Track,
     TrackKind, UpdateMode,

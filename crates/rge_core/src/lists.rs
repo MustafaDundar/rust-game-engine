@@ -72,6 +72,9 @@ pub(crate) struct Lists {
     listed: Vec<Listed>,
     /// Slots of nodes that are new or may have changed since.
     touched: Vec<u32>,
+    /// Answers with every node, to find walks that forgot a kind.
+    #[cfg(test)]
+    everything: bool,
 }
 
 #[derive(Default)]
@@ -97,35 +100,49 @@ struct List {
     /// How many of `ids` are out of date: freed, changed, or moved and added again.
     stale: usize,
     unsorted: bool,
+    /// The last node added, unless one left since.
+    newest: Option<NodeId>,
 }
 
 impl List {
     fn add(&mut self, order: &Order, id: NodeId) {
-        self.unsorted |= self
-            .ids
-            .last()
-            .is_some_and(|last| order.key(last.index) >= order.key(id.index));
+        // One of those that are out of date may be this node, in its old place.
+        self.unsorted |= self.stale > 0
+            || self
+                .ids
+                .last()
+                .is_some_and(|last| order.key(last.index) >= order.key(id.index));
         Rc::make_mut(&mut self.ids).push(id);
+        self.newest = Some(id);
     }
 
     /// One of the nodes is no longer a member, or not in its old place.
     fn drop_one(&mut self) {
         self.stale += 1;
+        self.newest = None;
         if self.stale == self.ids.len() {
             *self = List::default();
         }
     }
 
-    fn tidy(&mut self, order: &Order, is_member: impl Fn(NodeId) -> bool) {
+    /// Returns how many nodes it looked at.
+    fn tidy(&mut self, order: &Order, is_member: impl Fn(NodeId) -> bool) -> usize {
         if self.stale == 0 && !self.unsorted {
-            return;
+            return 0;
         }
+        let looked = self.ids.len();
         let ids = Rc::make_mut(&mut self.ids);
         ids.retain(|&id| is_member(id));
-        // Mostly sorted already, which this sort makes use of.
-        ids.sort_by_key(|id| order.key(id.index));
-        ids.dedup();
+        if self.unsorted {
+            // Mostly sorted already, which this sort makes use of.
+            ids.sort_by_key(|id| order.key(id.index));
+            ids.dedup();
+        }
+        if ids.len() < ids.capacity() / 4 {
+            ids.shrink_to(2 * ids.len());
+        }
         (self.stale, self.unsorted) = (0, false);
+        looked
     }
 
     /// Whether so much is out of date that it is time to tidy up, even if no
@@ -182,6 +199,10 @@ impl Lists {
 
     /// Looks again at every node that was touched.
     fn catch_up(&mut self, tree: &SceneTree) {
+        if self.touched.is_empty() {
+            return;
+        }
+        tree.totals.add_nodes(self.touched.len());
         for slot in std::mem::take(&mut self.touched) {
             let node = &mut self.listed[slot as usize];
             node.touched = false;
@@ -223,14 +244,15 @@ impl Lists {
         self.leave(&old);
         let mut new: Vec<Rc<str>> = Vec::with_capacity(groups.len());
         for group in groups {
-            if new.iter().any(|g| **g == **group) {
-                continue;
-            }
             let name = match self.groups.get_key_value(group.as_str()) {
                 Some((name, _)) => name.clone(),
                 None => Rc::from(group.as_str()),
             };
             let list = self.groups.entry(name.clone()).or_default();
+            // It has left its old groups, so this one was mentioned before.
+            if list.newest == Some(id) {
+                continue;
+            }
             list.add(&tree.order, id);
             new.push(name);
         }
@@ -246,7 +268,7 @@ impl Lists {
         let (kinds, list) = &mut self.kinds[i];
         let is_member =
             |id: NodeId| tree.is_alive(id) && self.listed[id.index as usize].kinds().meets(*kinds);
-        list.tidy(&tree.order, is_member);
+        tree.totals.add_nodes(list.tidy(&tree.order, is_member));
     }
 
     fn tidy_group(&mut self, tree: &SceneTree, group: &str) {
@@ -257,17 +279,23 @@ impl Lists {
             let groups = &self.listed[id.index as usize].groups;
             tree.is_alive(id) && groups.iter().any(|g| &**g == group)
         };
-        list.tidy(&tree.order, is_member);
+        tree.totals.add_nodes(list.tidy(&tree.order, is_member));
     }
 
     /// The nodes of some kinds, in tree order.
     pub fn of(&mut self, tree: &SceneTree, kinds: Kinds) -> Rc<Vec<NodeId>> {
+        #[cfg(test)]
+        if self.everything && kinds != Kinds::SCRIPTED {
+            return Rc::new(tree.tree_order());
+        }
         self.catch_up(tree);
         let i = match self.kinds.iter().position(|(k, _)| *k == kinds) {
             Some(i) => i,
             None => {
                 let mut ids = tree.tree_order();
                 ids.retain(|id| self.listed[id.index as usize].kinds().meets(kinds));
+                // The list is kept, so it must not keep room for the whole tree.
+                ids.shrink_to_fit();
                 let list = List {
                     ids: Rc::new(ids),
                     ..Default::default()
@@ -440,6 +468,33 @@ mod tests {
         }
     }
 
+    /// Whoever asks for some kinds of nodes must not have forgotten one that
+    /// it can handle: nothing may change when it gets all nodes instead.
+    #[test]
+    fn no_walk_misses_a_kind() {
+        use crate::random_scenes::{FRAMES, Purpose, play};
+        for seed in 1000..1024 {
+            let [with_lists, with_everything] = [false, true].map(|everything| {
+                let tree = SceneTree::new();
+                tree.lists.borrow_mut().everything = everything;
+                let purpose = Purpose {
+                    every_kind: true,
+                    all_details: true,
+                };
+                play(tree, seed, purpose)
+            });
+            for frame in 0..FRAMES {
+                let lines = with_lists[frame]
+                    .lines()
+                    .zip(with_everything[frame].lines());
+                for (a, b) in lines {
+                    assert_eq!(a, b, "scene {seed}, frame {frame}");
+                }
+            }
+            assert!(with_lists == with_everything);
+        }
+    }
+
     #[test]
     fn a_walk_goes_on_over_the_list_it_began_with() {
         let mut tree = SceneTree::new();
@@ -473,5 +528,27 @@ mod tests {
             assert!(list.ids.is_empty());
         }
         assert_eq!(lists.listed.len(), 2);
+    }
+
+    #[test]
+    fn lists_take_no_room_for_other_nodes() {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        for _ in 0..1000 {
+            tree.add_child(root, Node::node2d("N"));
+        }
+        let timers = [0; 500].map(|_| tree.add_child(root, Node::timer("T", 1.0, false, false)));
+        let capacity = |tree: &SceneTree| {
+            tree.nodes_of(Tag::Timer);
+            tree.nodes_of(Tag::Button);
+            let lists = tree.lists.borrow();
+            [0, 1].map(|i| lists.kinds[i].1.ids.capacity())
+        };
+        assert_eq!(capacity(&tree), [500, 0]);
+        for &id in &timers[10..] {
+            tree.queue_free(id);
+        }
+        tree.flush_free();
+        assert!(capacity(&tree)[0] <= 40);
     }
 }

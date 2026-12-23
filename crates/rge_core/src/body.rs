@@ -479,8 +479,16 @@ impl SceneTree {
     /// Measures how far static bodies and tile maps moved since the last
     /// physics step (start of every physics step).
     pub(crate) fn measure_body_motion(&mut self, delta: f32) {
-        let bodies = self.nodes_of([Tag::StaticBody2D, Tag::TileMapLayer]);
-        for &id in bodies.iter() {
+        let mut bodies = self
+            .nodes_of([Tag::StaticBody2D, Tag::TileMapLayer])
+            .to_vec();
+        bodies.retain(|&id| {
+            matches!(
+                self.node(id).map(|n| &n.kind),
+                Some(NodeKind::StaticBody2D { .. } | NodeKind::TileMapLayer(_))
+            )
+        });
+        for &id in &bodies {
             let Some(n) = self.node(id) else { continue };
             let pos = n.global.translation;
             let v = match self.body_motion.get(&id) {

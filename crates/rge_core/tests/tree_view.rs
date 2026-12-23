@@ -1092,6 +1092,24 @@ fn the_mouse_selects_in_the_editor() {
 }
 
 #[test]
+fn the_text_of_an_edited_cell_is_drawn() {
+    let (mut tree, id, _) = show(inventory);
+    let glyphs = |tree: &mut SceneTree| {
+        frame(tree);
+        let items = tree.draw_list().items;
+        let glyphs = items.iter().filter(|i| i.texture != TextureId::WHITE);
+        glyphs.count()
+    };
+    let sword = at(&tree, id, "Sword");
+    tree.set_tree_selected(id, sword, 0);
+    let before = glyphs(&mut tree);
+    assert!(tree.edit_tree_selected(id, true));
+    assert_eq!(glyphs(&mut tree), before);
+    type_text(&mut tree, "S");
+    assert_eq!(glyphs(&mut tree), before - "word".len());
+}
+
+#[test]
 fn editing_from_code() {
     let (mut tree, id, log) = show(inventory);
     assert!(!tree.edit_tree_selected(id, true), "nothing is selected");

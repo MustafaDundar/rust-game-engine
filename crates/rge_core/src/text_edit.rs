@@ -2137,7 +2137,11 @@ impl SceneTree {
     }
 
     fn text_edits(&self) -> Vec<NodeId> {
-        self.nodes_of(Tag::TextEdit).to_vec()
+        self.nodes_of(Tag::TextEdit)
+            .iter()
+            .copied()
+            .filter(|&id| self.text_edit(id).is_some())
+            .collect()
     }
 
     /// Wheel, scroll bars, clicks and drags of text edits (before scroll

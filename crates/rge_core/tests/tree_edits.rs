@@ -8,8 +8,18 @@ use std::rc::Rc;
 use rge_core::prelude::*;
 
 const DT: f32 = 1.0 / 60.0;
-const NAMES: [&str; 9] = [
-    "Coin", "Coin1", "Coin2", "Coin12", "Coin02", "A", "2", "", "É3",
+const NAMES: [&str; 11] = [
+    "Coin",
+    "Coin1",
+    "Coin2",
+    "Coin12",
+    "Coin02",
+    "A",
+    "2",
+    "",
+    "É3",
+    "Coin123456789",
+    "Coin1234567890",
 ];
 const GROUPS: [&str; 3] = ["a", "b", "c"];
 
@@ -352,6 +362,11 @@ fn freed_numbers_are_used_again_from_the_lowest() {
         let id = tree.add_child(parent, Node::node2d("Enemy"));
         assert_eq!(name(&tree, id), expected);
     }
+    // Renames that have nothing to do with a number do not matter.
+    let id = find(&tree, "Boss");
+    tree.node_mut(id).unwrap().name = "Boss2".into();
+    let id = tree.add_child(parent, Node::node2d("Enemy"));
+    assert_eq!(name(&tree, id), "Enemy102");
     // Enemy12 to Enemy19 are numbers of "Enemy1" as well.
     let id = tree.add_child(parent, Node::node2d("Enemy1"));
     assert_eq!(name(&tree, id), "Enemy1");
@@ -389,6 +404,56 @@ fn a_script_sees_nodes_disappear_one_by_one() {
 }
 
 #[test]
+fn a_script_sees_which_siblings_are_left() {
+    /// In `exit_tree`, compares the siblings with a list, and changes them.
+    struct Leaves(Rc<RefCell<Vec<NodeId>>>, usize);
+    impl Script for Leaves {
+        fn exit_tree(&mut self, ctx: &mut Ctx) {
+            let parent = ctx.tree.node(ctx.id).unwrap().parent().unwrap();
+            let root = ctx.tree.root();
+            if parent == root {
+                return; // It was moved.
+            }
+            let mut left = self.0.borrow_mut();
+            // Not every time, so that several are gone at once.
+            if self.1.is_multiple_of(3) {
+                assert_eq!(ctx.tree.node(parent).unwrap().children(), *left);
+            }
+            if self.1.is_multiple_of(4) {
+                left.push(ctx.tree.add_child(parent, Node::node2d("New")));
+            }
+            if self.1.is_multiple_of(5) {
+                let moved = left[left.len() / 2];
+                if moved != ctx.id {
+                    ctx.tree.reparent(moved, root);
+                    left.retain(|&c| c != moved);
+                }
+            }
+            left.retain(|&c| c != ctx.id);
+        }
+    }
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let parent = tree.add_child(root, Node::node2d("Crowd"));
+    let left = Rc::new(RefCell::new(Vec::new()));
+    for i in 0..200 {
+        let node = Node::node2d("N").with_script(Leaves(left.clone(), i));
+        left.borrow_mut().push(tree.add_child(parent, node));
+    }
+    let all = left.borrow().clone();
+    // From the front, from the end and from in between, then only a few.
+    let mut order: Vec<usize> = (0..60).flat_map(|i| [i, 199 - i, (i * 7) % 200]).collect();
+    order.extend([100, 90, 110]);
+    for (n, i) in order.into_iter().enumerate() {
+        tree.queue_free(all[i]);
+        if n >= 178 || n == 50 {
+            tree.physics_step(DT);
+            assert_eq!(tree.node(parent).unwrap().children(), *left.borrow());
+        }
+    }
+}
+
+#[test]
 fn nodes_moved_out_while_they_are_freed_are_gone() {
     /// Moves its child to the root and adds a new one, too late for both.
     struct Rescue;
@@ -419,6 +484,34 @@ fn nodes_moved_out_while_they_are_freed_are_gone() {
     // The new node is alive (in the slot after the others), but in no tree.
     assert_eq!(tree.node_count(), 2);
     assert!(tree.get_nodes_in_group("new").is_empty());
+}
+
+#[test]
+fn a_node_freed_by_a_step_in_exit_tree_is_freed_once() {
+    /// Frees its child, and runs the step in which that happens.
+    struct Hurries;
+    impl Script for Hurries {
+        fn exit_tree(&mut self, ctx: &mut Ctx) {
+            let child = ctx.get_node("Child").unwrap();
+            ctx.tree.queue_free(child);
+            ctx.tree.physics_step(DT);
+            assert!(!ctx.tree.is_alive(child));
+        }
+    }
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let node = Node::node2d("Parent").with_script(Hurries);
+    let parent = tree.add_child(root, node.with_child(Node::node2d("Child")));
+    tree.queue_free(parent);
+    tree.physics_step(DT);
+    // Both places are used again, each by one node.
+    let ids = ["A", "B", "C"].map(|n| tree.add_child(root, Node::node2d(n)));
+    assert_eq!(
+        ids.map(|id| tree.node(id).unwrap().name.clone()),
+        ["A", "B", "C"]
+    );
+    assert_eq!(tree.node_count(), 4);
+    assert_eq!(tree.tree_order(), [root, ids[0], ids[1], ids[2]]);
 }
 
 #[test]
@@ -456,6 +549,39 @@ fn a_new_node_in_the_place_of_a_freed_one_waits_for_the_next_pass() {
     assert_eq!(count.get(), 0);
     tree.process_step(DT);
     assert_eq!(count.get(), 1);
+}
+
+#[test]
+fn new_scripts_run_in_tree_order_even_if_a_node_is_freed() {
+    type Log = Rc<RefCell<Vec<String>>>;
+    struct Says(Log);
+    impl Script for Says {
+        fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
+            self.0.borrow_mut().push(ctx.name().to_owned());
+        }
+    }
+    /// Gives two nodes a script and frees one of them at once.
+    struct Starts(Log, [NodeId; 2]);
+    impl Script for Starts {
+        fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
+            for id in self.1 {
+                ctx.tree.set_script(id, Says(self.0.clone()));
+            }
+            ctx.tree.queue_free(self.1[0]);
+            ctx.tree.physics_step(DT);
+        }
+    }
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let [first, freed, early, last] =
+        ["First", "Freed", "Early", "Last"].map(|n| tree.add_child(root, Node::node2d(n)));
+    let log = Log::default();
+    tree.set_script(last, Says(log.clone()));
+    tree.process_step(DT);
+    log.borrow_mut().clear();
+    tree.set_script(first, Starts(log.clone(), [freed, early]));
+    tree.process_step(DT);
+    assert_eq!(*log.borrow(), ["Early", "Last"]);
 }
 
 #[test]
