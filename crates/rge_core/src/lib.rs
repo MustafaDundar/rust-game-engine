@@ -34,6 +34,7 @@ pub mod fs;
 mod geometry;
 mod input;
 mod item_list;
+mod item_rect;
 mod joints;
 mod lights;
 mod lists;
@@ -43,6 +44,8 @@ mod msdf;
 mod names;
 mod navigation;
 mod node;
+#[cfg(feature = "scene")]
+mod node_types;
 mod order;
 mod particles;
 mod pass;
@@ -119,15 +122,22 @@ pub use navigation::{
 pub use node::{
     AnimatedSprite, Button, ButtonStyle, Node, NodeData, NodeKind, Shape2D, SpriteAnimation,
 };
+#[cfg(feature = "scene")]
+pub use node_types::{
+    INSTANCE_OVERRIDES, NodeTypeInfo, PropertyInfo, PropertyKind, PropertySection, node_type,
+    node_types,
+};
 pub use particles::{EmissionShape, Particles};
 pub use physics::CollisionPolygon;
 pub use raycast::{RayCast, RayHit, RayQuery};
-pub use render_list::{DrawItem, DrawList, DrawShape, LightNormal, LightShadow, Lighting};
+pub use render_list::{
+    CanvasView, DrawItem, DrawList, DrawShape, LightNormal, LightShadow, Lighting, SceneTexture,
+};
 pub use rich_text::{RichText, RichTextLabel, TextFx, TextStyle};
 pub use rigid::{PhysicsSettings, RigidBody};
 pub use scene::{NodeId, SceneTree};
 #[cfg(feature = "scene")]
-pub use scene_file::{PackedScene, SceneError};
+pub use scene_file::{PackedScene, SceneError, SceneProblem};
 pub use script::{Ctx, Script, ScriptRegistry};
 pub use stretch::{ContentScale, ScaleMode, Stretch, StretchAspect, StretchMode};
 pub use text::{FontId, Fonts, HAlign, PlacedGlyph};

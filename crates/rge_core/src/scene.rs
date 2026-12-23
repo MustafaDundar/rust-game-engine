@@ -93,6 +93,8 @@ pub struct SceneTree {
     pending_connections: Vec<(NodeId, String, String, String)>,
     ready_queue: Vec<NodeId>,
     free_queue: Vec<NodeId>,
+    /// Queued nodes are being freed.
+    flushing: bool,
     /// Nodes were freed since the last `finish_freeing`.
     freeing: bool,
     /// Nodes with `freed_children`.
@@ -152,6 +154,8 @@ pub struct SceneTree {
     pub(crate) dragged_list: Option<NodeId>,
     /// The control with keyboard/gamepad focus.
     pub(crate) focused: Option<NodeId>,
+    /// The branch that alone gets the mouse and focus (see `set_modal`).
+    modal: Option<NodeId>,
     /// Gravity, damping and solver settings for rigid bodies.
     pub(crate) physics: crate::PhysicsSettings,
     /// Contact impulses from the last step, to warm-start the solver.
@@ -160,7 +164,16 @@ pub struct SceneTree {
     last_camera: Option<NodeId>,
     time: f64,
     quit_requested: bool,
+    auto_accept_quit: bool,
+    close_requested: bool,
+    /// Tells scene trees apart (see [`crate::SceneTexture::source`]).
+    source: u64,
+    /// What to draw instead of the current camera's view, during `draw_list_in`.
+    canvas_view: Option<crate::CanvasView>,
+    /// Pictures of other scenes for the next frame.
+    scene_textures: Vec<crate::SceneTexture>,
     window_title: Option<String>,
+    render_errors: Vec<String>,
     screenshot_requests: Vec<std::path::PathBuf>,
     /// Work done so far (see [`crate::Counters`]).
     pub(crate) totals: crate::counters::Totals,
@@ -195,7 +208,11 @@ impl SceneTree {
             is_ready: true,
             queued_for_free: false,
         };
+        static TREES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            source: TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            canvas_view: None,
+            scene_textures: Vec::new(),
             slots: vec![Slot {
                 generation: 0,
                 node: Some(root_data),
@@ -216,6 +233,7 @@ impl SceneTree {
             pending_connections: Vec::new(),
             ready_queue: Vec::new(),
             free_queue: Vec::new(),
+            flushing: false,
             freeing: false,
             bereft: Vec::new(),
             overlaps: HashSet::new(),
@@ -254,12 +272,16 @@ impl SceneTree {
             wheel_consumed: false,
             dragged_list: None,
             focused: None,
+            modal: None,
             physics: crate::PhysicsSettings::default(),
             rigid_cache: HashMap::new(),
             last_camera: None,
             time: 0.0,
             quit_requested: false,
+            auto_accept_quit: true,
+            close_requested: false,
             window_title: None,
+            render_errors: Vec::new(),
             screenshot_requests: Vec::new(),
             totals: Default::default(),
         }
@@ -560,7 +582,8 @@ impl SceneTree {
         children.find(|&c| self.node(c).is_some_and(|d| d.name == name))
     }
 
-    /// Moves a node under a new parent, keeping its local transform.
+    /// Moves a node under a new parent, keeping its local transform. A node that
+    /// was to be freed only because its parent is stays alive this way.
     pub fn reparent(&mut self, id: NodeId, new_parent: NodeId) {
         if id == self.root || !self.is_alive(id) || !self.is_alive(new_parent) {
             return;
@@ -582,6 +605,7 @@ impl SceneTree {
             self.totals.add_nodes(looked);
         }
         let subtree = self.subtree(id);
+        self.save_from_freeing(id, &subtree, new_parent);
         for &n in &subtree {
             self.take_out(n);
         }
@@ -593,6 +617,72 @@ impl SceneTree {
         self.untouched_mut(id).unwrap().parent = Some(new_parent);
         self.push_child(new_parent, id);
         self.refresh_globals(id);
+    }
+
+    /// `subtree`, the nodes from `id` on, moves away from a parent that may be
+    /// about to be freed: it stays, unless it was queued itself.
+    fn save_from_freeing(&mut self, id: NodeId, subtree: &[NodeId], new_parent: NodeId) {
+        let is_queued = |tree: &Self, id| tree.node(id).is_some_and(|n| n.queued_for_free);
+        if self.flushing || !is_queued(self, id) {
+            return;
+        }
+        let queued: HashSet<NodeId> = self.free_queue.iter().copied().collect();
+        for &n in subtree {
+            let parent = match self.node(n).and_then(|d| d.parent) {
+                Some(p) if n != id => p,
+                _ => new_parent,
+            };
+            let stays_queued = queued.contains(&n) || is_queued(self, parent);
+            if let Some(d) = self.untouched_mut(n) {
+                d.queued_for_free = stays_queued;
+            }
+        }
+    }
+
+    /// Moves a node among its siblings, to `index` (Godot's `move_child`):
+    /// later ones are drawn on top. Negative indexes count from the end.
+    pub fn move_child(&mut self, id: NodeId, index: i32) {
+        let Some(parent) = self.node(id).and_then(|n| n.parent) else {
+            return;
+        };
+        let mut siblings = self.node(parent).map_or(vec![], |p| p.children().to_vec());
+        let count = siblings.len() as i32;
+        let to = if index < 0 { index + count } else { index };
+        if to < 0 || to >= count {
+            log::warn!(
+                "move_child: index {index} is out of range (0 to {})",
+                count - 1
+            );
+            return;
+        }
+        let to = to as usize;
+        let from = siblings.iter().position(|&c| c == id);
+        let Some(from) = from.filter(|&from| from != to) else {
+            return;
+        };
+        self.totals.add_nodes(siblings.len());
+        siblings.remove(from);
+        siblings.insert(to, id);
+        self.pass.keep_order(&self.order);
+        self.names.get_mut().forget(parent.index);
+        let subtree = self.subtree(id);
+        for &n in &subtree {
+            self.take_out(n);
+        }
+        let mut after = match to {
+            0 => parent,
+            _ => self.last_below(siblings[to - 1]),
+        };
+        for n in subtree {
+            self.put_in_order(n, after);
+            after = n;
+        }
+        if let Some(p) = self.untouched_mut(parent) {
+            if let Some(freed) = &mut p.freed_children {
+                freed.reordered(&siblings);
+            }
+            p.children = siblings;
+        }
     }
 
     /// True if `ancestor` is a (grand)parent of `id`.
@@ -1054,12 +1144,14 @@ impl SceneTree {
     }
 
     pub(crate) fn flush_free(&mut self) {
+        let outer = std::mem::replace(&mut self.flushing, true);
         while !self.free_queue.is_empty() {
             for id in std::mem::take(&mut self.free_queue) {
                 self.free_now(id);
             }
         }
         self.finish_freeing();
+        self.flushing = outer;
     }
 
     fn free_now(&mut self, id: NodeId) {
@@ -1491,6 +1583,9 @@ impl SceneTree {
     }
 
     fn camera_view(&self) -> (Vec2, Vec2) {
+        if let Some(view) = self.canvas_view {
+            return (view.center, Vec2::splat(view.zoom));
+        }
         let cam = self.current_camera().and_then(|id| self.node(id));
         match cam.map(|n| (&n.kind, n.global.translation)) {
             Some((NodeKind::Camera2D(c), pos)) => (
@@ -1511,6 +1606,84 @@ impl SceneTree {
     /// The mouse position in world coordinates.
     pub fn global_mouse_position(&self) -> Vec2 {
         self.screen_to_world(self.input.mouse_position())
+    }
+
+    /// Applies themes, lays out containers, places path followers and updates
+    /// transforms, and removes nodes queued for it, without running anything:
+    /// no scripts, timers, animations or physics. For scenes that are only
+    /// shown, with [`Self::draw_scene`].
+    pub fn refresh(&mut self) {
+        self.flush_free();
+        self.update_themes();
+        self.update_layout();
+        self.update_path_follows();
+        self.update_transforms();
+    }
+
+    /// Draws another scene into `texture`, for example of a `Sprite2D`, which
+    /// keeps the picture until it is drawn again. Nothing of the scene runs or
+    /// acts here, and this one's camera and lights do not affect the picture.
+    /// The texture (one of `self.textures`) takes the picture's size.
+    ///
+    /// Pictures of still other scenes in that scene are not drawn.
+    pub fn draw_scene(
+        &mut self,
+        texture: crate::TextureId,
+        scene: &mut SceneTree,
+        view: crate::CanvasView,
+    ) {
+        let list = scene.draw_list_in(view);
+        let mut uploads = scene.textures.take_pending();
+        // This tree changes only from here on, so a panic above does it no harm.
+        let source = scene.source;
+        if let Some(i) = self
+            .scene_textures
+            .iter()
+            .position(|s| s.texture == texture)
+        {
+            // Never drawn, but what it would have uploaded is still needed.
+            let old = self.scene_textures.remove(i);
+            if old.source == source {
+                let superseded = |id| uploads.iter().any(|u| u.id == id);
+                let mut all = old.uploads;
+                all.retain(|u| !superseded(u.id));
+                all.append(&mut uploads);
+                uploads = all;
+            }
+        }
+        let size = (view.size * view.scale).round().max(Vec2::ONE);
+        let size = (size.x as u32, size.y as u32);
+        self.textures.set_size(texture, size.0, size.1);
+        self.scene_textures.push(crate::SceneTexture {
+            texture,
+            size,
+            source,
+            list,
+            uploads,
+        });
+    }
+
+    /// Like [`Self::draw_list`], for a chosen part of the scene rather than
+    /// what its camera shows in the window. Canvas layers move and zoom with
+    /// the world.
+    pub fn draw_list_in(&mut self, view: crate::CanvasView) -> DrawList {
+        let window = (self.viewport_size, self.stretch);
+        self.viewport_size = view.size;
+        self.stretch = crate::ContentScale::default().compute(view.size * view.scale, view.scale);
+        self.canvas_view = Some(view);
+        let mut list = self.draw_list();
+        self.canvas_view = None;
+        (self.viewport_size, self.stretch) = window;
+        let to_picture = view.transform();
+        for item in list.items.iter_mut().filter(|i| i.screen_space) {
+            item.transform = to_picture * item.transform;
+            if let Some([left, top, right, bottom]) = item.clip {
+                let a = to_picture.transform_point2(Vec2::new(left, top));
+                let b = to_picture.transform_point2(Vec2::new(right, bottom));
+                item.clip = Some([a.x, a.y, b.x, b.y]);
+            }
+        }
+        list
     }
 
     /// Builds the list of quads to draw this frame, sorted back to front.
@@ -1657,7 +1830,7 @@ impl SceneTree {
                     material: crate::MaterialId::NONE,
                 },
                 _ => Ctx2 {
-                    z: parent.z + n.z_index,
+                    z: parent.z.saturating_add(n.z_index),
                     material: if n.use_parent_material {
                         parent.material
                     } else {
@@ -1772,7 +1945,7 @@ impl SceneTree {
                     let ts = &t.tile_set;
                     let size = t.tile_size();
                     // Only draw cells inside the visible rectangle.
-                    let (vmin, vmax) = if ctx.screen {
+                    let (vmin, vmax) = if ctx.screen && self.canvas_view.is_none() {
                         (Vec2::ZERO, self.viewport_size)
                     } else {
                         let half = self.viewport_size * 0.5 / camera_zoom;
@@ -1789,7 +1962,8 @@ impl SceneTree {
                     let lo = corners.iter().fold(Vec2::INFINITY, |a, p| a.min(*p));
                     let hi = corners.iter().fold(Vec2::NEG_INFINITY, |a, p| a.max(*p));
                     let (c0, c1) = (t.local_to_map(lo), t.local_to_map(hi));
-                    let visible_area = (c1.0 - c0.0 + 1) as i64 * (c1.1 - c0.1 + 1) as i64;
+                    let span = |a: i32, b: i32| i64::from(b) - i64::from(a) + 1;
+                    let visible_area = span(c0.0, c1.0).saturating_mul(span(c0.1, c1.1));
                     let mut cells: Vec<(crate::Cell, crate::AtlasCoords)> =
                         if visible_area <= t.cell_count() as i64 * 2 {
                             (c0.1..=c1.1)
@@ -2415,15 +2589,10 @@ impl SceneTree {
                             clip: None,
                             material: crate::MaterialId::NONE,
                         };
-                        let count = o.items.len() as f32;
-                        let panel = Vec2::new(o.size.x, o.size.y * count + 4.0);
+                        let (at, panel) = o.popup_rect();
                         items.push((
                             pkey,
-                            popup_item(
-                                quad(panel, Vec2::new(0.0, o.size.y)),
-                                o.popup_color,
-                                DrawShape::Rect,
-                            ),
+                            popup_item(quad(panel, at), o.popup_color, DrawShape::Rect),
                         ));
                         for (i, (pos, size)) in o.item_rects().enumerate() {
                             if i as i32 == o.highlighted {
@@ -2860,12 +3029,16 @@ impl SceneTree {
             viewport: self.viewport_size,
             stretch: self.stretch,
             items,
-            lighting: self.lighting({
-                let half = self.viewport_size * 0.5 / camera_zoom;
-                (camera_center - half, camera_center + half)
-            }),
+            lighting: match self.debug.unshaded {
+                true => None,
+                false => self.lighting({
+                    let half = self.viewport_size * 0.5 / camera_zoom;
+                    (camera_center - half, camera_center + half)
+                }),
+            },
             materials: self.materials.snapshot(),
             time: self.time as f32,
+            scene_textures: std::mem::take(&mut self.scene_textures),
         }
     }
 
@@ -2888,6 +3061,48 @@ impl SceneTree {
             }
         }
         true
+    }
+
+    /// Lets only the controls in the branch at `id` get the mouse and keyboard
+    /// focus, for a dialog over the rest of the interface (Godot's exclusive
+    /// windows). Text editing, focus and open lists elsewhere end. `None`, or
+    /// freeing the branch, gives everything back.
+    pub fn set_modal(&mut self, id: Option<NodeId>) {
+        self.modal = id.filter(|&id| self.is_alive(id));
+        if self.modal.is_none() {
+            return;
+        }
+        if let Some(focused) = self.focused
+            && self.is_behind_modal(focused)
+        {
+            self.unedit_line(focused);
+            self.unedit_text(focused);
+            self.focused = None;
+        }
+        for &id in self.nodes_of([Tag::OptionButton, Tag::Slider]).iter() {
+            if !self.is_behind_modal(id) {
+                continue;
+            }
+            match self.node_mut(id).map(|n| &mut n.kind) {
+                Some(NodeKind::OptionButton(o)) => o.open = false,
+                Some(NodeKind::Slider(s)) => s.dragging = false,
+                _ => {}
+            }
+        }
+        if self.dragged_list.is_some_and(|id| self.is_behind_modal(id)) {
+            self.dragged_list = None;
+        }
+    }
+
+    /// The branch set with [`Self::set_modal`].
+    pub fn modal(&self) -> Option<NodeId> {
+        self.modal.filter(|&id| self.is_alive(id))
+    }
+
+    /// Whether a modal branch keeps the mouse and focus from `id`.
+    pub(crate) fn is_behind_modal(&self, id: NodeId) -> bool {
+        self.modal()
+            .is_some_and(|m| m != id && !self.is_ancestor_of(m, id))
     }
 
     /// True if the node is drawn in screen space (inside a `CanvasLayer`).
@@ -3286,7 +3501,14 @@ impl SceneTree {
             return 1.0; // viewport mode renders at the base size
         }
         let scale = self.stretch.screen_size / self.stretch.viewport.max(Vec2::ONE);
-        ((scale.x.min(scale.y) * 4.0).round() / 4.0).clamp(0.5, 4.0)
+        let scale = scale.x.min(scale.y);
+        if let Some(view) = self.canvas_view {
+            // Zooming has more steps to go through: each is half as many
+            // pixels more, and glyphs are drawn a little larger or smaller.
+            let steps = ((scale * view.zoom).max(1e-3).log2() * 2.0).round();
+            return (steps * 0.5).exp2().clamp(0.25, 4.0);
+        }
+        ((scale * 4.0).round() / 4.0).clamp(0.5, 4.0)
     }
 
     /// Called by the platform layer with the mouse position in physical window
@@ -3316,6 +3538,29 @@ impl SceneTree {
         self.quit_requested
     }
 
+    /// Whether the window's close button ends the app (it does unless turned
+    /// off), like Godot's `auto_accept_quit`. Without it, ask
+    /// [`Self::take_close_request`] every frame, for example to offer to save,
+    /// and call [`Self::quit`].
+    pub fn set_auto_accept_quit(&mut self, on: bool) {
+        self.auto_accept_quit = on;
+    }
+
+    /// Whether the player wanted to close the window since the last call. Only
+    /// with [`Self::set_auto_accept_quit`] off.
+    pub fn take_close_request(&mut self) -> bool {
+        std::mem::take(&mut self.close_requested)
+    }
+
+    /// Called by the platform layer when the window is asked to close.
+    pub fn request_close(&mut self) {
+        if self.auto_accept_quit {
+            self.quit();
+        } else {
+            self.close_requested = true;
+        }
+    }
+
     pub fn set_window_title(&mut self, title: impl Into<String>) {
         self.window_title = Some(title.into());
     }
@@ -3323,6 +3568,20 @@ impl SceneTree {
     /// Used by the platform layer to apply a pending title change.
     pub fn take_window_title(&mut self) -> Option<String> {
         self.window_title.take()
+    }
+
+    /// What the renderer could not draw as asked, such as a shader that does not
+    /// compile (also in the log). A tool can show it; the last few are kept.
+    pub fn take_render_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.render_errors)
+    }
+
+    /// Used by the platform layer to pass on what the renderer reported.
+    pub fn add_render_errors(&mut self, errors: Vec<String>) {
+        const KEPT: usize = 20;
+        self.render_errors.extend(errors);
+        let extra = self.render_errors.len().saturating_sub(KEPT);
+        self.render_errors.drain(..extra);
     }
 
     /// Saves the next frame as a PNG file (`user://` paths work), like Godot's

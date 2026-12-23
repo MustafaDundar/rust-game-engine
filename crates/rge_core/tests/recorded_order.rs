@@ -3,7 +3,8 @@
 //! the current camera and listener) with a recording.
 //!
 //! The recording was made before the tree order was cached (commit 57ce86c),
-//! so it holds the engine to the order it had then. Each number in it is the
+//! with nodes moved away from a queued parent staying alive, as they do since:
+//! it holds the engine to the order it had then. Each number in it is the
 //! hash of one frame's log. After an intended change of behaviour:
 //!
 //! ```text

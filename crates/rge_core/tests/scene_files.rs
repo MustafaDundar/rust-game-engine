@@ -181,6 +181,51 @@ fn sub_scenes_are_instanced_with_overrides_and_cycles_are_rejected() {
 }
 
 #[test]
+fn scenes_that_instance_each_other_are_an_error() {
+    let dir = std::env::temp_dir().join(format!("rge_scene_circle_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["a", "b"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+    // Each round makes the path longer: a/../b/../a/...
+    write(
+        "a/a.ron",
+        r#"(name: "A", children: [(name: "B", instance: "../b/b.ron"), (name: "B2", instance: "../b/b.ron")])"#,
+    );
+    write(
+        "b/b.ron",
+        r#"(name: "B", children: [(name: "A", instance: "../a/a.ron"), (name: "A2", instance: "../a/a.ron")])"#,
+    );
+    let scene = PackedScene::load(dir.join("a/a.ron")).unwrap();
+    let err = scene.instantiate(&mut tree()).err().unwrap();
+    assert!(matches!(err, SceneError::Recursive(_)), "{err}");
+    let (_, problems) = scene.instantiate_lenient(&mut tree());
+    assert_eq!(problems.len(), 8);
+    assert!(
+        problems
+            .iter()
+            .all(|p| matches!(p.error, SceneError::Recursive(_)))
+    );
+    assert!(scene.dependencies().len() < 8);
+
+    // Through a link every path is a new one; the system stops at some depth.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(".", dir.join("again")).unwrap();
+        write(
+            "link.ron",
+            r#"(name: "L", children: [(name: "M", instance: "again/link.ron")])"#,
+        );
+        let scene = PackedScene::load(dir.join("link.ron")).unwrap();
+        assert!(scene.instantiate(&mut tree()).is_err());
+        assert_eq!(scene.instantiate_lenient(&mut tree()).1.len(), 1);
+        assert!(scene.dependencies().len() < 60);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn packing_a_live_tree_round_trips() {
     let mut original = tree();
     let level = original.add_child(
@@ -328,4 +373,113 @@ fn scenes_and_textures_load_from_embedded_files() {
         NodeKind::Sprite2D { size, .. } => assert_eq!(size, vec2(3.0, 5.0)),
         _ => unreachable!(),
     }
+}
+
+#[test]
+fn lenient_instantiation_keeps_what_it_can() {
+    let dir = temp_dir("lenient");
+    std::fs::write(
+        dir.join("sub.ron"),
+        r#"(name: "Sub", type: "Node2D", children: [
+            (name: "Lost", type: "Sprite2D", texture: "gone.png"),
+        ])"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("loop.ron"), r#"(name: "L", instance: "loop.ron")"#).unwrap();
+    let text = r##"(name: "Level", children: [
+        (name: "New", type: "Node3D", position: (3, 4), children: [
+            (name: "Child", type: "Label", text: "kept", script: "Missing"),
+        ]),
+        (name: "Tree", type: "Sprite2D", texture: "gone.png", size: (10, 20)),
+        (name: "Text", type: "Label", text: "Hi", font: "gone.ttf", font_size: 30),
+        (name: "Box", type: "RigidBody2D", visible: false),
+        (name: "Tiles", type: "TileMapLayer"),
+        (name: "A", instance: "sub.ron", position: (1, 2), children: [
+            (name: "Extra", type: "What"),
+        ]),
+        (name: "B", instance: "nowhere.ron", rotation_degrees: 90),
+        (name: "C", instance: "loop.ron"),
+        (name: "Styled", type: "Button", text: "x", theme: "gone.ron",
+         theme_overrides: {"font_color": "nonsense", "font_size": 20},
+         material: (blend_mode: Add, shader: "gone.wgsl")),
+        (name: "Fine", type: "ColorRect", size: (5, 5)),
+    ])"##;
+    let scene = PackedScene::parse(text, &dir).unwrap();
+    let mut tree = tree();
+    assert!(scene.instantiate(&mut tree).is_err());
+
+    let (node, problems) = scene.instantiate_lenient(&mut tree);
+    let list: Vec<(&[usize], String)> = problems
+        .iter()
+        .map(|p| (&p.path[..], p.error.to_string()))
+        .collect();
+    let paths: Vec<&[usize]> = list.iter().map(|(p, _)| *p).collect();
+    assert_eq!(
+        paths,
+        [
+            &[0][..],
+            &[0, 0],
+            &[1],
+            &[2],
+            &[3],
+            &[4],
+            &[5],
+            &[5, 0],
+            &[6],
+            &[7],
+            &[8],
+            &[8],
+            &[8],
+        ],
+        "{list:#?}"
+    );
+    assert!(matches!(
+        problems[1].error,
+        SceneError::UnknownScript { .. }
+    ));
+    let id = tree.add_child(tree.root(), node);
+    let get = |path: &str| {
+        tree.node(tree.get_node_from(id, path).expect(path))
+            .unwrap()
+    };
+    assert_eq!(get("New").kind.class_name(), "Node2D");
+    assert_eq!(get("New").transform.position, vec2(3.0, 4.0));
+    assert_eq!(get("New/Child").kind.class_name(), "Label");
+    assert!(matches!(
+        get("Tree").kind,
+        NodeKind::Sprite2D { size, .. } if size == vec2(10.0, 20.0)
+    ));
+    assert_eq!(get("Text").kind.class_name(), "Label");
+    assert!(!get("Box").visible);
+    assert_eq!(get("A").transform.position, vec2(1.0, 2.0));
+    assert_eq!(get("A/Lost").kind.class_name(), "Sprite2D");
+    assert_eq!(get("A/Extra").kind.class_name(), "Node2D");
+    assert_eq!(get("B").kind.class_name(), "Node2D");
+    assert_eq!(get("Styled").kind.class_name(), "Button");
+    assert_eq!(get("Fine").kind.class_name(), "ColorRect");
+    tree.process_step(0.016);
+    tree.draw_list();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn normal_maps_are_dependencies() {
+    let scene = PackedScene::parse(
+        r#"(name: "S", type: "Sprite2D", texture: "a.png", normal_map: "a_n.png")"#,
+        "art",
+    )
+    .unwrap();
+    assert_eq!(
+        scene.dependencies(),
+        [PathBuf::from("art/a.png"), PathBuf::from("art/a_n.png")]
+    );
+}
+
+#[test]
+fn color_values() {
+    use rge_core::scene_file::ColorValue;
+    let red = ColorValue::from_color(Color::rgb(1.0, 0.0, 0.0));
+    assert_eq!(red, ColorValue::Hex("#ff0000".into()));
+    assert_eq!(red.color(), Some(Color::rgb(1.0, 0.0, 0.0)));
+    assert_eq!(ColorValue::Hex("reddish".into()).color(), None);
 }

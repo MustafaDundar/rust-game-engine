@@ -221,7 +221,7 @@ fn edit(shared: &Shared, tree: &mut SceneTree) {
     let popular = order[model.below(order.len().min(6))];
     let other = [id, popular, popular][model.below(3)];
     let id = order[model.below(order.len())];
-    match model.below(12) {
+    match model.below(13) {
         0..3 if order.len() < 250 => {
             let plan = model.random_plan(2);
             let added = tree.add_child(other, node(shared, &plan));
@@ -261,6 +261,20 @@ fn edit(shared: &Shared, tree: &mut SceneTree) {
                 siblings.retain(|c| *c != id);
                 model.nodes.get_mut(&other).unwrap().children.push(id);
                 model.nodes.get_mut(&id).unwrap().parent = Some(other);
+            }
+        }
+        11 if id != model.root => {
+            let parent = model.nodes[&id].parent.unwrap();
+            let count = model.nodes[&parent].children.len();
+            // Also from the end, and past both ends, where nothing moves.
+            let index = model.below(2 * count + 2) as i32 - count as i32 - 1;
+            tree.move_child(id, index);
+            let count = count as i32;
+            let to = if index < 0 { index + count } else { index };
+            if (0..count).contains(&to) {
+                let siblings = &mut model.nodes.get_mut(&parent).unwrap().children;
+                siblings.retain(|c| *c != id);
+                siblings.insert(to as usize, id);
             }
         }
         7 | 8 if id != model.root => {
@@ -610,6 +624,66 @@ fn connections_to_freed_nodes_are_gone_at_once() {
     tree.process_step(DT);
     assert!(asked.get());
     assert!(tree.connections_from(source).is_empty());
+}
+
+#[test]
+fn siblings_can_change_places_while_others_are_freed() {
+    struct Sorter(Vec<NodeId>, Rc<RefCell<Vec<Vec<NodeId>>>>);
+    impl Script for Sorter {
+        fn exit_tree(&mut self, ctx: &mut Ctx) {
+            let parent = ctx.tree.root();
+            for &id in &self.0 {
+                ctx.tree.move_child(id, 0);
+                let children = ctx.tree.node(parent).unwrap().children();
+                self.1.borrow_mut().push(children.to_vec());
+                assert_eq!(ctx.tree.tree_order()[1..], *children);
+            }
+        }
+    }
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let ids: Vec<NodeId> = (0..6)
+        .map(|_| tree.add_child(root, Node::new("Coin", NodeKind::Node2D)))
+        .collect();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    // The first is gone when the script of the second runs.
+    tree.set_script(ids[1], Sorter(vec![ids[0], ids[3], ids[5]], seen.clone()));
+    tree.queue_free(ids[0]);
+    tree.queue_free(ids[1]);
+    tree.process_step(DT);
+    let order = |places: &[usize]| places.iter().map(|&i| ids[i]).collect::<Vec<_>>();
+    assert_eq!(
+        *seen.borrow(),
+        [
+            order(&[1, 2, 3, 4, 5]),
+            order(&[3, 1, 2, 4, 5]),
+            order(&[5, 3, 1, 2, 4]),
+        ]
+    );
+    assert_eq!(tree.node(root).unwrap().children(), order(&[5, 3, 2, 4]));
+    assert_eq!(tree.tree_order()[1..], order(&[5, 3, 2, 4]));
+}
+
+#[test]
+fn nodes_moved_away_from_a_queued_parent_stay() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let wreck = tree.add_child(root, Node::new("Wreck", NodeKind::Node2D));
+    let crew = Node::new("Crew", NodeKind::Node2D).with_group("a");
+    let crew = tree.add_child(wreck, crew);
+    let child = |tree: &mut SceneTree, name| {
+        tree.add_child(crew, Node::new(name, NodeKind::Node2D).with_group("a"))
+    };
+    let kept = child(&mut tree, "Kept");
+    let lost = child(&mut tree, "Lost");
+    tree.queue_free(wreck);
+    tree.queue_free(lost);
+    assert!(tree.get_nodes_in_group("a").is_empty());
+    tree.reparent(crew, root);
+    assert_eq!(tree.get_nodes_in_group("a"), [crew, kept]);
+    tree.process_step(DT);
+    assert_eq!(tree.tree_order(), [root, crew, kept]);
+    assert_eq!(tree.get_nodes_in_group("a"), [crew, kept]);
 }
 
 #[test]

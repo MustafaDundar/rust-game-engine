@@ -1,0 +1,135 @@
+// The look of the editor.
+(
+    default_font_size: 14,
+    variations: {
+        "DimLabel": "Label",
+        "TitleLabel": "Label",
+        "SectionLabel": "Label",
+        "ErrorLabel": "Label",
+        "WarnLabel": "Label",
+        "BrightLabel": "Label",
+        "FlatButton": "Button",
+        "OnButton": "FlatButton",
+        "OffButton": "Button",
+        "SectionButton": "Button",
+        "PrimaryButton": "Button",
+        "BadField": "LineEdit",
+        "DimField": "LineEdit",
+        "BadText": "TextEdit",
+        "DimText": "TextEdit",
+        "OutputText": "TextEdit",
+        "DimOption": "OptionButton",
+        "Dialog": "PanelContainer",
+    },
+    types: {
+        "Label": (colors: {"font_color": "#cdd3e1"}),
+        "BrightLabel": (colors: {"font_color": "#f1f4fb"}),
+        "DimLabel": (colors: {"font_color": "#8c94a8"}),
+        "TitleLabel": (colors: {"font_color": "#f1f4fb"}, font_sizes: {"font_size": 17}),
+        "SectionLabel": (colors: {"font_color": "#a9c4f5"}, font_sizes: {"font_size": 13}),
+        "ErrorLabel": (colors: {"font_color": "#ff8a80"}),
+        "WarnLabel": (colors: {"font_color": "#f2c866"}),
+        "Button": (
+            colors: {"font_color": "#dde2ee"},
+            styleboxes: {
+                "normal": (bg_color: "#3a4051", corner_radius: 5),
+                "hover": (bg_color: "#495166"),
+                "pressed": (bg_color: "#3d6bb8"),
+                "disabled": (bg_color: "#2e3341"),
+            },
+        ),
+        "FlatButton": (
+            colors: {"font_color": "#a3abbe"},
+            styleboxes: {
+                "normal": (bg_color: "#00000000", corner_radius: 5),
+                "hover": (bg_color: "#495166"),
+                "pressed": (bg_color: "#3d6bb8"),
+                "disabled": (bg_color: "#00000000"),
+            },
+        ),
+        "OnButton": (colors: {"font_color": "#ffffff"}),
+        "OffButton": (colors: {"font_color": "#6b7387"}),
+        "SectionButton": (
+            styleboxes: {
+                "normal": (bg_color: "#2e3341", corner_radius: 4),
+                "hover": (bg_color: "#394053"),
+                "pressed": (bg_color: "#394053"),
+            },
+        ),
+        "PrimaryButton": (
+            colors: {"font_color": "#ffffff"},
+            styleboxes: {
+                "normal": (bg_color: "#3d6bb8", corner_radius: 5),
+                "hover": (bg_color: "#4d7fd3"),
+                "pressed": (bg_color: "#2f569a"),
+                "disabled": (bg_color: "#2e3341"),
+            },
+        ),
+        "CheckBox": (
+            colors: {"font_color": "#cdd3e1"},
+            styleboxes: {
+                "normal": (bg_color: "#00000000", corner_radius: 5),
+                "hover": (bg_color: "#ffffff12"),
+                "pressed": (bg_color: "#ffffff1c"),
+                "disabled": (bg_color: "#00000000"),
+            },
+        ),
+        "LineEdit": (
+            colors: {"font_color": "#eef1f8", "font_placeholder_color": "#6d7589", "caret_color": "#7fb0ff", "selection_color": "#3d6bb8cc"},
+            styleboxes: {"normal": (bg_color: "#191c25", corner_radius: 4, border_width: 1, border_color: "#3a4152")},
+        ),
+        "DimField": (colors: {"font_color": "#8c94a8"}),
+        "BadField": (
+            colors: {"font_color": "#ffb3ad", "caret_color": "#ff8a80"},
+            styleboxes: {"normal": (bg_color: "#33191d", corner_radius: 4, border_width: 1, border_color: "#e5534b")},
+        ),
+        "TextEdit": (
+            colors: {"font_color": "#eef1f8", "font_readonly_color": "#cdd3e1", "font_placeholder_color": "#6d7589", "caret_color": "#7fb0ff", "selection_color": "#3d6bb8cc"},
+            styleboxes: {"normal": (bg_color: "#191c25", corner_radius: 4, border_width: 1, border_color: "#3a4152")},
+        ),
+        "DimText": (colors: {"font_color": "#8c94a8"}),
+        "BadText": (
+            colors: {"font_color": "#ffb3ad", "caret_color": "#ff8a80"},
+            styleboxes: {"normal": (bg_color: "#33191d", corner_radius: 4, border_width: 1, border_color: "#e5534b")},
+        ),
+        "OutputText": (styleboxes: {"normal": (bg_color: "#191c25")}),
+        "OptionButton": (
+            colors: {"font_color": "#eef1f8"},
+            styleboxes: {
+                "normal": (bg_color: "#2f3442", corner_radius: 4, border_width: 1, border_color: "#3a4152"),
+                "hover": (bg_color: "#3a4051"),
+                "popup_panel": (bg_color: "#1d212c"),
+                "popup_hover": (bg_color: "#3d6bb8"),
+            },
+        ),
+        "DimOption": (colors: {"font_color": "#8c94a8"}),
+        "ItemList": (
+            colors: {"font_color": "#cdd3e1"},
+            styleboxes: {
+                "panel": (bg_color: "#191c25", corner_radius: 4, border_width: 1, border_color: "#3a4152"),
+                "hovered": (bg_color: "#2b303d"),
+                "selected": (bg_color: "#35568f"),
+            },
+        ),
+        "Tree": (
+            colors: {
+                "font_color": "#cdd3e1", "font_hovered_color": "#f1f4fb", "font_selected_color": "#ffffff",
+                "relationship_line_color": "#474e60",
+            },
+            constants: {"v_separation": 5, "h_separation": 5, "item_margin": 16, "draw_guides": 0, "draw_relationship_lines": 1},
+            styleboxes: {
+                "panel": (bg_color: "#222631"),
+                "selected": (bg_color: "#35568f", corner_radius: 3),
+                "hovered": (bg_color: "#ffffff0d", corner_radius: 3),
+                "cursor": (draw_center: false, border_width: 1, border_color: "#7fb0ff", corner_radius: 3),
+                "cursor_unfocused": (draw_center: false),
+            },
+        ),
+        "ScrollContainer": (styleboxes: {"panel": (draw_center: false)}),
+        "Dialog": (styleboxes: {"panel": (
+            bg_color: "#2a2f3c", corner_radius: 10, border_width: 1, border_color: "#454d61",
+            shadow_size: 28, shadow_offset: (0, 10), shadow_color: "#00000088",
+            content_margins: (20, 18, 20, 18),
+        )}),
+    },
+)

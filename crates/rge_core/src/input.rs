@@ -68,6 +68,14 @@ pub enum TextEvent {
     Cut,
     /// Ctrl+V with the clipboard's text (the platform reads the clipboard).
     Paste(String),
+    /// Ctrl (Cmd on macOS) with another letter or digit, for shortcuts of the
+    /// app such as Ctrl+S; text fields ignore it. Unlike [`Key`], `key` is what
+    /// the keyboard layout has there (in lower case), except where that is no
+    /// Latin letter. Key repeats are left out.
+    Shortcut {
+        key: char,
+        shift: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -205,6 +213,12 @@ pub struct Input {
     /// The left mouse button also acts as a finger, for testing touch controls
     /// on a desktop. Off by default (Godot's `emulate_touch_from_mouse`).
     pub emulate_touch_from_mouse: bool,
+    /// Whether a frame gets all input since the last one at once. Tools can turn
+    /// it off: the mouse is then where it was when a button went down or up, and
+    /// what came later waits for the next frame, so that a press followed by a
+    /// quick move does not land elsewhere. Desktops and browsers. (Named after
+    /// Godot's `use_accumulated_input`.)
+    pub use_accumulated_input: bool,
     /// Whether this device has a touch screen. Set by the platform layer and
     /// whenever a real touch arrives; touch controls set to
     /// `TouchVisibility::TouchscreenOnly` only show when it is true.
@@ -239,6 +253,7 @@ impl Default for Input {
             action_strengths: HashMap::new(),
             emulate_mouse_from_touch: true,
             emulate_touch_from_mouse: false,
+            use_accumulated_input: true,
             touchscreen_available: false,
             text_events: Vec::new(),
             wheel: Vec2::ZERO,
@@ -448,6 +463,10 @@ impl Input {
 
     pub fn is_key_just_pressed(&self, key: Key) -> bool {
         self.pressed_set().contains(&InputEvent::Key(key))
+    }
+
+    pub fn is_key_just_released(&self, key: Key) -> bool {
+        self.released_set().contains(&InputEvent::Key(key))
     }
 
     pub fn is_mouse_button_pressed(&self, button: MouseButton) -> bool {
@@ -692,6 +711,17 @@ mod tests {
         input.set_axis(GamepadAxis::LeftY, 1.0);
         let v = input.get_vector("ui_left", "ui_right", "ui_up", "ui_down");
         assert!((v.length() - 1.0).abs() < 1e-5 && v.y > 0.0);
+    }
+
+    #[test]
+    fn keys_are_released_for_one_frame() {
+        let mut input = Input::default();
+        input.press(Key::A);
+        input.end_frame();
+        input.release(Key::A);
+        assert!(input.is_key_just_released(Key::A) && !input.is_key_pressed(Key::A));
+        input.end_frame();
+        assert!(!input.is_key_just_released(Key::A));
     }
 
     #[test]

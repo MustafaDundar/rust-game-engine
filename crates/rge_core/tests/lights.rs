@@ -52,6 +52,17 @@ fn canvas_modulate_and_lights_make_the_lighting() {
 }
 
 #[test]
+fn unshaded_drawing_leaves_the_lighting_out() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    tree.add_child(root, Node::canvas_modulate("Night", Color::hex(0x202040)));
+    tree.debug.unshaded = true;
+    assert!(tree.draw_list().lighting.is_none());
+    tree.debug.unshaded = false;
+    assert!(tree.draw_list().lighting.is_some());
+}
+
+#[test]
 fn lights_alone_light_a_white_world_and_animate() {
     let mut tree = SceneTree::new();
     let root = tree.root();

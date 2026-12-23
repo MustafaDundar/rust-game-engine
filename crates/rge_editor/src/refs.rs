@@ -1,0 +1,468 @@
+//! Paths from one node of a scene to another, such as a joint's `node_a`, the
+//! `from` of a connection or the tracks of an animation. They are kept right
+//! when nodes are renamed or moved.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::LazyLock;
+
+use rge::PackedScene;
+use rge::rge_core::scene_file::NodeDesc;
+use rge::rge_core::{PropertyKind, node_type, node_types};
+
+use crate::literal::{quote, unquote};
+use crate::text::{Key, NodeText, NodeUid, SceneText, each_value, replace_ranges};
+
+/// A path in the file.
+struct Reference {
+    node: NodeUid,
+    field: String,
+    /// Where it is in the field's value. `None`: the field is not in the file
+    /// and this is its default.
+    range: Option<Range<usize>>,
+    /// The path itself, and what follows it (`:scale` in a track).
+    path: String,
+    rest: String,
+    from: From,
+}
+
+/// Where a path starts.
+#[derive(Clone, Copy, PartialEq)]
+enum From {
+    Node,
+    /// At the `root_node` of the node.
+    RootNode,
+}
+
+/// Where a path leads.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    /// To a node of the file, or into the instance there.
+    Node(NodeUid, Vec<String>),
+    /// Out of the scene, which only the game knows: so many levels above its
+    /// root, and down from there.
+    Above(usize, Vec<String>),
+    /// From the root of the game, or perhaps to an instance whose file cannot be
+    /// read.
+    Unknown,
+    Nowhere,
+}
+
+/// What the files of instanced scenes say about their roots. Each is read once.
+pub(crate) struct Instances {
+    base: PathBuf,
+    known: RefCell<HashMap<PathBuf, Option<Rc<Root>>>>,
+}
+
+struct Root {
+    name: String,
+    type_name: String,
+}
+
+impl Instances {
+    /// `base` is the folder that paths in the scene start from.
+    pub(crate) fn new(base: &Path) -> Self {
+        Self {
+            base: base.to_path_buf(),
+            known: RefCell::default(),
+        }
+    }
+
+    fn root(&self, path: PathBuf, depth: usize) -> Option<Rc<Root>> {
+        if let Some(known) = self.known.borrow().get(&path) {
+            return known.clone();
+        }
+        let read = || {
+            let scene = PackedScene::load(&path).ok()?;
+            let NodeDesc {
+                name,
+                type_name,
+                instance,
+                ..
+            } = scene.root;
+            let Some(file) = instance else {
+                return Some(Rc::new(Root {
+                    name: non_empty(&name).unwrap_or("Node").to_owned(),
+                    type_name: type_name.unwrap_or_else(|| "Node2D".to_owned()),
+                }));
+            };
+            // An instance itself. They cannot go round in circles.
+            let next = (depth < 32).then(|| self.root(scene.base_dir.join(file), depth + 1));
+            let inner = next??;
+            Some(Rc::new(Root {
+                name: non_empty(&name).unwrap_or(&inner.name).to_owned(),
+                type_name: inner.type_name.clone(),
+            }))
+        };
+        let found = read();
+        self.known.borrow_mut().insert(path, found.clone());
+        found
+    }
+
+    fn of(&self, node: &NodeText) -> Option<Rc<Root>> {
+        let file = node.desc().instance.as_ref()?;
+        self.root(self.base.join(file), 0)
+    }
+
+    /// The name a node asks for: its own, or that of the instanced scene's
+    /// root. `None`: nobody knows.
+    pub(crate) fn name(&self, node: &NodeText) -> Option<String> {
+        match own_name(node) {
+            Some(name) => Some(name.to_owned()),
+            None => self.of(node).map(|r| r.name.clone()),
+        }
+    }
+
+    /// Whether a node is laid out by containers.
+    fn is_control(&self, node: &NodeText) -> bool {
+        let is_control = |name: &str| node_type(name).is_some_and(|t| t.is_control());
+        match node.desc().instance {
+            Some(_) => self.of(node).is_some_and(|r| is_control(&r.type_name)),
+            None => is_control(type_name(node)),
+        }
+    }
+
+    /// The pages of a tab container.
+    pub(crate) fn pages(&self, node: &NodeText) -> Vec<NodeUid> {
+        let pages = node.children().filter(|c| self.is_control(c));
+        pages.map(|c| c.uid()).collect()
+    }
+
+    /// The children of a node but for `except`, with the names the engine gives
+    /// them. A second "Coin" is "Coin2", as `add_child` does it.
+    pub(crate) fn child_names(
+        &self,
+        node: &NodeText,
+        except: &[NodeUid],
+    ) -> Vec<(NodeUid, Option<String>)> {
+        let mut taken = HashSet::new();
+        let mut free_name = |name: String| {
+            let mut free = name.clone();
+            let mut i = 2;
+            while !taken.insert(free.clone()) {
+                free = format!("{name}{i}");
+                i += 1;
+            }
+            free
+        };
+        let children = node.children().filter(|c| !except.contains(&c.uid()));
+        children
+            .map(|c| (c.uid(), self.name(c).map(&mut free_name)))
+            .collect()
+    }
+}
+
+fn non_empty(text: &str) -> Option<&str> {
+    Some(text).filter(|t| !t.is_empty())
+}
+
+/// The nodes of a scene with the names the engine gives them.
+struct Names<'a> {
+    nodes: HashMap<NodeUid, &'a NodeText>,
+    parents: HashMap<NodeUid, NodeUid>,
+    /// `None` if nobody knows it.
+    names: HashMap<NodeUid, Option<String>>,
+}
+
+impl<'a> Names<'a> {
+    fn new(scene: &'a SceneText, instances: &Instances) -> Self {
+        let mut out = Self {
+            nodes: HashMap::new(),
+            parents: HashMap::new(),
+            names: HashMap::new(),
+        };
+        for n in scene.nodes() {
+            out.nodes.insert(n.uid(), n);
+            for (child, name) in instances.child_names(n, &[]) {
+                out.parents.insert(child, n.uid());
+                out.names.insert(child, name);
+            }
+        }
+        out
+    }
+
+    fn resolve(&self, from: NodeUid, path: &str) -> Target {
+        let mut at = from;
+        // The way inside an instance.
+        let mut inside: Vec<String> = Vec::new();
+        // How far above the root, and the way down from there.
+        let mut above = 0;
+        let mut below: Vec<String> = Vec::new();
+        if path.starts_with('/') {
+            return Target::Unknown;
+        }
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." if above > 0 => {
+                    if below.pop().is_none() {
+                        above += 1;
+                    }
+                }
+                name if above > 0 => below.push(name.to_owned()),
+                ".." if inside.pop().is_some() => {}
+                ".." => match self.parents.get(&at) {
+                    Some(&parent) => at = parent,
+                    None => above = 1,
+                },
+                name if !inside.is_empty() => inside.push(name.to_owned()),
+                name => {
+                    let node = self.nodes[&at];
+                    let mut unknown = false;
+                    let child = node.children().find(|c| {
+                        let found = self.names[&c.uid()].as_deref();
+                        unknown |= found.is_none();
+                        found == Some(name)
+                    });
+                    match child {
+                        Some(c) => at = c.uid(),
+                        None if node.desc().instance.is_some() => inside.push(name.to_owned()),
+                        None if unknown => return Target::Unknown,
+                        None => return Target::Nowhere,
+                    }
+                }
+            }
+        }
+        match above {
+            0 => Target::Node(at, inside),
+            _ => Target::Above(above, below),
+        }
+    }
+
+    fn above(&self, node: NodeUid) -> Vec<NodeUid> {
+        std::iter::successors(Some(node), |n| self.parents.get(n).copied()).collect()
+    }
+
+    /// The path from one node to a target.
+    fn path(&self, from: NodeUid, to: &Target) -> Option<String> {
+        let (to, inside) = match to {
+            Target::Node(to, inside) => (*to, inside),
+            Target::Above(up, below) => {
+                let up = self.above(from).len() - 1 + up;
+                let mut parts = vec!["..".to_owned(); up];
+                parts.extend_from_slice(below);
+                return Some(parts.join("/"));
+            }
+            Target::Unknown | Target::Nowhere => return None,
+        };
+        let (up, down) = (self.above(from), self.above(to));
+        let common = up.iter().position(|n| down.contains(n))?;
+        let below = down.iter().position(|n| *n == up[common])?;
+        let mut parts = vec!["..".to_owned(); common];
+        for n in down[..below].iter().rev() {
+            parts.push(self.names[n].clone()?);
+        }
+        parts.extend_from_slice(inside);
+        if parts.is_empty() {
+            return Some(".".to_owned());
+        }
+        Some(parts.join("/"))
+    }
+}
+
+/// The name a node asks for. `None` for an instance that keeps the name of its
+/// root.
+pub(crate) fn own_name(node: &NodeText) -> Option<&str> {
+    match &*node.desc().name {
+        "" if node.desc().instance.is_some() => None,
+        "" => Some("Node"),
+        name => Some(name),
+    }
+}
+
+/// Whether some type has a node path in this field.
+fn is_path_field(name: &str) -> bool {
+    static FIELDS: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+        let sections = node_types().iter().flat_map(|t| t.sections);
+        let properties = sections.flat_map(|s| s.properties);
+        let paths = properties.filter(|p| p.kind == PropertyKind::NodePath);
+        paths.map(|p| p.name).collect()
+    });
+    FIELDS.contains(name)
+}
+
+/// All paths a node has.
+fn references(node: &NodeText) -> Vec<Reference> {
+    let mut out = Vec::new();
+    let mut add = |field: &str, range: Option<Range<usize>>, path: String, from: From| {
+        let mut path = path;
+        let mut rest = String::new();
+        if from == From::RootNode
+            && let Some(i) = path.find(':')
+        {
+            rest = path.split_off(i);
+        }
+        if !path.is_empty() {
+            out.push(Reference {
+                node: node.uid(),
+                field: field.to_owned(),
+                range,
+                path,
+                rest,
+                from,
+            });
+        }
+    };
+    for field in node.field_names() {
+        let text = node.field(field).unwrap_or_default();
+        let is_path = is_path_field(field);
+        if !is_path && !matches!(field, "connections" | "library") {
+            continue;
+        }
+        // The engine has read it, so there are no errors.
+        let _ = each_value(text, &mut |way, range| {
+            let from = match (field, way) {
+                ("connections", [Key::Index(_), Key::Field("from")]) => From::Node,
+                (
+                    "library",
+                    [
+                        Key::Entry(_),
+                        Key::Field("tracks"),
+                        Key::Index(_),
+                        Key::Field("path"),
+                    ],
+                ) => From::RootNode,
+                (_, []) if is_path => From::Node,
+                _ => return,
+            };
+            if let Some(path) = unquote(&text[range.clone()]) {
+                add(field, Some(range), path, from);
+            }
+        });
+    }
+    // Tracks depend on where `root_node` leads, also when nobody wrote it down.
+    if node.field("library").is_some() && node.field("root_node").is_none() {
+        add("root_node", None, default_root(node), From::Node);
+    }
+    out
+}
+
+/// The nodes of a scene that have paths.
+fn with_paths(scene: &SceneText) -> Vec<(&NodeText, Vec<Reference>)> {
+    let nodes = scene.nodes().map(|n| (&**n, references(n)));
+    nodes.filter(|(_, r)| !r.is_empty()).collect()
+}
+
+fn default_root(node: &NodeText) -> String {
+    let info = node_type(type_name(node)).and_then(|t| t.property("root_node"));
+    let default = info.and_then(|p| p.default).and_then(unquote);
+    default.unwrap_or_else(|| "..".to_owned())
+}
+
+/// The type of a node, or that of nodes that do not name one.
+pub(crate) fn type_name(node: &NodeText) -> &str {
+    node.desc().type_name.as_deref().unwrap_or("Node2D")
+}
+
+impl Reference {
+    /// The node that the path starts at.
+    fn start(&self, node: &NodeText, names: &Names) -> Option<NodeUid> {
+        if self.from == From::Node {
+            return Some(self.node);
+        }
+        let root = node.desc().root_node.clone();
+        let root = root.unwrap_or_else(|| default_root(node));
+        match names.resolve(self.node, &root) {
+            Target::Node(n, inside) if inside.is_empty() => Some(n),
+            _ => None,
+        }
+    }
+}
+
+/// Changes the paths of `new` that led somewhere in `old`, so that they lead
+/// there again. Returns what it could not do.
+pub(crate) fn follow(
+    old: &SceneText,
+    new: &mut SceneText,
+    instances: &Instances,
+) -> Result<Vec<(NodeUid, String)>, String> {
+    let now = new.clone();
+    let mut warnings = Vec::new();
+    let with_paths = with_paths(&now);
+    if with_paths.is_empty() {
+        return Ok(warnings);
+    }
+    let before = Names::new(old, instances);
+    let after = Names::new(&now, instances);
+    for (node, references) in with_paths {
+        let uid = node.uid();
+        let Some(old_node) = before.nodes.get(&uid) else {
+            continue;
+        };
+        let mut changes: HashMap<String, Vec<(Range<usize>, String)>> = HashMap::new();
+        for r in references {
+            // Where it starts does not change either: `root_node` is itself a
+            // path that is kept right.
+            let Some(start) = r.start(old_node, &before) else {
+                continue;
+            };
+            let target = before.resolve(start, &r.path);
+            if matches!(target, Target::Unknown | Target::Nowhere)
+                || !after.nodes.contains_key(&start)
+            {
+                continue;
+            }
+            let found = after.resolve(start, &r.path);
+            if found == target {
+                continue;
+            }
+            if let Target::Node(to, _) = target
+                && !after.nodes.contains_key(&to)
+            {
+                // `dangling` tells of paths to nowhere.
+                if let Target::Node(..) = found {
+                    let text = format!("{}: \"{}\" now leads to another node", r.field, r.path);
+                    warnings.push((uid, text));
+                }
+                continue;
+            }
+            let path = after.path(start, &target);
+            let path = path.filter(|p| after.resolve(start, p) == target);
+            let Some(path) = path else {
+                warnings.push((uid, format!("no path leads to \"{}\" any more", r.path)));
+                continue;
+            };
+            let value = quote(&format!("{path}{}", r.rest));
+            match r.range {
+                Some(range) => changes.entry(r.field).or_default().push((range, value)),
+                None => new.set_field(uid, &r.field, Some(&value))?,
+            }
+        }
+        for (field, changes) in changes {
+            let old = node.field(&field).unwrap_or_default();
+            new.set_field(uid, &field, Some(&replace_ranges(old, &changes)))?;
+        }
+    }
+    Ok(warnings)
+}
+
+/// Paths that lead to no node of the scene, with the node that has them and
+/// what to say about it. `base` is the folder that files in the scene are
+/// relative to.
+pub fn dangling(scene: &SceneText, base: &Path) -> Vec<(NodeUid, String)> {
+    dangling_with(scene, &Instances::new(base))
+}
+
+pub(crate) fn dangling_with(scene: &SceneText, instances: &Instances) -> Vec<(NodeUid, String)> {
+    let mut out = Vec::new();
+    let with_paths = with_paths(scene);
+    if with_paths.is_empty() {
+        return out;
+    }
+    let names = Names::new(scene, instances);
+    for (node, references) in with_paths {
+        for r in references {
+            let Some(start) = r.start(node, &names) else {
+                continue;
+            };
+            if names.resolve(start, &r.path) == Target::Nowhere {
+                let text = format!("{}: there is no node at \"{}\"", r.field, r.path);
+                out.push((r.node, text));
+            }
+        }
+    }
+    out
+}

@@ -107,7 +107,7 @@ pub(crate) fn text_event(
             "z" if shift => T::Redo,
             "z" => T::Undo,
             "y" => T::Redo,
-            _ => return None,
+            c => return shortcut(c, event.physical_key, mods).filter(|_| !event.repeat),
         },
         _ => {
             let text = event.text.as_ref()?;
@@ -119,11 +119,69 @@ pub(crate) fn text_event(
     })
 }
 
+/// Ctrl or Cmd with a letter or digit, which the layout names or, where that
+/// is not a Latin one, the key's place. Ctrl+Alt is AltGr on some keyboards.
+fn shortcut(
+    layout: &str,
+    physical: PhysicalKey,
+    mods: winit::keyboard::ModifiersState,
+) -> Option<rge_core::TextEvent> {
+    if mods.alt_key() {
+        return None;
+    }
+    let mut chars = layout.chars();
+    let key = match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphanumeric() => c.to_ascii_lowercase(),
+        _ => {
+            // `A` or `Num1`.
+            let name = format!("{:?}", map_key(physical)?);
+            let name = name.strip_prefix("Num").unwrap_or(&name);
+            let mut chars = name.chars();
+            let c = chars.next().filter(|_| chars.next().is_none())?;
+            c.to_ascii_lowercase()
+        }
+    };
+    Some(rge_core::TextEvent::Shortcut {
+        key,
+        shift: mods.shift_key(),
+    })
+}
+
 pub(crate) fn map_mouse(button: winit::event::MouseButton) -> Option<MouseButton> {
     match button {
         winit::event::MouseButton::Left => Some(MouseButton::Left),
         winit::event::MouseButton::Right => Some(MouseButton::Right),
         winit::event::MouseButton::Middle => Some(MouseButton::Middle),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::keyboard::ModifiersState;
+
+    #[test]
+    fn shortcuts_follow_the_layout_or_the_key() {
+        let press = |layout: &str, code: KeyCode, mods: ModifiersState| match shortcut(
+            layout,
+            PhysicalKey::Code(code),
+            mods,
+        ) {
+            Some(rge_core::TextEvent::Shortcut { key, shift }) => Some((key, shift)),
+            _ => None,
+        };
+        let ctrl = ModifiersState::CONTROL;
+        let shift = ctrl | ModifiersState::SHIFT;
+        assert_eq!(press("s", KeyCode::KeyS, ctrl), Some(('s', false)));
+        assert_eq!(press("s", KeyCode::KeyS, shift), Some(('s', true)));
+        // Dvorak has its S elsewhere, Russian has none.
+        assert_eq!(press("s", KeyCode::Semicolon, ctrl), Some(('s', false)));
+        assert_eq!(press("\u{44b}", KeyCode::KeyS, ctrl), Some(('s', false)));
+        assert_eq!(press("!", KeyCode::Digit1, shift), Some(('1', true)));
+        assert_eq!(press("\u{15f}", KeyCode::Semicolon, ctrl), None);
+        assert_eq!(press("-", KeyCode::Minus, ctrl), None);
+        let alt_gr = ctrl | ModifiersState::ALT;
+        assert_eq!(press("s", KeyCode::KeyS, alt_gr), None);
     }
 }

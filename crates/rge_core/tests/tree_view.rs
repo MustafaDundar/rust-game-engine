@@ -944,6 +944,27 @@ fn sideways_scrolling() {
 // Editing
 // ----------------------------------------------------------------------
 
+#[test]
+fn edits_deep_items_in_view() {
+    let (mut tree, id, _) = show(|t| {
+        let mut parent = None;
+        for i in 0..40 {
+            let item = t.create_item(parent, None);
+            t.set_text(item, 0, format!("Item {i}"));
+            t.set_editable(item, 0, true);
+            parent = Some(item);
+        }
+        t.set_selected(parent.unwrap(), 0);
+    });
+    assert!(tree.tree_view(id).unwrap().shows_bars().0);
+    assert!(tree.edit_tree_selected(id, false));
+    frame(&mut tree);
+    let t = tree.tree_view(id).unwrap();
+    // The lines before the name take more than the view is wide.
+    let name = 39.0 * t.item_margin - t.scroll_offset().x;
+    assert!((0.0..t.size.x - 40.0).contains(&name), "{name}");
+}
+
 /// The inventory with an editable first column, and the "Bow" being edited.
 fn editing() -> (SceneTree, NodeId, Log) {
     let (mut tree, id, log) = show(|t| {

@@ -14,6 +14,9 @@ pub struct DebugOverlay {
     pub show_stats: bool,
     /// Draw physics bodies, areas and tile colliders.
     pub show_collision: bool,
+    /// Draw 2D without its lights and `CanvasModulate`, like the "Display
+    /// Unshaded" view of Godot's editor.
+    pub unshaded: bool,
     /// Toggle the two options above with F3 and F4.
     pub hotkeys: bool,
     fps: f32,
@@ -26,6 +29,7 @@ impl Default for DebugOverlay {
         Self {
             show_stats: false,
             show_collision: false,
+            unshaded: false,
             hotkeys: true,
             fps: 0.0,
             frame_ms: 0.0,

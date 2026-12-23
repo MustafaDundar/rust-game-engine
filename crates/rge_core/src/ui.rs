@@ -281,7 +281,7 @@ impl Container {
         };
         let len = track_size[axis];
         let content = self.content[axis].max(1.0);
-        let grab = (view[axis] / content * len).clamp(SCROLL_BAR * 2.0, len);
+        let grab = (view[axis] / content * len).max(SCROLL_BAR * 2.0).min(len);
         let max = self.max_scroll()[axis];
         let t = if max > 0.0 {
             self.scroll[axis] / max
@@ -688,7 +688,7 @@ impl SceneTree {
             NodeKind::Container(c) => c.kind == ContainerKind::Tabs && c.tabs_visible,
             _ => false,
         };
-        enabled && self.is_visible_in_tree(id)
+        enabled && self.is_visible_in_tree(id) && !self.is_behind_modal(id)
     }
 
     /// Screen-ish rectangle (min, max) of a focusable control, for navigation.
@@ -1521,12 +1521,15 @@ impl SceneTree {
 
     /// Starts editing a `LineEdit` (and focuses it), like Godot's `edit()`.
     pub fn edit_line(&mut self, id: NodeId) {
+        let Some(e) = self.line_edit(id) else {
+            return;
+        };
+        if !e.editable || e.editing || self.is_behind_modal(id) {
+            return;
+        }
         let Some(e) = self.line_edit_mut(id) else {
             return;
         };
-        if !e.editable || e.editing {
-            return;
-        }
         e.editing = true;
         self.focused = Some(id);
         self.input.keyboard_captured = true;
@@ -1752,8 +1755,11 @@ impl SceneTree {
 
     /// False if a scroll container above `id` hides the point `mouse`
     /// (given in the space `id` is drawn in), so clicks on scrolled-away
-    /// controls do nothing.
+    /// controls do nothing. Nor do clicks behind a modal branch.
     pub(crate) fn visible_at(&self, id: NodeId, mouse: Vec2) -> bool {
+        if self.is_behind_modal(id) {
+            return false;
+        }
         let mut cur = self.node(id).and_then(|n| n.parent);
         while let Some(p) = cur {
             let Some(n) = self.node(p) else { break };
@@ -2096,6 +2102,8 @@ pub struct OptionButton {
     /// color fields). Set by themes ([`crate::StyleBox`]).
     pub stylebox: crate::StyleBox,
     pub(crate) open: bool,
+    /// The list is above the button, where it has more room.
+    pub(crate) above: bool,
     pub(crate) highlighted: i32,
     pub(crate) hovered: bool,
 }
@@ -2117,6 +2125,7 @@ impl OptionButton {
             highlight_color: Color::hex(0x2a9d8f),
             stylebox: crate::StyleBox::default(),
             open: false,
+            above: false,
             highlighted: -1,
             hovered: false,
         }
@@ -2141,12 +2150,20 @@ impl OptionButton {
     /// The popup's item rectangles, (offset, size) relative to the button.
     pub(crate) fn item_rects(&self) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
         let h = self.size.y;
+        let top = self.popup_rect().0.y + 2.0;
         (0..self.items.len()).map(move |i| {
             (
-                Vec2::new(0.0, h * (i + 1) as f32 + 2.0),
+                Vec2::new(0.0, top + h * i as f32),
                 Vec2::new(self.size.x, h),
             )
         })
+    }
+
+    /// The popup, (offset, size) relative to the button.
+    pub(crate) fn popup_rect(&self) -> (Vec2, Vec2) {
+        let height = self.size.y * self.items.len() as f32 + 4.0;
+        let top = if self.above { -height } else { self.size.y };
+        (Vec2::new(0.0, top), Vec2::new(self.size.x, height))
     }
 }
 
@@ -2189,6 +2206,23 @@ impl SceneTree {
         o.selected = index;
         if changed || o.allow_reselect {
             self.emit_signal(id, "item_selected", [Variant::Int(index as i64)]);
+        }
+    }
+
+    /// Opens the list below the button, or above it if only there is room.
+    fn open_options(&mut self, id: NodeId, highlighted: i32) {
+        // A height of the screen in the button's own space.
+        let local = |tree: &Self, y: f32| {
+            let screen = Vec2::new(0.0, y);
+            tree.local_mouse(id, screen, tree.screen_to_world(screen)).y
+        };
+        let above = -local(self, 0.0);
+        let bottom = local(self, self.viewport_size().y);
+        if let Some(o) = self.option_button_mut(id) {
+            let below = bottom - o.size.y;
+            o.above = o.popup_rect().1.y > below && above > below;
+            o.open = true;
+            o.highlighted = highlighted;
         }
     }
 
@@ -2259,8 +2293,8 @@ impl SceneTree {
             o.hovered = inside;
             // Like Godot's OptionButton, it opens on press.
             if down && inside {
-                o.open = true;
-                o.highlighted = o.selected;
+                let selected = o.selected;
+                self.open_options(id, selected);
                 self.focused = Some(id);
                 self.press_consumed = true;
             }
@@ -2276,9 +2310,8 @@ impl SceneTree {
         };
         if !o.open {
             if pressed(self, "ui_accept") {
-                let o = self.option_button_mut(id).expect("checked");
-                o.open = true;
-                o.highlighted = o.selected.max(0);
+                let selected = o.selected.max(0);
+                self.open_options(id, selected);
                 return true;
             }
             return false;

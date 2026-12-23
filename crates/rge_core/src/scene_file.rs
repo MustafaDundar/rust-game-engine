@@ -101,6 +101,11 @@ pub enum ColorValue {
 }
 
 impl ColorValue {
+    /// The color, or `None` if the text is not one.
+    pub fn color(&self) -> Option<Color> {
+        self.to_color("").ok()
+    }
+
     fn to_color(&self, node: &str) -> Result<Color, SceneError> {
         match self {
             ColorValue::Rgb(r, g, b) => Ok(Color::rgb(*r, *g, *b)),
@@ -131,7 +136,8 @@ impl ColorValue {
         }
     }
 
-    fn from_color(c: Color) -> Self {
+    /// `"#rrggbb"` or `"#rrggbbaa"` where that is exact, otherwise numbers.
+    pub fn from_color(c: Color) -> Self {
         let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let close = |v: f32| ((b(v) as f32 / 255.0) - v).abs() < 1e-4;
         if [c.r, c.g, c.b, c.a].into_iter().all(close) {
@@ -450,6 +456,7 @@ pub struct TerrainDesc {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TileSetDesc {
+    /// The atlas; `""` for none yet.
     pub texture: String,
     pub tile_size: (u32, u32),
     /// Atlas size in tiles; defaults to the texture size divided by `tile_size`.
@@ -1691,13 +1698,20 @@ impl PackedScene {
     /// Every file this scene reads: instanced scenes (recursively) and assets.
     /// Useful for hot reloading with [`crate::FileWatcher`].
     pub fn dependencies(&self) -> Vec<PathBuf> {
-        fn walk(d: &NodeDesc, base: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+        fn walk(
+            d: &NodeDesc,
+            base: &Path,
+            out: &mut Vec<PathBuf>,
+            scenes: &mut Vec<PathBuf>,
+            depth: usize,
+        ) {
             let mut add = |p: &Option<String>| {
                 if let Some(p) = p {
                     out.push(base.join(p));
                 }
             };
             add(&d.texture);
+            add(&d.normal_map);
             add(&d.font);
             add(&d.title_font);
             let mut items: Vec<&TreeItemDesc> = d.tree_items.iter().collect();
@@ -1707,27 +1721,30 @@ impl PackedScene {
                 items.extend(&item.children);
             }
             add(&d.stream);
-            add(&d.tile_set.as_ref().map(|t| t.texture.clone()));
+            let tiles = d.tile_set.as_ref().map(|t| t.texture.clone());
+            add(&tiles.filter(|t| !t.is_empty()));
             add(&d.material.as_ref().and_then(|m| m.shader.clone()));
             add(&d.theme);
             if let Some(inst) = &d.instance {
                 let path = base.join(inst);
-                if depth < 32
-                    && !out.contains(&path)
-                    && let Ok(sub) = PackedScene::load(&path)
-                {
-                    out.push(path);
-                    walk(&sub.root, &sub.base_dir, out, depth + 1);
-                } else if !out.contains(&path) {
+                // Each file once, whatever way leads to it.
+                let file = crate::fs::normalize(&path);
+                if !scenes.contains(&file) {
+                    scenes.push(file);
+                    if depth < MAX_INSTANCE_DEPTH
+                        && let Ok(sub) = PackedScene::load(&path)
+                    {
+                        walk(&sub.root, &sub.base_dir, out, scenes, depth + 1);
+                    }
                     out.push(path);
                 }
             }
             for c in &d.children {
-                walk(c, base, out, depth);
+                walk(c, base, out, scenes, depth);
             }
         }
         let mut out = Vec::new();
-        walk(&self.root, &self.base_dir, &mut out, 0);
+        walk(&self.root, &self.base_dir, &mut out, &mut Vec::new(), 0);
         out.sort();
         out.dedup();
         out
@@ -1735,7 +1752,21 @@ impl PackedScene {
 
     /// Builds a [`Node`] tree ready for `SceneTree::add_child`, loading assets and creating scripts.
     pub fn instantiate(&self, tree: &mut SceneTree) -> Result<Node, SceneError> {
-        build(&self.root, tree, &self.base_dir, &mut Vec::new())
+        build(&self.root, tree, &self.base_dir, &mut Building::default())
+    }
+
+    /// Like [`Self::instantiate`], but builds what it can and returns the
+    /// problems beside it, for tools that show unfinished scenes. A node whose
+    /// type is unknown or whose files are missing keeps its name, transform and
+    /// children (as a `Node2D` if nothing else is possible).
+    pub fn instantiate_lenient(&self, tree: &mut SceneTree) -> (Node, Vec<SceneProblem>) {
+        let mut state = Building {
+            problems: Some(Vec::new()),
+            ..Building::default()
+        };
+        let node = build(&self.root, tree, &self.base_dir, &mut state)
+            .expect("problems are noted, not returned");
+        (node, state.problems.unwrap_or_default())
     }
 
     /// Captures the live subtree at `id` as a scene. Asset paths are written relative to `base_dir`.
@@ -1791,11 +1822,46 @@ impl SceneTree {
 // File -> Node
 // ---------------------------------------------------------------------------
 
+/// What went wrong with one node of a scene
+/// (see [`PackedScene::instantiate_lenient`]).
+#[derive(Debug)]
+pub struct SceneProblem {
+    /// Child indexes leading from the scene's root to the node, in the scene
+    /// file. For a node inside an instanced scene, those of the instance.
+    pub path: Vec<usize>,
+    pub error: SceneError,
+}
+
+/// The state of building one scene.
+#[derive(Default)]
+struct Building {
+    /// The instanced files being built, to notice a scene inside itself.
+    files: Vec<PathBuf>,
+    /// Problems so far. `None`: the first one ends the building.
+    problems: Option<Vec<SceneProblem>>,
+    /// Child indexes of the node being built.
+    path: Vec<usize>,
+}
+
+impl Building {
+    /// Notes the problem, or returns it if problems are not accepted.
+    fn report(&mut self, error: SceneError) -> Result<(), SceneError> {
+        let Some(problems) = &mut self.problems else {
+            return Err(error);
+        };
+        problems.push(SceneProblem {
+            path: self.path.clone(),
+            error,
+        });
+        Ok(())
+    }
+}
+
 fn build(
     desc: &NodeDesc,
     tree: &mut SceneTree,
     base: &Path,
-    stack: &mut Vec<PathBuf>,
+    state: &mut Building,
 ) -> Result<Node, SceneError> {
     let name = if desc.name.is_empty() {
         "Node"
@@ -1803,21 +1869,26 @@ fn build(
         &desc.name
     };
     let mut node = match &desc.instance {
-        Some(file) => {
-            let path = base.join(file);
-            if stack.contains(&path) {
-                return Err(SceneError::Recursive(path));
+        Some(file) => match instance(base.join(file), tree, state) {
+            Ok(mut inner) => {
+                if !desc.name.is_empty() {
+                    inner.name = desc.name.clone();
+                }
+                inner
             }
-            let sub = PackedScene::load(&path)?;
-            stack.push(path);
-            let mut inner = build(&sub.root, tree, &sub.base_dir, stack)?;
-            stack.pop();
-            if !desc.name.is_empty() {
-                inner.name = desc.name.clone();
+            Err(e) => {
+                state.report(e)?;
+                Node::new(name, NodeKind::Node2D)
             }
-            inner
-        }
-        None => Node::new(name, kind(desc, tree, base)?),
+        },
+        None => match kind(desc, tree, base) {
+            Ok(kind) => Node::new(name, kind),
+            Err(e) => {
+                state.report(e)?;
+                let kind = kind(&without_files(desc), tree, base);
+                Node::new(name, kind.unwrap_or(NodeKind::Node2D))
+            }
+        },
     };
 
     if let Some(p) = desc.position {
@@ -1842,14 +1913,10 @@ fn build(
         );
         if let Some(file) = &m.shader {
             let path = base.join(file);
-            let id = tree
-                .materials
-                .load_shader(&path)
-                .map_err(|message| SceneError::Asset {
-                    path: path.clone(),
-                    message,
-                })?;
-            material.shader = Some(id);
+            match tree.materials.load_shader(&path) {
+                Ok(id) => material.shader = Some(id),
+                Err(message) => state.report(SceneError::Asset { path, message })?,
+            }
         }
         for (k, v) in &m.params {
             let mut value = [0.0; 4];
@@ -1864,14 +1931,19 @@ fn build(
         node.use_parent_material = u;
     }
     if let Some(file) = &desc.theme {
-        let id = tree.load_theme(base.join(file))?;
-        node = node.with_theme(id);
+        match tree.load_theme(base.join(file)) {
+            Ok(id) => node = node.with_theme(id),
+            Err(e) => state.report(e)?,
+        }
     }
     if let Some(v) = &desc.theme_type_variation {
         node = node.with_theme_type_variation(v);
     }
     for (name, item) in &desc.theme_overrides {
-        node = node.with_theme_override(name, item.to_value(name, &desc.name)?);
+        match item.to_value(name, &desc.name) {
+            Ok(value) => node = node.with_theme_override(name, value),
+            Err(e) => state.report(e)?,
+        }
     }
     if let Some(a) = desc.anchor {
         node.anchor = Some(v2(a));
@@ -1881,23 +1953,70 @@ fn build(
         node.meta.insert(k.clone(), v.into());
     }
     if let Some(script) = &desc.script {
-        let s = tree
-            .scripts
-            .create(script)
-            .ok_or_else(|| SceneError::UnknownScript {
+        match tree.scripts.create(script) {
+            Some(s) => node.script = Some(s),
+            None => state.report(SceneError::UnknownScript {
                 node: name.to_owned(),
                 script: script.clone(),
-            })?;
-        node.script = Some(s);
+            })?,
+        }
     }
     for c in &desc.connections {
         node.connections
             .push((c.from.clone(), c.signal.clone(), c.method.clone()));
     }
-    for child in &desc.children {
-        node.children.push(build(child, tree, base, stack)?);
+    // Problems inside an instance are reported as the instance's.
+    let inside = !state.files.is_empty();
+    for (i, child) in desc.children.iter().enumerate() {
+        if !inside {
+            state.path.push(i);
+        }
+        node.children.push(build(child, tree, base, state)?);
+        if !inside {
+            state.path.pop();
+        }
     }
     Ok(node)
+}
+
+/// Scenes inside of scenes go no deeper than this.
+const MAX_INSTANCE_DEPTH: usize = 48;
+
+/// Builds the root of an instanced scene file.
+fn instance(path: PathBuf, tree: &mut SceneTree, state: &mut Building) -> Result<Node, SceneError> {
+    // `../b/b.ron` and `../a/a.ron` make the path longer each time around, and
+    // links can hide that a file is the same.
+    let file = crate::fs::normalize(&path);
+    if state.files.contains(&file) || state.files.len() >= MAX_INSTANCE_DEPTH {
+        return Err(SceneError::Recursive(path));
+    }
+    let sub = PackedScene::load(&path)?;
+    state.files.push(file);
+    let inner = build(&sub.root, tree, &sub.base_dir, state);
+    state.files.pop();
+    inner
+}
+
+/// The node alone, reading no textures, fonts or sounds.
+fn without_files(desc: &NodeDesc) -> NodeDesc {
+    fn no_icons(item: &mut TreeItemDesc) {
+        item.cells.values_mut().for_each(|c| c.icon = None);
+        item.children.iter_mut().for_each(no_icons);
+    }
+    let mut desc = NodeDesc {
+        children: Vec::new(),
+        texture: None,
+        normal_map: None,
+        font: None,
+        title_font: None,
+        stream: None,
+        ..desc.clone()
+    };
+    desc.tree_items.iter_mut().for_each(no_icons);
+    if let Some(item) = &mut desc.tree_root_item {
+        no_icons(item);
+    }
+    desc
 }
 
 fn parse_visibility(node: &str, v: Option<&str>) -> Result<crate::TouchVisibility, SceneError> {
@@ -2233,6 +2352,15 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             NodeKind::Line2D(Box::new(l))
         }
         "NavigationRegion2D" => {
+            // Baking has no answer to more than this.
+            let sane = |v: f32| v.abs() <= 1e6;
+            if !d.outlines.iter().flatten().all(|p| sane(p.0) && sane(p.1))
+                || !d.agent_radius.is_none_or(sane)
+            {
+                return Err(bad(
+                    "outlines and agent_radius must be numbers from -1000000 to 1000000",
+                ));
+            }
             let mut nav =
                 crate::NavigationPolygon::new().with_agent_radius(d.agent_radius.unwrap_or(10.0));
             for o in &d.outlines {
@@ -2724,8 +2852,14 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 node: node.to_owned(),
                 field: "tile_set",
             })?;
-            let tex_path = base.join(&ts.texture);
-            let tex = load_texture(tree, &tex_path, d.pixelated.unwrap_or(true))?;
+            if ts.tile_size.0 == 0 || ts.tile_size.1 == 0 {
+                return Err(bad("tile_size must be at least (1, 1)"));
+            }
+            let tex = match ts.texture.as_str() {
+                // Not chosen yet, or (in a packed scene) not from a file.
+                "" => TextureId::WHITE,
+                file => load_texture(tree, &base.join(file), d.pixelated.unwrap_or(true))?,
+            };
             let atlas_size = ts.atlas_size.unwrap_or_else(|| {
                 let (w, h) = tree
                     .textures
@@ -3023,6 +3157,8 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.size = Some(t2(s.size));
             d.hframes = Some(s.hframes);
             d.vframes = Some(s.vframes);
+            d.color = (s.modulate != Color::WHITE).then(|| ColorValue::from_color(s.modulate));
+            d.centered = (!s.centered).then_some(false);
             d.flip_h = s.flip_h.then_some(true);
             d.animations = s
                 .animations
@@ -3490,6 +3626,8 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             d.step = (s.step != 1.0).then_some(s.step);
             d.value = Some(s.value);
             d.size = Some(t2(s.size));
+            let def = crate::Slider::new(0.0, 1.0, 0.0, 1.0).fill_color;
+            d.color = (s.fill_color != def).then(|| ColorValue::from_color(s.fill_color));
         }
         NodeKind::TouchScreenButton(b) => {
             let def = crate::touch::touch_button(b.shape, None);

@@ -150,7 +150,8 @@ impl AnimatedSprite {
             return false;
         }
         self.elapsed += delta;
-        let step = 1.0 / fps;
+        // Faster than anyone could see; it bounds the loop.
+        let step = 1.0 / fps.min(10_000.0);
         while self.elapsed >= step {
             self.elapsed -= step;
             if self.frame + 1 < count {
@@ -547,6 +548,11 @@ impl FreedChildren {
         if let Some(others) = self.others.get_mut() {
             others.ids.push(id);
         }
+    }
+
+    /// The children that are left, in a new order.
+    pub fn reordered(&mut self, left: &[NodeId]) {
+        self.others = std::cell::OnceCell::from(Shrinking::from(left.to_vec()));
     }
 
     /// `children` without the freed ones, and how many were looked at.
