@@ -176,7 +176,9 @@ impl ItemList {
             Vec2::new(BAR, self.size.y),
         );
         let len = self.size.y;
-        let grab = (self.size.y / self.content_height() * len).clamp(BAR * 2.0, len);
+        let grab = (self.size.y / self.content_height() * len)
+            .max(BAR * 2.0)
+            .min(len);
         let t = self.scroll / self.max_scroll().max(1.0);
         let grabber = (
             Vec2::new(self.size.x - BAR, (len - grab) * t),

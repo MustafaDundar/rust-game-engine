@@ -27,6 +27,10 @@ pub struct Curve2D {
     baked: Option<Baked>,
 }
 
+/// A curve is baked into at most this many points; a longer one gets a wider
+/// interval.
+const MAX_BAKED_POINTS: usize = 100_000;
+
 #[derive(Clone, Debug, PartialEq)]
 struct Baked {
     interval: f32,
@@ -119,6 +123,21 @@ impl Curve2D {
 
     fn bake(&self) -> Baked {
         let interval = self.bake_interval.max(0.01);
+        // Points nothing can be measured to are left out.
+        let usable = |p: &CurvePoint| {
+            [p.position, p.in_handle, p.out_handle]
+                .iter()
+                .all(|v| v.abs().max_element() < 1e15 && !v.is_nan())
+        };
+        if !self.points.iter().all(usable) {
+            let points = self.points.iter().copied().filter(usable).collect();
+            return Self {
+                points,
+                bake_interval: self.bake_interval,
+                baked: None,
+            }
+            .bake();
+        }
         let n = self.points.len();
         if n < 2 {
             let points: Vec<Vec2> = self.points.iter().map(|p| p.position).collect();
@@ -131,18 +150,26 @@ impl Curve2D {
         }
         // A fine polyline with arc lengths, then points every `interval`
         // along it (and every original point, so corners stay sharp).
+        let segments: Vec<(Vec<Vec2>, f32)> = (0..n - 1)
+            .map(|i| {
+                let straight = self.points[i].out_handle == Vec2::ZERO
+                    && self.points[i + 1].in_handle == Vec2::ZERO;
+                let steps = if straight { 1 } else { 64 };
+                let mut fine = vec![self.points[i].position];
+                for k in 1..=steps {
+                    fine.push(self.sample(i, k as f32 / steps as f32));
+                }
+                let len = fine.windows(2).map(|w| w[0].distance(w[1])).sum();
+                (fine, len)
+            })
+            .collect();
+        let length: f32 = segments.iter().map(|(_, len)| len).sum();
+        let room = MAX_BAKED_POINTS.saturating_sub(n + 1).max(1);
+        let spacing = interval.max(length / room as f32);
         let mut points = vec![self.points[0].position];
         let mut dist = vec![0.0];
-        for i in 0..n - 1 {
-            let straight = self.points[i].out_handle == Vec2::ZERO
-                && self.points[i + 1].in_handle == Vec2::ZERO;
-            let steps = if straight { 1 } else { 64 };
-            let mut fine = vec![self.points[i].position];
-            for k in 1..=steps {
-                fine.push(self.sample(i, k as f32 / steps as f32));
-            }
-            let seg_len: f32 = fine.windows(2).map(|w| w[0].distance(w[1])).sum();
-            let count = (seg_len / interval).round().max(1.0) as usize;
+        for (fine, seg_len) in segments {
+            let count = (seg_len / spacing).round().max(1.0) as usize;
             let step = seg_len / count as f32;
             let start = *dist.last().expect("not empty");
             // Walk the fine polyline, emitting a point every `step`.
@@ -150,7 +177,7 @@ impl Curve2D {
             for c in 1..=count {
                 let target = step * c as f32;
                 let point = if c == count {
-                    fine[steps]
+                    fine[fine.len() - 1]
                 } else {
                     loop {
                         let len = fine[j].distance(fine[j + 1]);

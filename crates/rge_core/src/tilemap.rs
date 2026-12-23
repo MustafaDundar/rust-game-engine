@@ -45,6 +45,14 @@ pub struct Terrain {
     pub occluder: bool,
 }
 
+impl Terrain {
+    /// Whether an atlas tile is one of its 16.
+    fn contains(&self, atlas: AtlasCoords) -> bool {
+        let inside = |origin: u32, at: u32| at.checked_sub(origin).is_some_and(|d| d < 4);
+        inside(self.origin.0, atlas.0) && inside(self.origin.1, atlas.1)
+    }
+}
+
 /// How a tile blocks light (Godot's per-tile occluder polygons).
 #[derive(Clone, Debug, PartialEq)]
 pub enum TileOccluder {
@@ -136,8 +144,12 @@ impl TileAnimation {
             c => (f % c, f / c),
         };
         (
-            first.0 + (1 + self.separation.0) * fx,
-            first.1 + (1 + self.separation.1) * fy,
+            first
+                .0
+                .saturating_add(self.separation.0.saturating_add(1).saturating_mul(fx)),
+            first
+                .1
+                .saturating_add(self.separation.1.saturating_add(1).saturating_mul(fy)),
         )
     }
 
@@ -290,11 +302,7 @@ impl TileSet {
         }
         self.terrains
             .iter()
-            .any(|t| {
-                t.occluder
-                    && (t.origin.0..t.origin.0 + 4).contains(&atlas.0)
-                    && (t.origin.1..t.origin.1 + 4).contains(&atlas.1)
-            })
+            .any(|t| t.occluder && t.contains(atlas))
             .then_some(&TileOccluder::Full)
     }
 
@@ -309,10 +317,7 @@ impl TileSet {
         }
         self.terrains
             .iter()
-            .find(|t| {
-                (t.origin.0..t.origin.0 + 4).contains(&atlas.0)
-                    && (t.origin.1..t.origin.1 + 4).contains(&atlas.1)
-            })
+            .find(|t| t.contains(atlas))
             .map_or(TileCollision::None, |t| t.collision)
     }
 
@@ -326,8 +331,8 @@ impl TileSet {
         [
             atlas.0 as f32 / cols + eps,
             atlas.1 as f32 / rows + eps,
-            (atlas.0 + 1) as f32 / cols - eps,
-            (atlas.1 + 1) as f32 / rows - eps,
+            (atlas.0 as f32 + 1.0) / cols - eps,
+            (atlas.1 as f32 + 1.0) / rows - eps,
         ]
     }
 }
@@ -616,7 +621,10 @@ impl TileMapLayer {
                 | (same((x, y + 1)) as u32) << 2
                 | (same((x - 1, y)) as u32) << 3;
             let origin = self.tile_set.terrains[t].origin;
-            let atlas = (origin.0 + mask % 4, origin.1 + mask / 4);
+            let atlas = (
+                origin.0.saturating_add(mask % 4),
+                origin.1.saturating_add(mask / 4),
+            );
             if let Some(d) = self.cells.get_mut(&c) {
                 d.atlas = atlas;
             }
@@ -629,7 +637,10 @@ impl TileMapLayer {
         let mut by_terrain: HashMap<usize, Vec<Cell>> = HashMap::new();
         for (r, row) in rows.iter().enumerate() {
             for (c, ch) in row.chars().enumerate() {
-                let cell = (origin.0 + c as i32, origin.1 + r as i32);
+                let cell = (
+                    origin.0.saturating_add(c as i32),
+                    origin.1.saturating_add(r as i32),
+                );
                 match legend.iter().find(|(k, _)| *k == ch).map(|(_, v)| v) {
                     Some(TileChoice::Atlas(a)) => self.set_cell(cell, *a),
                     Some(TileChoice::Terrain(name)) => match self.tile_set.terrain_index(name) {

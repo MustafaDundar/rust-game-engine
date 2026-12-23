@@ -62,6 +62,11 @@ pub struct PlacedGlyph {
     pub atlas: u32,
 }
 
+/// Text of a size that is no number, or endless, takes no room.
+fn drawable(size: f32) -> f32 {
+    if size.is_finite() { size } else { 0.0 }
+}
+
 /// Simple shelf packer over an RGBA atlas.
 struct Atlas {
     texture: Option<TextureId>,
@@ -324,6 +329,7 @@ impl Fonts {
 
     /// Distance between two baselines.
     pub fn line_height(&mut self, font: FontId, size: f32) -> f32 {
+        let size = drawable(size);
         self.font(font)
             .horizontal_line_metrics(size)
             .map(|m| m.new_line_size)
@@ -340,6 +346,9 @@ impl Fonts {
         size: f32,
         oversample: f32,
     ) -> (f32, Option<PlacedGlyph>) {
+        if !size.is_finite() {
+            return (0.0, None);
+        }
         let (px, k) = self.raster_size(font, size, oversample);
         let g = self.glyph(font, ch, px);
         let quad = (g.size != Vec2::ZERO).then(|| PlacedGlyph {
@@ -359,6 +368,7 @@ impl Fonts {
 
     /// Distance from the top of a line to its baseline.
     pub fn ascent(&mut self, font: FontId, size: f32) -> f32 {
+        let size = drawable(size);
         self.font(font)
             .horizontal_line_metrics(size)
             .map(|m| m.ascent)
@@ -436,6 +446,9 @@ impl Fonts {
         size: f32,
         width: f32,
     ) -> Option<(PlacedGlyph, DrawShape)> {
+        if !size.is_finite() {
+            return None;
+        }
         let base = self.base(font);
         let px = self.layout_size(font, size);
         let index = self.font(base).lookup_glyph_index(ch);
@@ -523,7 +536,15 @@ impl Fonts {
         if let Some(g) = self.glyphs.get(&(font, ch, px)) {
             return *g;
         }
-        let (metrics, coverage) = self.font(font).rasterize(ch, px as f32);
+        // A picture that can't fit the atlas is not made: it could need more
+        // memory than there is.
+        let f = self.font(font);
+        let mut metrics = f.metrics(ch, px as f32);
+        let fits = metrics.width.max(metrics.height) <= (ATLAS_SIZE - 2 * PADDING) as usize;
+        let mut coverage = Vec::new();
+        if fits {
+            (metrics, coverage) = f.rasterize(ch, px as f32);
+        }
         let (w, h) = (metrics.width as u32, metrics.height as u32);
         let mut glyph = Glyph {
             uv: [0.0; 4],
@@ -532,7 +553,10 @@ impl Fonts {
             advance: metrics.advance_width,
             atlas: 0,
         };
-        if w > 0 && h > 0 {
+        if !fits {
+            log::warn!("glyph '{ch}' at {px}px is too large for the atlas");
+            glyph.size = Vec2::ZERO;
+        } else if w > 0 && h > 0 {
             let slot = self.atlas.allocate(w, h).or_else(|| {
                 // Atlas full: start over. Glyphs still in use are re-rasterized on demand.
                 log::debug!("glyph atlas full, clearing");
@@ -540,15 +564,9 @@ impl Fonts {
                 self.glyphs.clear();
                 self.atlas.allocate(w, h)
             });
-            match slot {
-                Some((x, y)) => {
-                    self.atlas.blit_coverage(x, y, w, h, &coverage);
-                    glyph.uv = Atlas::uv(x, y, w, h);
-                }
-                None => {
-                    log::warn!("glyph '{ch}' at {px}px is too large for the atlas");
-                    glyph.size = Vec2::ZERO;
-                }
+            if let Some((x, y)) = slot {
+                self.atlas.blit_coverage(x, y, w, h, &coverage);
+                glyph.uv = Atlas::uv(x, y, w, h);
             }
         }
         self.glyphs.insert((font, ch, px), glyph);
@@ -574,6 +592,9 @@ impl Fonts {
 
     /// Size of the text block in pixels (width of the widest line × number of lines).
     pub fn measure(&mut self, font: FontId, text: &str, size: f32) -> Vec2 {
+        if !size.is_finite() {
+            return Vec2::ZERO;
+        }
         let px = self.layout_size(font, size);
         let mut width: f32 = 0.0;
         let mut lines = 0;
@@ -608,6 +629,9 @@ impl Fonts {
         align: HAlign,
         oversample: f32,
     ) -> Vec<PlacedGlyph> {
+        if !size.is_finite() {
+            return Vec::new();
+        }
         let (px, k) = self.raster_size(font, size, oversample);
         let snap = !self.is_msdf(font);
         let ascent = self.ascent(font, px);

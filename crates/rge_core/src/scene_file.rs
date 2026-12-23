@@ -2233,6 +2233,15 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
             NodeKind::Line2D(Box::new(l))
         }
         "NavigationRegion2D" => {
+            // Baking has no answer to more than this.
+            let sane = |v: f32| v.abs() <= 1e6;
+            if !d.outlines.iter().flatten().all(|p| sane(p.0) && sane(p.1))
+                || !d.agent_radius.is_none_or(sane)
+            {
+                return Err(bad(
+                    "outlines and agent_radius must be numbers from -1000000 to 1000000",
+                ));
+            }
             let mut nav =
                 crate::NavigationPolygon::new().with_agent_radius(d.agent_radius.unwrap_or(10.0));
             for o in &d.outlines {
@@ -2724,6 +2733,9 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
                 node: node.to_owned(),
                 field: "tile_set",
             })?;
+            if ts.tile_size.0 == 0 || ts.tile_size.1 == 0 {
+                return Err(bad("tile_size must be at least (1, 1)"));
+            }
             let tex_path = base.join(&ts.texture);
             let tex = load_texture(tree, &tex_path, d.pixelated.unwrap_or(true))?;
             let atlas_size = ts.atlas_size.unwrap_or_else(|| {

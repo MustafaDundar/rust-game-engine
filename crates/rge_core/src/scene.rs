@@ -1442,7 +1442,7 @@ impl SceneTree {
                     material: crate::MaterialId::NONE,
                 },
                 _ => Ctx2 {
-                    z: parent.z + n.z_index,
+                    z: parent.z.saturating_add(n.z_index),
                     material: if n.use_parent_material {
                         parent.material
                     } else {
@@ -1574,7 +1574,8 @@ impl SceneTree {
                     let lo = corners.iter().fold(Vec2::INFINITY, |a, p| a.min(*p));
                     let hi = corners.iter().fold(Vec2::NEG_INFINITY, |a, p| a.max(*p));
                     let (c0, c1) = (t.local_to_map(lo), t.local_to_map(hi));
-                    let visible_area = (c1.0 - c0.0 + 1) as i64 * (c1.1 - c0.1 + 1) as i64;
+                    let span = |a: i32, b: i32| i64::from(b) - i64::from(a) + 1;
+                    let visible_area = span(c0.0, c1.0).saturating_mul(span(c0.1, c1.1));
                     let mut cells: Vec<(crate::Cell, crate::AtlasCoords)> =
                         if visible_area <= t.cell_count() as i64 * 2 {
                             (c0.1..=c1.1)

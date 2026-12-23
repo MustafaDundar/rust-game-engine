@@ -280,7 +280,7 @@ impl Container {
         };
         let len = track_size[axis];
         let content = self.content[axis].max(1.0);
-        let grab = (view[axis] / content * len).clamp(SCROLL_BAR * 2.0, len);
+        let grab = (view[axis] / content * len).max(SCROLL_BAR * 2.0).min(len);
         let max = self.max_scroll()[axis];
         let t = if max > 0.0 {
             self.scroll[axis] / max

@@ -158,7 +158,7 @@ impl Particles {
     fn spawn(&mut self, i: usize, emitter: &Affine2) {
         let mut rng = self
             .seed
-            .wrapping_add(i as u32 * 7919)
+            .wrapping_add((i as u32).wrapping_mul(7919))
             .wrapping_add(self.state.cycle.wrapping_mul(104_729));
         let mut r = || rand01(&mut rng);
         let offset = match self.emission_shape {
@@ -215,7 +215,8 @@ impl Particles {
     /// Advances the simulation. Returns true when a one-shot emitter has just finished.
     pub(crate) fn update(&mut self, delta: f32, emitter: &Affine2) -> bool {
         let delta = delta * self.speed_scale;
-        let count = self.amount.max(1) as usize;
+        // More would need gigabytes.
+        let count = self.amount.clamp(1, 10_000_000) as usize;
         if self.state.particles.len() != count {
             self.state.particles = vec![Particle::default(); count];
         }
