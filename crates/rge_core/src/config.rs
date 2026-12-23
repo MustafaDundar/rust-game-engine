@@ -13,13 +13,13 @@
 //!
 //! Godot recommends `ConfigFile` for settings; it is also fine for small game
 //! saves. Files Godot writes with `ConfigFile.save()` load here too (for the
-//! value types RGE knows: null, bools, ints, floats, strings, `Vector2` and
-//! arrays).
+//! value types RGE knows: null, bools, ints, floats, strings, `Vector2`,
+//! `Vector3`, `Quaternion` and arrays).
 
 use std::fmt::Write as _;
 use std::path::Path;
 
-use glam::Vec2;
+use glam::{Quat, Vec2, Vec3};
 
 use crate::Variant;
 
@@ -260,16 +260,19 @@ fn write_value(v: &Variant) -> String {
             out.push('"');
             out
         }
-        Variant::Vec2(v) => format!(
-            "Vector2({}, {})",
-            trim_float(v.x as f64),
-            trim_float(v.y as f64)
-        ),
+        Variant::Vec2(v) => write_numbers("Vector2", &v.to_array()),
+        Variant::Vec3(v) => write_numbers("Vector3", &v.to_array()),
+        Variant::Quat(q) => write_numbers("Quaternion", &q.to_array()),
         Variant::Array(items) => {
             let inner: Vec<String> = items.iter().map(write_value).collect();
             format!("[{}]", inner.join(", "))
         }
     }
+}
+
+fn write_numbers(name: &str, numbers: &[f32]) -> String {
+    let numbers = numbers.iter().map(|&n| trim_float(n as f64));
+    format!("{name}({})", numbers.collect::<Vec<_>>().join(", "))
 }
 
 /// Godot writes `Vector2(64, 320)` without trailing zeros.
@@ -355,6 +358,17 @@ impl Parser {
         }
     }
 
+    /// The numbers of a vector: `(1, 2.5)`.
+    fn numbers<const N: usize>(&mut self) -> Result<[f32; N], Incomplete> {
+        let mut out = [0.0; N];
+        for (i, n) in out.iter_mut().enumerate() {
+            self.expect(if i == 0 { '(' } else { ',' })?;
+            *n = self.number()? as f32;
+        }
+        self.expect(')')?;
+        Ok(out)
+    }
+
     fn value(&mut self) -> Result<Variant, Incomplete> {
         self.skip_ws();
         match self.peek() {
@@ -397,13 +411,12 @@ impl Parser {
                     "inf_neg" | "-inf" => Ok(Variant::Float(f64::NEG_INFINITY)),
                     "nan" => Ok(Variant::Float(f64::NAN)),
                     "Vector2" | "Vector2i" => {
-                        self.expect('(')?;
-                        let x = self.number()?;
-                        self.expect(',')?;
-                        let y = self.number()?;
-                        self.expect(')')?;
-                        Ok(Variant::Vec2(Vec2::new(x as f32, y as f32)))
+                        self.numbers().map(|n| Variant::Vec2(Vec2::from_array(n)))
                     }
+                    "Vector3" | "Vector3i" => {
+                        self.numbers().map(|n| Variant::Vec3(Vec3::from_array(n)))
+                    }
+                    "Quaternion" => self.numbers().map(|n| Variant::Quat(Quat::from_array(n))),
                     "" => Err(Incomplete::Bad(format!(
                         "unexpected `{}`",
                         self.peek().unwrap_or(' ')
@@ -413,7 +426,7 @@ impl Parser {
                         .map(Variant::Float)
                         .map_err(|_| Incomplete::Bad(format!("`{w}` is not a number"))),
                     w => w.parse().map(Variant::Int).map_err(|_| {
-                        Incomplete::Bad(format!("unknown value `{w}` (types RGE reads: null, bool, int, float, \"string\", Vector2(x, y), [arrays])"))
+                        Incomplete::Bad(format!("unknown value `{w}` (types RGE reads: null, bool, int, float, \"string\", Vector2(x, y), Vector3(x, y, z), Quaternion(x, y, z, w), [arrays])"))
                     }),
                 }
             }
@@ -492,6 +505,33 @@ mod tests {
             Some(&Variant::Array(vec![Variant::Int(1500), Variant::Int(900)]))
         );
         assert_eq!(cfg.sections().collect::<Vec<_>>(), ["display", "hiscores"]);
+    }
+
+    #[test]
+    fn keeps_positions_and_rotations_in_3d() {
+        let mut cfg = ConfigFile::new();
+        let turn = Quat::from_rotation_y(0.3);
+        cfg.set_value("a", "at", Vec3::new(64.0, -0.1, 1e-9));
+        cfg.set_value("a", "turn", turn);
+        cfg.set_value("a", "none", Quat::IDENTITY);
+        let text = cfg.to_text();
+        assert!(text.contains("none=Quaternion(0, 0, 0, 1)\n"), "{text}");
+        assert!(text.contains("at=Vector3(64, -0.1"), "{text}");
+        assert_eq!(ConfigFile::parse(&text).unwrap(), cfg);
+        // Godot's own for whole numbers.
+        let cfg = ConfigFile::parse("cell=Vector3i(1, -2, 3)\n").unwrap();
+        let cell = cfg.get_value("", "cell").and_then(Variant::as_vec3);
+        assert_eq!(cell, Some(Vec3::new(1.0, -2.0, 3.0)));
+        for bad in [
+            "Vector3(1, 2)",
+            "Vector3(1, 2, 3, 4)",
+            "Quaternion(1, 2, 3)",
+        ] {
+            let e = ConfigFile::parse(&format!("x={bad}\n")).unwrap_err();
+            assert!(matches!(e, ConfigError::Parse { line: 1, .. }), "{e}");
+        }
+        let e = ConfigFile::parse("x=Basis(1)\n").unwrap_err();
+        assert!(e.to_string().contains("Quaternion(x, y, z, w)"), "{e}");
     }
 
     #[test]

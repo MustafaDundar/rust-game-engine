@@ -747,7 +747,11 @@ impl MetaValue {
             Variant::Float(f) => MetaValue::Float(*f),
             Variant::Str(s) => MetaValue::Str(s.clone()),
             Variant::Vec2(v) => MetaValue::Vec2(v.x, v.y),
-            Variant::Nil | Variant::Node(_) | Variant::Array(_) => return None,
+            Variant::Nil
+            | Variant::Vec3(_)
+            | Variant::Quat(_)
+            | Variant::Node(_)
+            | Variant::Array(_) => return None,
         })
     }
 }

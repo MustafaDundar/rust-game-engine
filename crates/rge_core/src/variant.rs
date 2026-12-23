@@ -1,4 +1,4 @@
-use glam::Vec2;
+use glam::{Quat, Vec2, Vec3};
 
 use crate::NodeId;
 
@@ -15,6 +15,9 @@ pub enum Variant {
     Float(f64),
     Str(String),
     Vec2(Vec2),
+    Vec3(Vec3),
+    /// A rotation in 3D.
+    Quat(Quat),
     Node(NodeId),
     /// A list of values (e.g. high scores in a `ConfigFile`).
     Array(Vec<Variant>),
@@ -58,6 +61,20 @@ impl Variant {
         }
     }
 
+    pub fn as_vec3(&self) -> Option<Vec3> {
+        match self {
+            Variant::Vec3(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn as_quat(&self) -> Option<Quat> {
+        match self {
+            Variant::Quat(v) => Some(*v),
+            _ => None,
+        }
+    }
+
     pub fn as_array(&self) -> Option<&[Variant]> {
         match self {
             Variant::Array(v) => Some(v),
@@ -90,6 +107,8 @@ impl_from!(
     f64 => Float,
     String => Str,
     Vec2 => Vec2,
+    Vec3 => Vec3,
+    Quat => Quat,
     NodeId => Node,
 );
 
@@ -102,5 +121,23 @@ impl<T: Into<Variant>> From<Vec<T>> for Variant {
 impl From<&str> for Variant {
     fn from(v: &str) -> Self {
         Variant::Str(v.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_in_3d() {
+        let at = Variant::from(Vec3::new(1.0, 2.0, 3.0));
+        let turn = Variant::from(Quat::IDENTITY);
+        assert_eq!(at.as_vec3(), Some(Vec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(turn.as_quat(), Some(Quat::IDENTITY));
+        assert_eq!(
+            (at.as_vec2(), at.as_quat(), turn.as_vec3()),
+            (None, None, None)
+        );
+        assert!(size_of::<Variant>() <= 32);
     }
 }
