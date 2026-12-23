@@ -128,6 +128,9 @@ pub struct SceneTree {
     pub scripts: crate::ScriptRegistry,
     /// FPS counter and collision shape display (F3 / F4).
     pub debug: crate::DebugOverlay,
+    /// Types of nodes with properties that were to be animated in vain: what
+    /// was warned about.
+    pub(crate) not_animated: HashSet<(&'static str, crate::TweenProperty)>,
     pub(crate) tweens: Vec<crate::tween::Tween>,
     pub(crate) next_tween_id: u64,
     /// Background color of the window.
@@ -265,6 +268,7 @@ impl SceneTree {
             audio: Audio::default(),
             scripts: crate::ScriptRegistry::default(),
             debug: crate::DebugOverlay::default(),
+            not_animated: HashSet::new(),
             tweens: Vec::new(),
             next_tween_id: 0,
             clear_color: Color::hex(0x1e1e24),

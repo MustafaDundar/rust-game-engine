@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use glam::Vec2;
+use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -197,7 +197,11 @@ pub enum AutoplayDesc {
     Name(String),
 }
 
-/// A keyframe value: `0.5`, `(x, y)`, or a color (`"#ff0000"`, `(r, g, b)`, `(r, g, b, a)`).
+/// A keyframe value: `0.5`, `(x, y)`, a color (`"#ff0000"`, `(r, g, b)`, `(r, g, b, a)`),
+/// or for a property of a 3D node `(x, y, z)` or a quaternion `(x, y, z, w)`.
+///
+/// The property says what three and four numbers are, so reading a file gives
+/// `Color` for all of them.
 ///
 /// More will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -207,6 +211,38 @@ pub enum KeyValueDesc {
     Float(f32),
     Vec2(f32, f32),
     Color(ColorValue),
+    Vec3(f32, f32, f32),
+    Quat(f32, f32, f32, f32),
+}
+
+impl KeyValueDesc {
+    /// The value for a key of a track that animates `property`.
+    fn to_value(&self, node: &str, property: &str) -> Result<crate::TweenValue, SceneError> {
+        let is_color =
+            crate::TweenProperty::parse(property) == Some(crate::TweenProperty::Modulate);
+        Ok(match self {
+            Self::Float(f) => (*f).into(),
+            Self::Vec2(x, y) => Vec2::new(*x, *y).into(),
+            Self::Color(ColorValue::Rgb(x, y, z)) if !is_color => Vec3::new(*x, *y, *z).into(),
+            Self::Color(ColorValue::Rgba(x, y, z, w)) if !is_color => {
+                Quat::from_xyzw(*x, *y, *z, *w).into()
+            }
+            Self::Color(c) => c.to_color(node)?.into(),
+            Self::Vec3(x, y, z) => Vec3::new(*x, *y, *z).into(),
+            Self::Quat(x, y, z, w) => Quat::from_xyzw(*x, *y, *z, *w).into(),
+        })
+    }
+
+    fn from_value(value: crate::TweenValue) -> Self {
+        use crate::TweenValue;
+        match value {
+            TweenValue::Float(f) => Self::Float(f),
+            TweenValue::Vec2(v) => Self::Vec2(v.x, v.y),
+            TweenValue::Color(c) => Self::Color(ColorValue::from_color(c)),
+            TweenValue::Vec3(v) => Self::Vec3(v.x, v.y, v.z),
+            TweenValue::Quat(q) => Self::Quat(q.x, q.y, q.z, q.w),
+        }
+    }
 }
 
 /// A number, or a `(min, max)` range.
@@ -299,11 +335,8 @@ impl KeyframeAnimationDesc {
                     KeyDesc::Plain(time, v) => (*time, v, 1.0),
                     KeyDesc::Eased(time, v, e) => (*time, v, *e),
                 };
-                let value: crate::tween::TweenValue = match v {
-                    KeyValueDesc::Float(f) => (*f).into(),
-                    KeyValueDesc::Vec2(x, y) => Vec2::new(*x, *y).into(),
-                    KeyValueDesc::Color(c) => c.to_color(node)?.into(),
-                };
+                let property = crate::animation::split_path(&t.path).1;
+                let value = v.to_value(node, property)?;
                 keys.push(crate::Keyframe::new(time, value).with_transition(transition));
             }
             let before = anim.tracks.len();
@@ -313,7 +346,9 @@ impl KeyframeAnimationDesc {
                     path: PathBuf::from(node),
                     message: format!(
                         "track '{}': not an animatable property (use position, position:x, \
-                         position:y, rotation, scale, modulate, modulate:a, progress or progress_ratio)",
+                         position:y, rotation, scale, modulate, modulate:a, progress or progress_ratio, \
+                         or a number or rotation of a 3D node such as position:z, \
+                         rotation_degrees, quaternion or fov)",
                         t.path
                     ),
                 });
@@ -353,13 +388,7 @@ impl KeyframeAnimationDesc {
                     keys: keys
                         .iter()
                         .map(|k| {
-                            let v = match k.value {
-                                crate::tween::TweenValue::Float(f) => KeyValueDesc::Float(f),
-                                crate::tween::TweenValue::Vec2(v) => KeyValueDesc::Vec2(v.x, v.y),
-                                crate::tween::TweenValue::Color(c) => {
-                                    KeyValueDesc::Color(ColorValue::from_color(c))
-                                }
-                            };
+                            let v = KeyValueDesc::from_value(k.value);
                             if k.transition == 1.0 {
                                 KeyDesc::Plain(k.time, v)
                             } else {

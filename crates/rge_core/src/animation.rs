@@ -7,7 +7,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use glam::Vec3;
+
 use crate::lists::Tag;
+use crate::transform_3d::{turn_between, turned};
 use crate::tween::{TweenProperty, TweenValue};
 use crate::{NodeId, NodeKind, SceneTree, Variant};
 
@@ -122,7 +125,7 @@ pub struct Animation {
 }
 
 /// Splits `"Body/Eye:position:x"` into `("Body/Eye", "position:x")`.
-fn split_path(path: &str) -> (&str, &str) {
+pub(crate) fn split_path(path: &str) -> (&str, &str) {
     match path.split_once(':') {
         Some((node, prop)) => (if node.is_empty() { "." } else { node }, prop),
         None => (path, ""),
@@ -145,7 +148,8 @@ impl Animation {
 
     /// Adds a value track. `path` is `"NodePath:property"`, for example
     /// `"Body:position"`, `"Body:position:y"`, `"Body:rotation"`, `"Body:scale"`,
-    /// `"Body:modulate"` or `"Body:modulate:a"` (the same properties tweens animate).
+    /// `"Body:modulate"` or `"Body:modulate:a"` (the same properties tweens animate,
+    /// also those of 3D nodes, see [`TweenProperty::In3D`]).
     pub fn value_track<V: Into<TweenValue>>(
         self,
         path: &str,
@@ -265,6 +269,9 @@ fn cubic(pre: TweenValue, a: TweenValue, b: TweenValue, post: TweenValue, w: f32
             + (2.0 * p - 5.0 * a + 4.0 * b - q) * w * w
             + (-p + 3.0 * a - 3.0 * b + q) * w * w * w)
     };
+    let cubic_3d = |p: Vec3, a: Vec3, b: Vec3, q: Vec3| {
+        Vec3::from_array([0, 1, 2].map(|i| f(p[i], a[i], b[i], q[i])))
+    };
     match (pre, a, b, post) {
         (
             TweenValue::Float(p),
@@ -289,6 +296,16 @@ fn cubic(pre: TweenValue, a: TweenValue, b: TweenValue, post: TweenValue, w: f32
             f(p.b, a.b, b.b, q.b),
             f(p.a, a.a, b.a, q.a),
         )),
+        (TweenValue::Vec3(p), TweenValue::Vec3(a), TweenValue::Vec3(b), TweenValue::Vec3(q)) => {
+            TweenValue::Vec3(cubic_3d(p, a, b, q))
+        }
+        // The same with turns, counted from `a`.
+        (TweenValue::Quat(p), TweenValue::Quat(a), TweenValue::Quat(b), TweenValue::Quat(q)) => {
+            let next = turn_between(a, b);
+            let after = next + turn_between(b, q);
+            let turn = cubic_3d(-turn_between(p, a), Vec3::ZERO, next, after);
+            TweenValue::Quat(turned(a, turn))
+        }
         _ => a.lerp(b, w),
     }
 }
@@ -852,9 +869,7 @@ impl SceneTree {
             }
         }
         for (target, property, value) in writes {
-            if let Some(n) = self.node_mut(target) {
-                property.set(n, value);
-            }
+            self.set_animated(target, property, value);
         }
     }
 }

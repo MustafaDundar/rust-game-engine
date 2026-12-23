@@ -304,6 +304,10 @@ impl std::fmt::Display for PropertyPath3D {
 }
 
 impl PropertyPath3D {
+    pub(crate) const fn new(name: &'static str, part: Option<u8>) -> Self {
+        Self { name, part }
+    }
+
     /// `None` if no type of 3D node has such a property.
     pub(crate) fn parse(path: &str) -> Option<Self> {
         let (name, part) = match path.split_once(':') {
@@ -317,6 +321,13 @@ impl PropertyPath3D {
         named
             .find(|p| part.is_none() || matches!(p.kind, Property3DKind::Vec3 { .. }))
             .map(|p| Self { name: p.name, part })
+    }
+
+    /// Whether tweens and animations can change it: numbers and rotations.
+    pub(crate) fn is_animatable(self) -> bool {
+        use Property3DKind::{Float, Quat, Vec3};
+        let mut named = TYPES.iter().filter_map(|t| t.property(self.name));
+        named.any(|p| matches!(p.kind, Float { .. } | Vec3 { .. } | Quat))
     }
 
     /// The property of a node of this kind.
