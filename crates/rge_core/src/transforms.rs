@@ -3,8 +3,9 @@
 //!
 //! Every node in the tree is *pending* or placed. Placed means that
 //! `NodeData::global` and `below` follow from those stored in its parent, from
-//! its own `inputs` and from `Transforms::areas`. Pending nodes are in
-//! `Transforms::branches` or `leaves`; the next update places them.
+//! its own `role` and `Transforms::inputs`, and from `Transforms::areas`.
+//! Pending nodes are in `Transforms::branches` or `leaves`; the next update
+//! places them.
 
 use crate::{Affine2, NodeData, NodeId, NodeKind, Rect2, Transform2D, Vec2};
 
@@ -59,27 +60,19 @@ pub(crate) enum Area {
     InSafe,
 }
 
-/// All of a node's own that its global transform depends on. Equal means the
-/// same bits: 0 and -0 differ, and NaN is itself.
+/// All of a node's own that its global transform depends on, besides its role.
+/// Equal means the same bits: 0 and -0 differ, and NaN is itself.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Inputs {
     transform: Transform2D,
     anchor: Vec2,
-    pub role: Role,
 }
 
 impl Inputs {
-    pub const UNKNOWN: Self = Self {
-        transform: Transform2D::IDENTITY,
-        anchor: Vec2::ZERO,
-        role: Role::Unknown,
-    };
-
-    pub fn of(node: &NodeData) -> Self {
+    fn of(node: &NodeData) -> Self {
         Self {
             transform: node.transform,
             anchor: node.anchor.unwrap_or(Vec2::ZERO),
-            role: Role::of(&node.kind),
         }
     }
 }
@@ -96,28 +89,7 @@ impl PartialEq for Inputs {
             (self.anchor.x, other.anchor.x),
             (self.anchor.y, other.anchor.y),
         ];
-        let is_same = pairs.iter().all(|(a, b)| a.to_bits() == b.to_bits());
-        self.role == other.role && is_same
-    }
-}
-
-impl NodeData {
-    /// Whether the stored global transform is not the one for its inputs.
-    pub(crate) fn is_pending(&self) -> bool {
-        self.inputs != Inputs::of(self)
-    }
-
-    /// Computes and stores the global transform, from the parent's (`above`)
-    /// and the area that the parent has for its children. `inputs` are those of
-    /// this moment.
-    pub(crate) fn place(&mut self, inputs: Inputs, above: Affine2, area: Area, areas: &Areas) {
-        self.inputs = inputs;
-        self.below = inputs.role.below(area);
-        self.global = match inputs.role {
-            Role::Layer | Role::SafeLayer => self.local_affine(areas.whole),
-            Role::Spatial => above * self.local_affine(areas.rect(area)),
-            Role::Plain | Role::Unknown => Affine2::IDENTITY,
-        };
+        pairs.iter().all(|(a, b)| a.to_bits() == b.to_bits())
     }
 }
 
@@ -167,6 +139,9 @@ pub(crate) struct Transforms {
     /// done with one takes it out of `SceneTree::touched` first.
     pub branches: Vec<u32>,
     pub leaves: Vec<u32>,
+    /// By slot: what the stored transform was computed from. Only updates need
+    /// it, and nodes are quicker to draw without it in between.
+    inputs: Vec<Inputs>,
     /// As they were at the last update.
     pub areas: Areas,
     /// Empty between uses, like `sorted`; kept for their memory.
@@ -176,6 +151,40 @@ pub(crate) struct Transforms {
 }
 
 impl Transforms {
+    /// Whether the stored global transform is not the one for the node as it is.
+    pub fn is_pending(&self, slot: u32, node: &NodeData) -> bool {
+        node.role != Role::of(&node.kind)
+            || self.inputs.get(slot as usize) != Some(&Inputs::of(node))
+    }
+
+    /// Computes and stores the node's global transform, from the parent's
+    /// (`above`) and the area that the parent has for its children.
+    pub fn place(
+        &mut self,
+        slot: u32,
+        node: &mut NodeData,
+        above: Affine2,
+        area: Area,
+        areas: &Areas,
+    ) {
+        let i = slot as usize;
+        if self.inputs.len() <= i {
+            let none = Inputs {
+                transform: Transform2D::IDENTITY,
+                anchor: Vec2::ZERO,
+            };
+            self.inputs.resize(i + 1, none);
+        }
+        self.inputs[i] = Inputs::of(node);
+        node.role = Role::of(&node.kind);
+        node.below = node.role.below(area);
+        node.global = match node.role {
+            Role::Layer | Role::SafeLayer => node.local_affine(areas.whole),
+            Role::Spatial => above * node.local_affine(areas.rect(area)),
+            Role::Plain | Role::Unknown => Affine2::IDENTITY,
+        };
+    }
+
     /// The node in this slot may change in a way that matters here. It is in
     /// neither list yet.
     pub fn touch(&mut self, slot: u32, has_children: bool) {

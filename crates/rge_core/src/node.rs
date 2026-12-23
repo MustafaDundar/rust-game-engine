@@ -518,8 +518,8 @@ pub struct NodeData {
     pub(crate) freed_children: Option<Box<FreedChildren>>,
     /// As of the last update, like the two below (see `transforms.rs`).
     pub(crate) global: glam::Affine2,
-    /// What `global` was computed from.
-    pub(crate) inputs: crate::transforms::Inputs,
+    /// What its kind meant for its place.
+    pub(crate) role: crate::transforms::Role,
     /// Where this node's children are placed.
     pub(crate) below: crate::transforms::Area,
     pub(crate) is_ready: bool,
