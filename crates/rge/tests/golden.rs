@@ -1,6 +1,6 @@
-//! Golden images: plays examples without a window for a fixed number of fixed
-//! steps, draws the last frame with a software Vulkan driver and compares it
-//! with the PNGs in `tests/golden/`.
+//! Golden images: plays examples, and scenes for what no example shows, without
+//! a window for a fixed number of fixed steps, draws the last frame with a
+//! software Vulkan driver and compares it with the PNGs in `tests/golden/`.
 //!
 //! After an intended change, update the PNGs and look at them:
 //!
@@ -16,7 +16,9 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use rge::prelude::*;
-use rge::rge_core::{DrawList, DrawShape, Image, TextureUpload, Textures};
+use rge::rge_core::{
+    BlendMode, DrawList, DrawShape, Image, LightMode, Material, TextureUpload, Textures,
+};
 use rge::{AppConfig, Renderer};
 
 #[allow(dead_code)]
@@ -25,6 +27,8 @@ mod lights;
 #[allow(dead_code)]
 #[path = "../examples/scene_file.rs"]
 mod scene_file;
+#[path = "golden/scenes.rs"]
+mod scenes;
 #[allow(dead_code)]
 #[path = "../examples/shaders.rs"]
 mod shaders;
@@ -49,6 +53,12 @@ const TOLERANCE: u8 = 8;
 /// edges of turned shapes. (SwiftShader, a different driver altogether, stays
 /// within 0.03% of the PNGs, which lavapipe made.)
 const MAX_DIFFERENT: f64 = 0.0004;
+/// And at most this many in any square of [`SQUARE`] x [`SQUARE`] pixels: an
+/// object that is lost or moved changes a whole patch, however small its share
+/// of the picture. (SwiftShader: 8, a straight edge through the square. One lost
+/// tile, sprite or letter: mostly 20 to 60.)
+const MAX_IN_SQUARE: u32 = 12;
+const SQUARE: usize = 8;
 
 /// An example, played for `frames` steps in a window of `size` pixels. `input`
 /// runs before every step.
@@ -61,8 +71,8 @@ struct Golden {
     input: fn(u32, &mut SceneTree),
 }
 
-/// Text, rounded boxes with borders and shadows, controls, and a scrolled list
-/// that clips its content.
+/// Text, rounded boxes with borders, controls, and a scrolled list that clips
+/// its content.
 const UI: Golden = Golden {
     name: "ui",
     config: ui::config,
@@ -175,6 +185,53 @@ const SCENE_FILE: Golden = Golden {
     input: |_, _| {},
 };
 
+/// What the examples leave out: polygons, lines, shadows on a light
+/// background and all blend modes.
+const SHAPES: Golden = Golden {
+    name: "shapes",
+    config: scenes::plain,
+    setup: scenes::shapes,
+    size: (480, 320),
+    frames: 2,
+    input: |_, _| {},
+};
+
+/// `canvas_items` stretch mode with black bars: clipping, lighting, text and
+/// `screen_uv` in a game area that does not start in the window's corner.
+const BARS: Golden = Golden {
+    name: "bars",
+    config: scenes::letterboxed,
+    setup: scenes::bars,
+    size: (640, 360),
+    frames: 2,
+    input: |_, _| {},
+};
+
+/// Light modes, a shadow with a color of its own, and flipped normal maps.
+const LIGHT_MODES: Golden = Golden {
+    name: "light_modes",
+    config: scenes::plain,
+    setup: scenes::light_modes,
+    size: (480, 320),
+    frames: 2,
+    input: |_, _| {},
+};
+
+#[test]
+fn shapes() {
+    check(&SHAPES);
+}
+
+#[test]
+fn bars() {
+    check(&BARS);
+}
+
+#[test]
+fn light_modes() {
+    check(&LIGHT_MODES);
+}
+
 #[test]
 fn ui_example() {
     check(&UI);
@@ -214,7 +271,13 @@ fn scene_file_example() {
 #[test]
 fn small_changes_are_noticed() {
     type Change = fn(&mut DrawList);
-    let changes: [(&Golden, &str, Change); 6] = [
+    /// Draws every material the way `change` leaves it.
+    fn materials(list: &mut DrawList, change: fn(&mut Material)) {
+        for m in &mut list.materials.materials {
+            change(m);
+        }
+    }
+    let changes: [(&Golden, &str, Change); 18] = [
         (&UI, "text one pixel to the right", |list| {
             for i in &mut list.items {
                 // Glyphs: textured quads of the font atlas.
@@ -230,6 +293,13 @@ fn small_changes_are_noticed() {
                 }
             }
         }),
+        // Three small drop-down arrows.
+        (&UI, "no triangles", |list| {
+            list.items.retain(|i| i.shape != DrawShape::Triangle);
+        }),
+        (&TILEMAP, "one tile less", |list| {
+            list.items.remove(list.items.len() / 2);
+        }),
         (&SHOWCASE, "no circles", |list| {
             list.items.retain(|i| i.shape != DrawShape::Circle);
         }),
@@ -244,11 +314,74 @@ fn small_changes_are_noticed() {
             }
         }),
         (&LIGHTS, "no normal maps", |list| {
-            list.lighting
-                .as_mut()
-                .expect("has lights")
-                .normal_maps
-                .clear();
+            let lighting = list.lighting.as_mut().expect("has lights");
+            lighting.normal_maps.clear();
+        }),
+        (&SHAPES, "no triangles", |list| {
+            list.items.retain(|i| i.shape != DrawShape::Triangle);
+        }),
+        (&SHAPES, "hard shadows", |list| {
+            for i in &mut list.items {
+                if i.shape == DrawShape::RoundRect {
+                    i.uv[3] = 0.0;
+                }
+            }
+        }),
+        (&SHAPES, "Sub blends like Mix", |list| {
+            materials(list, |m| {
+                if m.blend_mode == BlendMode::Sub {
+                    m.blend_mode = BlendMode::Mix;
+                }
+            });
+        }),
+        (&SHAPES, "Mul blends like Mix", |list| {
+            materials(list, |m| {
+                if m.blend_mode == BlendMode::Mul {
+                    m.blend_mode = BlendMode::Mix;
+                }
+            });
+        }),
+        (&SHAPES, "PremultAlpha blends like Mix", |list| {
+            materials(list, |m| {
+                if m.blend_mode == BlendMode::PremultAlpha {
+                    m.blend_mode = BlendMode::Mix;
+                }
+            });
+        }),
+        (&BARS, "clipped without the bar's width", |list| {
+            // The bar is 50 of 640 pixels wide, the picture scaled by 2.25.
+            for clip in list.items.iter_mut().filter_map(|i| i.clip.as_mut()) {
+                clip[0] -= 50.0 / 2.25;
+                clip[2] -= 50.0 / 2.25;
+            }
+        }),
+        (&LIGHT_MODES, "nothing is Unshaded", |list| {
+            materials(list, |m| {
+                if m.light_mode == LightMode::Unshaded {
+                    m.light_mode = LightMode::Normal;
+                }
+            });
+        }),
+        (&LIGHT_MODES, "nothing is LightOnly", |list| {
+            materials(list, |m| {
+                if m.light_mode == LightMode::LightOnly {
+                    m.light_mode = LightMode::Normal;
+                }
+            });
+        }),
+        (&LIGHT_MODES, "black shadows", |list| {
+            let lighting = list.lighting.as_mut().expect("has lights");
+            for s in &mut lighting.shadows {
+                s.color = Color::TRANSPARENT;
+            }
+        }),
+        (&LIGHT_MODES, "normal maps not flipped", |list| {
+            for i in &mut list.items {
+                // Seen without its normal map, the texture has one color.
+                if i.texture != TextureId::WHITE {
+                    i.uv = [0.0, 0.0, 1.0, 1.0];
+                }
+            }
         }),
     ];
     for (golden, what, change) in changes {
@@ -259,19 +392,43 @@ fn small_changes_are_noticed() {
         let (mut list, textures) = play(golden);
         change(&mut list);
         let actual = renderer.render_to_image(&list, textures).expect("a frame");
-        let (share, _) = compare(&actual, &expected);
-        println!(
-            "{}: {what}: {:.3}% of the pixels",
-            golden.name,
-            share * 100.0
-        );
+        let difference = compare(&actual, &expected);
+        println!("{}: {what}: {difference}", golden.name);
         assert!(
-            share > MAX_DIFFERENT,
-            "{}: {what} changes only {:.3}% of the pixels, so it goes unnoticed",
-            golden.name,
-            share * 100.0
+            difference.too_large(),
+            "{}: {what} goes unnoticed: only {difference}",
+            golden.name
         );
     }
+}
+
+/// What other drivers may do: single pixels, and an edge that lands one pixel
+/// further. Not a patch, however small.
+#[test]
+fn patches_count_more_than_edges() {
+    let expected = Image {
+        width: 1000,
+        height: 1000,
+        rgba: vec![100; 4_000_000],
+    };
+    let changed = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, by: u8| {
+        let mut actual = expected.clone();
+        for y in y {
+            for x in x.clone() {
+                actual.rgba[(y * 1000 + x) * 4] += by;
+            }
+        }
+        compare(&actual, &expected)
+    };
+    let edge = changed(100..101, 200..500, 90);
+    assert_eq!((edge.in_square, edge.too_large()), (8, false), "{edge}");
+    let long_edge = changed(100..101, 200..700, 90);
+    assert_eq!((long_edge.in_square, long_edge.too_large()), (8, true));
+    // In a corner, where fewer squares reach.
+    let patch = changed(996..1000, 996..1000, 90);
+    assert_eq!((patch.in_square, patch.too_large()), (16, true), "{patch}");
+    let faint = changed(0..1000, 0..1000, TOLERANCE);
+    assert_eq!((faint.share, faint.in_square), (0.0, 0));
 }
 
 fn golden_path(name: &str) -> PathBuf {
@@ -357,14 +514,14 @@ fn check(golden: &Golden) {
         );
     }
     let expected = load(&path);
-    let (share, diff) = compare(&actual, &expected);
-    if share > MAX_DIFFERENT {
+    let difference = compare(&actual, &expected);
+    if difference.too_large() {
         actual.save_png(&actual_path).expect("saves the frame");
-        diff.save_png(&diff_path).expect("saves the difference");
+        let picture = &difference.picture;
+        picture.save_png(&diff_path).expect("saves the difference");
         panic!(
-            "{:.3}% of the pixels of `{}` changed (allowed: {:.3}%), on {}\n  expected: {}\n  \
-             actual:   {}\n  diff:     {}\n{help}",
-            share * 100.0,
+            "`{}` changed: {difference} (allowed: {:.3}%, {MAX_IN_SQUARE}), on {}\n  \
+             expected: {}\n  actual:   {}\n  diff:     {}\n{help}",
             golden.name,
             MAX_DIFFERENT * 100.0,
             renderer.adapter_name(),
@@ -410,28 +567,81 @@ fn load(path: &std::path::Path) -> Image {
     }
 }
 
-/// The share of pixels that differ by more than [`TOLERANCE`], and a picture of
-/// them: red on a faint copy of the expected image.
-fn compare(actual: &Image, expected: &Image) -> (f64, Image) {
+/// How two images differ.
+struct Difference {
+    /// The share of pixels that differ by more than [`TOLERANCE`].
+    share: f64,
+    /// The most such pixels in one square.
+    in_square: u32,
+    /// Those pixels, red on a faint copy of the expected image.
+    picture: Image,
+}
+
+impl Difference {
+    fn too_large(&self) -> bool {
+        self.share > MAX_DIFFERENT || self.in_square > MAX_IN_SQUARE
+    }
+}
+
+impl std::fmt::Display for Difference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let share = self.share * 100.0;
+        write!(
+            f,
+            "{share:.3}% of the pixels differ, up to {} in a square of {SQUARE} x {SQUARE}",
+            self.in_square
+        )
+    }
+}
+
+fn compare(actual: &Image, expected: &Image) -> Difference {
     if (actual.width, actual.height) != (expected.width, expected.height) {
-        return (1.0, actual.clone());
+        return Difference {
+            share: 1.0,
+            in_square: (SQUARE * SQUARE) as u32,
+            picture: actual.clone(),
+        };
     }
-    let mut different = 0;
-    let mut rgba = Vec::with_capacity(expected.rgba.len());
     let pixels = actual.rgba.as_chunks::<4>().0;
-    for (a, e) in pixels.iter().zip(expected.rgba.as_chunks::<4>().0) {
-        if a.iter().zip(e).any(|(a, e)| a.abs_diff(*e) > TOLERANCE) {
-            different += 1;
-            rgba.extend_from_slice(&[255, 0, 0, 255]);
-        } else {
-            let faint = |c: u8| 192 + c / 4;
-            rgba.extend_from_slice(&[faint(e[0]), faint(e[1]), faint(e[2]), 255]);
-        }
+    let different: Vec<bool> = pixels
+        .iter()
+        .zip(expected.rgba.as_chunks::<4>().0)
+        .map(|(a, e)| a.iter().zip(e).any(|(a, e)| a.abs_diff(*e) > TOLERANCE))
+        .collect();
+    let mut rgba = Vec::with_capacity(expected.rgba.len());
+    for (d, e) in different.iter().zip(expected.rgba.as_chunks::<4>().0) {
+        let faint = |c: u8| 192 + c / 4;
+        rgba.extend_from_slice(&match d {
+            true => [255, 0, 0, 255],
+            false => [faint(e[0]), faint(e[1]), faint(e[2]), 255],
+        });
     }
-    let image = Image {
-        width: expected.width,
-        height: expected.height,
-        rgba,
-    };
-    (different as f64 / pixels.len() as f64, image)
+    let count = different.iter().filter(|d| **d).count();
+    Difference {
+        share: count as f64 / pixels.len() as f64,
+        in_square: most_in_square(&different, expected.width as usize),
+        picture: Image {
+            width: expected.width,
+            height: expected.height,
+            rgba,
+        },
+    }
+}
+
+/// The most `true` pixels in any square of [`SQUARE`] x [`SQUARE`] pixels.
+fn most_in_square(pixels: &[bool], width: usize) -> u32 {
+    // For each column, how many there are in the last `SQUARE` rows.
+    let mut columns = vec![0; width];
+    let mut most = 0;
+    for y in 0..pixels.len() / width {
+        for (x, column) in columns.iter_mut().enumerate() {
+            *column += u32::from(pixels[y * width + x]);
+            if y >= SQUARE {
+                *column -= u32::from(pixels[(y - SQUARE) * width + x]);
+            }
+        }
+        let squares = columns.windows(SQUARE).map(|c| c.iter().sum());
+        most = squares.fold(most, u32::max);
+    }
+    most
 }

@@ -14,6 +14,8 @@ var budget := 0
 var only := ""
 
 var rows: PackedStringArray = []
+## The scenarios that `--only` left out.
+var left_out: PackedStringArray = []
 var draw_start := 0
 ## Time spent drawing since it was last set to 0; stays 0 without a window.
 var draw_time := 0
@@ -88,6 +90,11 @@ func _run() -> void:
 	await _scene("Characters on a tile map", "100 on 1,000 x 1,000", 300,
 			func() -> Node: return Scenes.tile_map_characters(1_000, 100))
 
+	if rows.is_empty():
+		printerr("no scenario has \"%s\" in its name; there are:\n  %s" % [
+			only, "\n  ".join(left_out)])
+		get_tree().quit(2)
+		return
 	print("| Scenario | Size | Frames | Median ms | p99 ms | Nodes visited"
 			+ " | Pairs tested | Draw items | Draw calls | Notes |")
 	print("|---|---|--:|--:|--:|--:|--:|--:|--:|---|")
@@ -108,12 +115,17 @@ func _on_physics_frame() -> void:
 	physics_steps += 1
 
 
-## Whether to run this scenario; says so, since some take a while.
-func _starts(scenario: String, size: String) -> bool:
-	if not only.is_empty() and not scenario.to_lower().contains(only):
-		return false
-	printerr("%s (%s) ..." % [scenario, size])
-	return true
+## Whether to run this scenario, whose rows are called `names`; says so, since
+## some take a while.
+func _starts(scenario: String, names: PackedStringArray, size: String) -> bool:
+	var runs := only.is_empty() or scenario.to_lower().contains(only)
+	for row_name in names:
+		runs = runs or row_name.to_lower().contains(only)
+	if runs:
+		printerr("%s (%s) ..." % [scenario, size])
+	else:
+		left_out.append("%s (%s)" % [scenario, size])
+	return runs
 
 
 func _frames(full: int) -> int:
@@ -123,7 +135,7 @@ func _frames(full: int) -> int:
 ## Whole frames, from one `process_frame` to the next: `_process`, drawing (if
 ## there is a window) and the next physics step.
 func _scene(scenario: String, size: String, frames: int, build: Callable) -> void:
-	if _starts(scenario, size):
+	if _starts(scenario, PackedStringArray(), size):
 		var measured: Dictionary = await _measure(_frames(frames), build)
 		_add_row(scenario, size, measured["whole"], _frames(frames),
 				measured["pairs"], NOT_COUNTED, NOT_COUNTED, measured["note"])
@@ -131,7 +143,8 @@ func _scene(scenario: String, size: String, frames: int, build: Callable) -> voi
 
 ## The same, but drawing gets a row of its own.
 func _drawn_scene(scenario: String, size: String, frames: int, build: Callable) -> void:
-	if not _starts(scenario, size):
+	var names := PackedStringArray([scenario + ": step", scenario + ": draw"])
+	if not _starts(scenario, names, size):
 		return
 	var planned := _frames(frames)
 	var measured: Dictionary = await _measure(planned, build)
@@ -205,7 +218,8 @@ func _remove(scene: Node) -> void:
 func _add_and_remove(count: int, own_names: bool) -> void:
 	var names := "" if own_names else ", one name"
 	var size := _thousands(count)
-	if not _starts("Add and remove nodes" + names, size):
+	var row_names := PackedStringArray(["Add nodes" + names, "Remove nodes" + names])
+	if not _starts("Add and remove nodes" + names, row_names, size):
 		return
 	var crowd := Node2D.new()
 	add_child(crowd)
@@ -243,9 +257,9 @@ func _add_and_remove(count: int, own_names: bool) -> void:
 		removing.append((Time.get_ticks_usec() - frame_start) / 1000.0)
 		if Time.get_ticks_usec() - start >= budget:
 			break
-	_add_row("Add nodes" + names, size, adding, planned,
+	_add_row(row_names[0], size, adding, planned,
 			NOT_COUNTED, NOT_COUNTED, NOT_COUNTED, adding_note)
-	_add_row("Remove nodes" + names, size, removing, planned,
+	_add_row(row_names[1], size, removing, planned,
 			NOT_COUNTED, NOT_COUNTED, NOT_COUNTED, removing_note)
 	await _remove(crowd)
 

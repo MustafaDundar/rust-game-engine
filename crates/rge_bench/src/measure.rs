@@ -16,7 +16,7 @@ pub struct Options {
     pub quick: bool,
     /// The most time to spend on the frames of one scenario.
     pub budget: Duration,
-    /// Only scenarios whose name contains this text.
+    /// Only scenarios whose name, or a row of theirs, contains this text.
     pub only: Option<String>,
 }
 
@@ -80,8 +80,8 @@ pub fn table(rows: &[Row]) -> String {
          |---|---|--:|--:|--:|--:|--:|--:|--:|---|\n",
     );
     for r in rows {
-        let ms = |percent| match r.samples.percentile(percent) {
-            Some(t) => format!("{:.3}", t.as_secs_f64() * 1000.0),
+        let time = |percent| match r.samples.percentile(percent) {
+            Some(t) => format!("{:.3}", ms(t)),
             None => "–".to_owned(),
         };
         let frames = if r.samples.len() < r.planned {
@@ -95,8 +95,8 @@ pub fn table(rows: &[Row]) -> String {
             r.scenario,
             r.size,
             frames,
-            ms(50.0),
-            ms(99.0),
+            time(50.0),
+            time(99.0),
             count(r.nodes),
             count(r.pairs),
             count(r.draw_items),
@@ -105,6 +105,10 @@ pub fn table(rows: &[Row]) -> String {
         );
     }
     out
+}
+
+fn ms(time: Duration) -> f64 {
+    time.as_secs_f64() * 1000.0
 }
 
 /// `1234567` as `1,234,567`.
@@ -136,6 +140,8 @@ fn timed<T>(f: impl FnOnce() -> T) -> (Duration, T) {
 pub struct Bench {
     pub options: Options,
     pub rows: Vec<Row>,
+    /// The scenarios that `Options::only` left out.
+    pub left_out: Vec<String>,
 }
 
 impl Bench {
@@ -143,15 +149,20 @@ impl Bench {
         Self {
             options,
             rows: Vec::new(),
+            left_out: Vec::new(),
         }
     }
 
-    /// Whether to run this scenario; says so, since some take a while.
-    fn starts(&self, scenario: &str, size: &str) -> bool {
+    /// Whether to run this scenario, whose rows are called `rows`; says so,
+    /// since some take a while.
+    fn starts(&mut self, scenario: &str, rows: &[&str], size: &str) -> bool {
         let only = self.options.only.as_deref().unwrap_or("").to_lowercase();
-        let runs = scenario.to_lowercase().contains(&only);
+        let mut names = rows.iter().chain([&scenario]);
+        let runs = names.any(|name| name.to_lowercase().contains(&only));
         if runs {
             eprintln!("{scenario} ({size}) ...");
+        } else {
+            self.left_out.push(format!("{scenario} ({size})"));
         }
         runs
     }
@@ -176,6 +187,7 @@ impl Bench {
     }
 
     /// Measures whole frames: a physics step, a process step and the draw list.
+    /// The note tells the draw list's part.
     pub fn scene(
         &mut self,
         scenario: &str,
@@ -183,31 +195,41 @@ impl Bench {
         frames: usize,
         build: impl FnOnce() -> SceneTree,
     ) {
-        if !self.starts(scenario, size) {
+        if !self.starts(scenario, &[], size) {
             return;
         }
         let mut tree = build();
+        // Returns the time that the draw list took.
         let frame = |tree: &mut SceneTree| {
             step(tree);
-            std::hint::black_box(tree.draw_list());
+            let (time, _) = timed(|| std::hint::black_box(tree.draw_list()));
             tree.input.end_frame();
+            time
         };
         let start = Instant::now();
-        self.warm_up(start, || frame(&mut tree));
+        self.warm_up(start, || {
+            frame(&mut tree);
+        });
         let mut row = Row {
             scenario: scenario.to_owned(),
             size: size.to_owned(),
             planned: self.frames(frames),
             ..Default::default()
         };
+        let mut lists = Samples::default();
         let before = tree.counters();
         for _ in 0..row.planned {
-            row.samples.push(timed(|| frame(&mut tree)).0);
+            let (time, list) = timed(|| frame(&mut tree));
+            row.samples.push(time);
+            lists.push(list);
             if start.elapsed() >= self.options.budget {
                 break;
             }
         }
         row.count(tree.counters().since(before), row.samples.len());
+        if let Some(time) = lists.percentile(50.0) {
+            row.note = format!("of which draw_list {:.3} ms", ms(time));
+        }
         self.rows.push(row);
     }
 
@@ -221,18 +243,18 @@ impl Bench {
         renderer: Option<&mut rge_render::Renderer>,
         build: impl FnOnce() -> SceneTree,
     ) {
-        if !self.starts(scenario, size) {
+        let names = ["step", "draw_list", "render"].map(|part| format!("{scenario}: {part}"));
+        if !self.starts(scenario, &names.each_ref().map(String::as_str), size) {
             return;
         }
         let mut tree = build();
         let planned = self.frames(frames);
-        let row = |part: &str| Row {
-            scenario: format!("{scenario}: {part}"),
+        let mut rows = names.map(|name| Row {
+            scenario: name,
             size: size.to_owned(),
             planned,
             ..Default::default()
-        };
-        let mut rows = [row("step"), row("draw_list"), row("render")];
+        });
         let mut totals = [Counters::default(); 2];
         let mut draw_calls = 0;
         let mut renderer = renderer;
@@ -287,7 +309,9 @@ impl Bench {
             format!("{what} nodes{names}")
         };
         let size = thousands(count as u64);
-        if !self.starts(&scenario("Add and remove"), &size) {
+        let names = [scenario("Add"), scenario("Remove")];
+        let names = names.each_ref().map(String::as_str);
+        if !self.starts(&scenario("Add and remove"), &names, &size) {
             return;
         }
         let row = |what: &str, planned| Row {
@@ -396,6 +420,49 @@ mod tests {
             last,
             "| Rigid bodies | 2,000 | 3 of 300 | 20.000 | 30.000 | – | 1,999,000 | – | – |  |"
         );
+    }
+
+    /// The names of the rows that a small run with `--only` prints.
+    fn rows_with(only: &str) -> Vec<String> {
+        let mut bench = Bench::new(Options {
+            quick: true,
+            budget: Duration::from_secs(60),
+            only: Some(only.to_owned()),
+        });
+        let nodes = || crate::scenes::idle_nodes(10);
+        bench.scene("Idle nodes", "10", 5, nodes);
+        bench.add_and_remove(10, true);
+        bench.add_and_remove(10, false);
+        bench.drawn_scene("Sprites", "10", 5, None, || crate::scenes::sprites(10));
+        let scenarios = 4;
+        assert_eq!(bench.rows.is_empty(), bench.left_out.len() == scenarios);
+        bench.rows.into_iter().map(|r| r.scenario).collect()
+    }
+
+    #[test]
+    fn only_takes_names_from_the_table() {
+        let all = rows_with("");
+        assert_eq!(all.len(), 8);
+        for name in &all {
+            assert!(rows_with(name).contains(name), "{name}");
+        }
+        // A scenario runs whole, since its rows are measured together.
+        assert_eq!(rows_with("sprites: draw").len(), 3);
+        assert_eq!(rows_with("one name").len(), 2);
+        assert_eq!(rows_with("add and remove").len(), 4);
+        assert!(rows_with("nothing").is_empty());
+    }
+
+    #[test]
+    fn whole_frames_tell_the_draw_list_part() {
+        let mut bench = Bench::new(Options {
+            quick: false,
+            budget: Duration::from_secs(60),
+            only: None,
+        });
+        bench.scene("Idle nodes", "10", 5, || crate::scenes::idle_nodes(10));
+        let note = &bench.rows[0].note;
+        assert!(note.starts_with("of which draw_list "), "{note}");
     }
 
     #[test]
