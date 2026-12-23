@@ -223,6 +223,10 @@ fn anchors_follow_the_window() {
     check_stored(&tree);
     check_all_current(&tree);
     assert_eq!(stored(&tree, deep), vec2(412.0, 11.0));
+    change(&mut tree, |t| {
+        t.node_mut(plain).unwrap().anchor = Some(vec2(0.25, 0.5));
+        assert_eq!(current(t, plain), WINDOW * vec2(0.25, 0.5));
+    });
 }
 
 /// The four things that a new node is placed by as they are at that moment.
