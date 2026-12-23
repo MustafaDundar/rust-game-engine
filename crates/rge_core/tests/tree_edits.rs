@@ -611,3 +611,44 @@ fn connections_to_freed_nodes_are_gone_at_once() {
     assert!(asked.get());
     assert!(tree.connections_from(source).is_empty());
 }
+
+#[test]
+fn moves_while_a_branch_is_freed_leave_the_other_nodes_alone() {
+    struct Leaving(Rc<dyn Fn(&mut SceneTree)>);
+    impl Script for Leaving {
+        fn exit_tree(&mut self, ctx: &mut Ctx) {
+            (self.0.clone())(ctx.tree);
+        }
+    }
+    struct Counting(Rc<Cell<usize>>);
+    impl Script for Counting {
+        fn process(&mut self, _ctx: &mut Ctx, _delta: f32) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    let plain = |name| Node::new(name, NodeKind::Node2D);
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let freed = tree.add_child(root, plain("Freed"));
+    let first = tree.add_child(freed, plain("First"));
+    let second = tree.add_child(freed, plain("Second"));
+    let runs = Rc::new(Cell::new(0));
+    let others =
+        ["Y", "Z"].map(|n| tree.add_child(root, plain(n).with_script(Counting(runs.clone()))));
+    // Leaves first: `first` ends up below a new node, with a new node of its own.
+    let move_first = move |tree: &mut SceneTree| {
+        let new = tree.add_child(second, Node::new("New", NodeKind::Node2D));
+        tree.reparent(first, new);
+    };
+    let add_below = move |tree: &mut SceneTree| {
+        tree.add_child(first, Node::new("Newer", NodeKind::Node2D));
+    };
+    tree.set_script(second, Leaving(Rc::new(move_first)));
+    tree.set_script(first, Leaving(Rc::new(add_below)));
+    tree.queue_free(freed);
+    tree.process_step(DT);
+    assert_eq!(tree.tree_order(), [root, others[0], others[1]]);
+    let before = runs.get();
+    tree.process_step(DT);
+    assert_eq!(runs.get(), before + 2);
+}

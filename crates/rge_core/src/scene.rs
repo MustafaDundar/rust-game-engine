@@ -448,7 +448,7 @@ impl SceneTree {
         let mut last = id;
         let mut looked = 0;
         while let Some(&child) = self.node(last).and_then(|n| {
-            let mut children = n.children.iter().rev();
+            let mut children = n.children().iter().rev();
             children.find(|&&c| {
                 looked += 1;
                 self.is_alive(c)
