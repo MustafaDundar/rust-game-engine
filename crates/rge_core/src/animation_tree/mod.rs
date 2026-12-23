@@ -22,10 +22,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use glam::Vec2;
+use glam::{Quat, Vec2, Vec3};
 
 use crate::animation::{Animation, AnimationProcess, LoopMode, TrackKind, UpdateMode};
 use crate::lists::Tag;
+use crate::transform_3d::{turn_between, turned};
 use crate::tween::{TweenProperty, TweenValue};
 use crate::{NodeId, NodeKind, SceneTree, Variant};
 
@@ -2355,10 +2356,13 @@ fn tv_zero(v: TweenValue) -> TweenValue {
         TweenValue::Float(_) => TweenValue::Float(0.0),
         TweenValue::Vec2(_) => TweenValue::Vec2(Vec2::ZERO),
         TweenValue::Color(_) => TweenValue::Color(crate::Color::rgba(0.0, 0.0, 0.0, 0.0)),
+        TweenValue::Vec3(_) => TweenValue::Vec3(Vec3::ZERO),
+        TweenValue::Quat(_) => TweenValue::Quat(Quat::IDENTITY),
     }
 }
 
-/// `acc + w × (v − init)`, or `acc` if the kinds differ.
+/// `acc + w × (v − init)`, or `acc` if the kinds differ. For rotations: `acc`
+/// and then a part `w` of the turn from `init` to `v`.
 fn tv_add_weighted(acc: TweenValue, v: TweenValue, init: TweenValue, w: f32) -> TweenValue {
     match (acc, v, init) {
         (TweenValue::Float(a), TweenValue::Float(v), TweenValue::Float(i)) => {
@@ -2374,6 +2378,12 @@ fn tv_add_weighted(acc: TweenValue, v: TweenValue, init: TweenValue, w: f32) -> 
                 a.b + w * (v.b - i.b),
                 a.a + w * (v.a - i.a),
             ))
+        }
+        (TweenValue::Vec3(a), TweenValue::Vec3(v), TweenValue::Vec3(i)) => {
+            TweenValue::Vec3(a + w * (v - i))
+        }
+        (TweenValue::Quat(a), TweenValue::Quat(v), TweenValue::Quat(i)) => {
+            TweenValue::Quat(turned(a, turn_between(i, v) * w))
         }
         _ => acc,
     }
@@ -2471,8 +2481,7 @@ impl SceneTree {
                         _ => None,
                     })
                 });
-                let init =
-                    from_reset.or_else(|| self.node_mut(target).and_then(|n| property.get(n)));
+                let init = from_reset.or_else(|| self.animated(target, *property));
                 let Some(init) = init else {
                     map.push(None);
                     continue;
@@ -2507,9 +2516,7 @@ impl SceneTree {
             return;
         };
         for (target, property, value) in writes {
-            if let Some(n) = self.node_mut(target) {
-                property.set(n, value);
-            }
+            self.set_animated(target, property, value);
         }
         for (target, method, args) in calls {
             self.queue_call(target, &method, args);

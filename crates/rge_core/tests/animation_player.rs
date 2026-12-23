@@ -403,7 +403,7 @@ fn animation_players_load_and_save_in_scene_files() {
     );
 
     let bad = PackedScene::parse(
-        r#"(name: "A", type: "AnimationPlayer", library: {"x": (length: 1, tracks: [(path: "B:size", keys: [(0, 1)])])})"#,
+        r#"(name: "A", type: "AnimationPlayer", library: {"x": (length: 1, tracks: [(path: "B:sizes", keys: [(0, 1)])])})"#,
         ".",
     )
     .unwrap();

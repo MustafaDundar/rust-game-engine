@@ -13,8 +13,10 @@
 //!     .tween_callback(coin, "on_collected");
 //! ```
 
-use glam::Vec2;
+use glam::{Quat, Vec2, Vec3};
 
+use crate::properties_3d::PropertyPath3D;
+use crate::transform_3d::{turn_between, turned, unit};
 use crate::{Color, NodeData, NodeId, NodeKind, SceneTree, Variant};
 
 /// Transition curve shape (Godot's `TransitionType`).
@@ -189,6 +191,9 @@ pub enum TweenValue {
     Float(f32),
     Vec2(Vec2),
     Color(Color),
+    Vec3(Vec3),
+    /// A rotation in 3D. It turns the short way, at an even speed.
+    Quat(Quat),
 }
 
 impl From<f32> for TweenValue {
@@ -209,7 +214,41 @@ impl From<Color> for TweenValue {
     }
 }
 
+impl From<Vec3> for TweenValue {
+    fn from(v: Vec3) -> Self {
+        TweenValue::Vec3(v)
+    }
+}
+
+impl From<Quat> for TweenValue {
+    fn from(v: Quat) -> Self {
+        TweenValue::Quat(v)
+    }
+}
+
 impl TweenValue {
+    /// The value of a property of a 3D node.
+    fn from_variant(v: &Variant) -> Option<Self> {
+        match v {
+            Variant::Float(v) => Some((*v as f32).into()),
+            Variant::Vec3(v) => Some((*v).into()),
+            Variant::Quat(v) => Some((*v).into()),
+            _ => None,
+        }
+    }
+
+    /// `None` for colors.
+    fn to_variant(self) -> Option<Variant> {
+        match self {
+            TweenValue::Float(v) => Some(v.into()),
+            TweenValue::Vec2(v) => Some(v.into()),
+            TweenValue::Vec3(v) => Some(v.into()),
+            TweenValue::Quat(v) => Some(v.into()),
+            TweenValue::Color(_) => None,
+        }
+    }
+
+    /// `w` may be outside of 0 to 1.
     pub(crate) fn lerp(self, to: TweenValue, w: f32) -> TweenValue {
         match (self, to) {
             (TweenValue::Float(a), TweenValue::Float(b)) => TweenValue::Float(a + (b - a) * w),
@@ -220,6 +259,11 @@ impl TweenValue {
                 a.b + (b.b - a.b) * w,
                 a.a + (b.a - a.a) * w,
             )),
+            (TweenValue::Vec3(a), TweenValue::Vec3(b)) => TweenValue::Vec3(a + (b - a) * w),
+            // Not number by number, and not by `slerp`, which stops at 0 and 1.
+            (TweenValue::Quat(a), TweenValue::Quat(b)) => {
+                TweenValue::Quat(turned(a, turn_between(a, b) * w))
+            }
             _ => to,
         }
     }
@@ -231,12 +275,19 @@ impl TweenValue {
             (TweenValue::Color(a), TweenValue::Color(b)) => {
                 TweenValue::Color(Color::rgba(a.r + b.r, a.g + b.g, a.b + b.b, a.a + b.a))
             }
+            (TweenValue::Vec3(a), TweenValue::Vec3(b)) => TweenValue::Vec3(a + b),
+            // First as before, then the turn around its own axes.
+            (TweenValue::Quat(a), TweenValue::Quat(b)) => TweenValue::Quat(unit(a * b)),
             _ => other,
         }
     }
 }
 
 /// Animatable node properties, named like Godot's property paths.
+///
+/// For a 3D node, those that it has too are the ones of its 3D transform:
+/// `"position"` and `"scale"` (Vec3), `"position:x"`, and `"rotation"` (Vec3,
+/// radians).
 ///
 /// More will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -269,6 +320,10 @@ pub enum TweenProperty {
     /// `"frame"` (float, rounded down): the frame of an `AnimatedSprite2D`. With no
     /// current animation it is the sheet cell, for frame-by-frame keyframe animation.
     Frame,
+    /// Any other number or rotation of 3D nodes, by its name in scene files:
+    /// `"position:z"`, `"rotation_degrees"`, `"rotation_degrees:y"` or `"fov"`
+    /// (see [`node_types_3d`](crate::node_types_3d)), and `"quaternion"` (Quat).
+    In3D(PropertyPath3D),
 }
 
 impl TweenProperty {
@@ -287,6 +342,22 @@ impl TweenProperty {
             "visible_characters" => Self::VisibleCharacters,
             "visible_ratio" => Self::VisibleRatio,
             "frame" => Self::Frame,
+            _ => {
+                let path = PropertyPath3D::parse(path)?;
+                return path.is_animatable().then_some(Self::In3D(path));
+            }
+        })
+    }
+
+    /// What it is for a 3D node.
+    fn path_3d(self) -> Option<PropertyPath3D> {
+        Some(match self {
+            Self::Position => PropertyPath3D::new("position", None),
+            Self::PositionX => PropertyPath3D::new("position", Some(0)),
+            Self::PositionY => PropertyPath3D::new("position", Some(1)),
+            Self::Rotation => PropertyPath3D::new("rotation", None),
+            Self::Scale => PropertyPath3D::new("scale", None),
+            Self::In3D(path) => path,
             _ => return None,
         })
     }
@@ -309,7 +380,8 @@ impl TweenProperty {
         }
     }
 
-    pub(crate) fn get(self, node: &mut NodeData) -> Option<TweenValue> {
+    /// For nodes that are not 3D.
+    fn get(self, node: &mut NodeData) -> Option<TweenValue> {
         let t = &node.transform;
         Some(match self {
             Self::Position => t.position.into(),
@@ -350,10 +422,12 @@ impl TweenProperty {
                     f.progress_ratio().into()
                 }
             }
+            Self::In3D(_) => return None,
         })
     }
 
-    pub(crate) fn set(self, node: &mut NodeData, value: TweenValue) {
+    /// For nodes that are not 3D.
+    fn set(self, node: &mut NodeData, value: TweenValue) {
         let t = &mut node.transform;
         match (self, value) {
             (Self::Position, TweenValue::Vec2(v)) => t.position = v,
@@ -518,6 +592,23 @@ impl TweenBuilder<'_> {
 
     /// Animates `property` (`"position"`, `"position:x"`, `"rotation"`, `"scale"`,
     /// `"modulate"`, `"modulate:a"`) of `node` to `to` over `duration` seconds.
+    ///
+    /// Of a 3D node, every number and rotation (see [`TweenProperty::In3D`]):
+    ///
+    /// ```
+    /// use rge_core::prelude::*;
+    /// let mut tree = SceneTree::new();
+    /// let door = tree.add_child(tree.root(), Node::node3d("Door"));
+    /// tree.create_tween(door)
+    ///     .tween_property(door, "rotation_degrees:y", 90.0, 0.5)
+    ///     .tween_property(door, "position", vec3(0.0, 2.0, 0.0), 1.0)
+    ///     .tween_property(door, "quaternion", Quat::IDENTITY, 0.5);
+    /// for _ in 0..8 {
+    ///     tree.process_step(0.25);
+    /// }
+    /// let t = tree.transform_3d(door).unwrap();
+    /// assert_eq!((t.position, t.rotation), (vec3(0.0, 2.0, 0.0), Quat::IDENTITY));
+    /// ```
     pub fn tween_property(
         self,
         node: NodeId,
@@ -525,15 +616,24 @@ impl TweenBuilder<'_> {
         to: impl Into<TweenValue>,
         duration: f32,
     ) -> Self {
-        let Some(property) = TweenProperty::parse(property) else {
+        let to = to.into();
+        let is_3d = self.tree.is_3d(node);
+        let parsed = TweenProperty::parse(property)
+            .filter(|p| is_3d || !matches!(p, TweenProperty::In3D(_)));
+        let Some(parsed) = parsed else {
             log::warn!("tween_property: unknown property '{property}'");
             return self;
         };
+        if is_3d && let Err(e) = self.tree.check_animated_3d(node, parsed, to) {
+            let path = self.tree.path_of(node);
+            log::warn!("tween_property: '{path}': {e}");
+            return self;
+        }
         self.add(
             Action::Property {
                 node,
-                property,
-                to: to.into(),
+                property: parsed,
+                to,
                 from: None,
                 relative: false,
                 start: None,
@@ -709,6 +809,51 @@ impl SceneTree {
         self.tweens.retain(|t| t.bound != node);
     }
 
+    /// A property that tweens and animations change. `None` if the node has none
+    /// of that name.
+    pub(crate) fn animated(&mut self, id: NodeId, property: TweenProperty) -> Option<TweenValue> {
+        if let Some(path) = property.path_3d()
+            && self.is_3d(id)
+        {
+            return TweenValue::from_variant(&self.read_3d(id, path).ok()?);
+        }
+        property.get(self.node_mut(id)?)
+    }
+
+    /// Whether a property of a 3D node can become this value.
+    fn check_animated_3d(
+        &self,
+        id: NodeId,
+        property: TweenProperty,
+        value: TweenValue,
+    ) -> Result<(PropertyPath3D, Variant), String> {
+        let path = property.path_3d();
+        let path = path.ok_or_else(|| format!("no 3D node has a property {property:?}"))?;
+        let value = value.to_variant();
+        let value = value.ok_or_else(|| format!("'{path}' is no color"))?;
+        self.check_3d(id, path, &value)?;
+        Ok((path, value))
+    }
+
+    pub(crate) fn set_animated(&mut self, id: NodeId, property: TweenProperty, value: TweenValue) {
+        let Some(node) = self.node(id) else { return };
+        let type_name = node.kind.class_name();
+        let result = if self.is_3d(id) {
+            let checked = self.check_animated_3d(id, property, value);
+            checked.and_then(|(path, value)| self.write_3d(id, path, &value))
+        } else if let TweenProperty::In3D(path) = property {
+            Err(format!("a {type_name} has no property '{path}'"))
+        } else {
+            return self.node_mut(id).map_or((), |n| property.set(n, value));
+        };
+        // Not again in every frame.
+        if let Err(e) = result
+            && self.not_animated.insert((type_name, property))
+        {
+            log::warn!("animation: '{}': {e}", self.path_of(id));
+        }
+    }
+
     pub(crate) fn update_tweens(&mut self, delta: f32) {
         let mut tweens = std::mem::take(&mut self.tweens);
         tweens.retain_mut(|tween| {
@@ -792,11 +937,11 @@ impl SceneTree {
                 relative,
                 start,
             } => {
-                let Some(data) = self.node_mut(*node) else {
+                if !self.is_alive(*node) {
                     return;
-                };
+                }
                 if first {
-                    *start = from.or_else(|| property.get(data));
+                    *start = from.or_else(|| self.animated(*node, *property));
                 }
                 let Some(begin) = *start else { return };
                 let target = if *relative { begin.add(*to) } else { *to };
@@ -810,7 +955,7 @@ impl SceneTree {
                 } else {
                     begin.lerp(target, w)
                 };
-                property.set(data, value);
+                self.set_animated(*node, *property, value);
             }
         }
     }

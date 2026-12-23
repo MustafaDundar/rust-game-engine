@@ -113,6 +113,20 @@ pub(crate) fn unit(q: Quat) -> Quat {
     }
 }
 
+/// The turn that leads from `a` to `b` the short way: its axis times its angle.
+pub(crate) fn turn_between(a: Quat, b: Quat) -> Vec3 {
+    let turn = unit(a).inverse() * unit(b);
+    // The same rotation, but the long way.
+    let turn = if turn.w < 0.0 { -turn } else { turn };
+    turn.to_scaled_axis()
+}
+
+/// `q` with a turn made after it, around its own axes. Half of
+/// [`turn_between`] leads half the way, and twice as much goes beyond.
+pub(crate) fn turned(q: Quat, turn: Vec3) -> Quat {
+    unit(unit(q) * Quat::from_scaled_axis(turn))
+}
+
 /// The axes of a rotation: `z` keeps its direction, `y` as much of it as is
 /// left, and `x` is at right angles to both. Those that have no direction get
 /// one that fits the others.
