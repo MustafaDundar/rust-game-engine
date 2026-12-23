@@ -2,7 +2,7 @@ use glam::Vec2;
 
 use crate::{
     CharacterBody, Color, FontId, HAlign, NodeId, Particles, Script, SoundId, TextureId,
-    TileMapLayer, Transform2D,
+    TileMapLayer, Transform2D, Transform3D,
 };
 
 /// Collision shape of an [`NodeKind::Area2D`], centered on the node.
@@ -255,6 +255,10 @@ pub enum NodeKind {
     Node,
     /// A node with a 2D transform; children inherit it.
     Node2D,
+    /// A node with a 3D transform; 3D children inherit it. It is read and
+    /// changed with [`SceneTree::transform_3d`](crate::SceneTree::transform_3d)
+    /// and its relatives: `NodeData::transform` means nothing for it.
+    Node3D,
     /// Draws a texture (or a solid color with `TextureId::WHITE`).
     Sprite2D {
         texture: TextureId,
@@ -418,6 +422,8 @@ pub(crate) enum Space {
     None,
     /// 2D.
     Canvas,
+    /// 3D.
+    World3D,
 }
 
 impl NodeKind {
@@ -471,13 +477,19 @@ impl NodeKind {
             | NodeKind::ProgressBar(_)
             | NodeKind::AudioStreamPlayer { .. }
             | NodeKind::AudioListener2D { .. } => Space::Canvas,
+            NodeKind::Node3D => Space::World3D,
         }
     }
 
-    /// Whether the node has a 2D transform (everything except `Node`, `Timer`
-    /// and `AudioStreamPlayer`).
+    /// Whether the node has a 2D transform (everything except `Node`, `Timer`,
+    /// `AudioStreamPlayer` and what `is_3d`).
     pub fn is_2d(&self) -> bool {
         self.space() == Space::Canvas
+    }
+
+    /// Whether the node has a 3D transform.
+    pub fn is_3d(&self) -> bool {
+        self.space() == Space::World3D
     }
 
     /// Human readable class name, like Godot's `get_class()`.
@@ -485,6 +497,7 @@ impl NodeKind {
         match self {
             NodeKind::Node => "Node",
             NodeKind::Node2D => "Node2D",
+            NodeKind::Node3D => "Node3D",
             NodeKind::Sprite2D { .. } => "Sprite2D",
             NodeKind::ColorRect { .. } => "ColorRect",
             NodeKind::Circle2D { .. } => "Circle2D",
@@ -741,6 +754,8 @@ pub struct Node {
     pub(crate) name: String,
     pub(crate) kind: NodeKind,
     pub(crate) transform: Transform2D,
+    /// `None` is the identity.
+    pub(crate) transform_3d: Option<Box<crate::transforms_3d::Local3D>>,
     pub(crate) visible: bool,
     pub(crate) z_index: i32,
     pub(crate) groups: Vec<String>,
@@ -760,6 +775,7 @@ impl Node {
             name: name.into(),
             kind,
             transform: Transform2D::IDENTITY,
+            transform_3d: None,
             visible: true,
             z_index: 0,
             groups: Vec::new(),
@@ -782,6 +798,11 @@ impl Node {
 
     pub fn node2d(name: impl Into<String>) -> Self {
         Self::new(name, NodeKind::Node2D)
+    }
+
+    /// A node with a 3D transform (see [`NodeKind::Node3D`]).
+    pub fn node3d(name: impl Into<String>) -> Self {
+        Self::new(name, NodeKind::Node3D)
     }
 
     pub fn sprite(name: impl Into<String>, texture: TextureId, size: Vec2) -> Self {
@@ -1835,6 +1856,12 @@ impl Node {
 
     pub fn with_rotation(mut self, radians: f32) -> Self {
         self.transform.rotation = radians;
+        self
+    }
+
+    /// The transform of a 3D node.
+    pub fn with_transform_3d(mut self, transform: Transform3D) -> Self {
+        self.transform_3d.get_or_insert_default().transform = transform;
         self
     }
 

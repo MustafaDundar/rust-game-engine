@@ -24,9 +24,10 @@ pub struct Counters {
     /// Also those looked at to keep such lists up to date, to find a child by
     /// its name, and to add, move or free a node.
     pub nodes_visited: u64,
-    /// Global transforms computed and stored.
+    /// Global transforms computed and stored, in 2D and 3D.
     pub transforms_updated: u64,
-    /// Calls of [`crate::SceneTree::global_transform`], also by the engine, that
+    /// Calls of [`crate::SceneTree::global_transform`] and
+    /// [`crate::SceneTree::global_transform_3d`], also by the engine, that
     /// computed the transform on the way up the tree instead of returning the
     /// stored one. The others look at each node up to the root too, to see that
     /// nothing changed; no counter tells how many those are.

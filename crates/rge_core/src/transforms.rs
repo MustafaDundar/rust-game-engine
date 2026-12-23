@@ -7,6 +7,7 @@
 //! Pending nodes are in `Transforms::branches` or `leaves`; the next update
 //! places them.
 
+use crate::node::Space;
 use crate::{Affine2, NodeData, NodeId, NodeKind, Rect2, Transform2D, Vec2};
 
 /// What a node's kind means for its place.
@@ -17,6 +18,8 @@ pub(crate) enum Role {
     /// At the origin, wherever its parent is.
     Plain,
     Spatial,
+    /// The same as `Plain`: its place is in 3D (see `transforms_3d.rs`).
+    Spatial3D,
     Layer,
     /// A layer that follows the safe area.
     SafeLayer,
@@ -30,8 +33,11 @@ impl Role {
                 ..
             } => Role::SafeLayer,
             NodeKind::CanvasLayer { .. } => Role::Layer,
-            _ if kind.is_2d() => Role::Spatial,
-            _ => Role::Plain,
+            _ => match kind.space() {
+                Space::Canvas => Role::Spatial,
+                Space::World3D => Role::Spatial3D,
+                Space::None => Role::Plain,
+            },
         }
     }
 
@@ -184,7 +190,7 @@ impl Transforms {
         node.global = match node.role {
             Role::Layer | Role::SafeLayer => node.local_affine(areas.whole),
             Role::Spatial => above * node.local_affine(areas.rect(area)),
-            Role::Plain | Role::Unknown => Affine2::IDENTITY,
+            Role::Plain | Role::Spatial3D | Role::Unknown => Affine2::IDENTITY,
         };
     }
 
@@ -211,6 +217,7 @@ mod tests {
             assert_eq!(Role::SafeLayer.below(area), Area::Safe);
             assert_eq!(Role::Layer.below(area), Area::Whole);
             assert_eq!(plain.below(area), Role::Plain.below(area));
+            assert_eq!(plain.below(area), Role::Spatial3D.below(area));
         }
         assert_eq!(plain.below(Area::Whole), Area::Whole);
         assert_eq!(plain.below(Area::Safe), Area::InSafe);
