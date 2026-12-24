@@ -16,6 +16,10 @@ use glam::{Mat4, Vec2};
 use rge_core::{DrawList, TextureId, TextureUpload};
 use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 
+mod surface;
+
+use surface::{NoFrame, SurfaceMaker};
+
 /// Maps the world rectangle `min..max` (y pointing down) to clip space.
 fn ortho_y_down(min: Vec2, max: Vec2) -> Mat4 {
     let size = (max - min).max(Vec2::splat(1e-6));
@@ -374,10 +378,27 @@ struct View {
     texture: wgpu::Texture,
 }
 
+/// Makes a surface for the window that it holds.
+type MakeSurface = Box<
+    dyn Fn(&wgpu::Instance) -> Result<wgpu::Surface<'static>, wgpu::CreateSurfaceError>
+        + Send
+        + Sync,
+>;
+
+/// For a window that can lose its surface.
+fn make_surface<W>(window: Arc<W>) -> MakeSurface
+where
+    W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
+{
+    Box::new(move |instance| instance.create_surface(window.clone()))
+}
+
 pub struct Renderer {
     instance: wgpu::Instance,
-    /// `None` while the app is suspended (Android destroys the window surface).
+    /// `None` while the app is suspended (Android destroys the window surface),
+    /// and after it was lost, until there is a new one.
     surface: Option<wgpu::Surface<'static>>,
+    surface_maker: SurfaceMaker<MakeSurface>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -429,9 +450,8 @@ impl Renderer {
         let instance = wgpu::util::new_instance_with_webgpu_detection(desc).await;
         #[cfg(not(target_arch = "wasm32"))]
         let instance = wgpu::Instance::new(desc);
-        let surface = instance
-            .create_surface(window)
-            .map_err(RendererError::Surface)?;
+        let make_surface = make_surface(window);
+        let surface = make_surface(&instance).map_err(RendererError::Surface)?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::default(),
@@ -470,7 +490,7 @@ impl Renderer {
         }
         surface.configure(&device, &config);
         let info = adapter.get_info();
-        Ok(Self::with_device(
+        let mut renderer = Self::with_device(
             instance,
             Some(surface),
             info,
@@ -478,7 +498,9 @@ impl Renderer {
             queue,
             config,
             target_format,
-        ))
+        );
+        renderer.surface_maker = SurfaceMaker::new(Some(make_surface));
+        Ok(renderer)
     }
 
     /// Creates a renderer without a window. It draws `width` x `height` pixel
@@ -750,6 +772,7 @@ impl Renderer {
         let mut renderer = Self {
             instance,
             surface,
+            surface_maker: SurfaceMaker::new(None),
             device,
             queue,
             config,
@@ -1314,8 +1337,10 @@ impl Renderer {
         }
         self.config.width = width;
         self.config.height = height;
-        if let Some(surface) = &self.surface {
-            surface.configure(&self.device, &self.config);
+        match &self.surface {
+            Some(surface) => surface.configure(&self.device, &self.config),
+            // It was lost. With another size it may work.
+            None => self.try_surface(),
         }
         if self.headless.is_some() {
             self.headless = Some(self.create_headless_target());
@@ -1326,6 +1351,7 @@ impl Renderer {
     /// destroys the native window then. GPU resources (textures) are kept.
     pub fn suspend(&mut self) {
         self.surface = None;
+        self.surface_maker = SurfaceMaker::new(None);
     }
 
     /// Creates a new surface for `window` after [`Self::suspend`].
@@ -1341,13 +1367,42 @@ impl Renderer {
         if self.headless.is_some() {
             return Err(RendererError::UnsupportedSurface);
         }
-        let surface = self
-            .instance
-            .create_surface(window)
-            .map_err(RendererError::Surface)?;
+        // After a loss the old one may still be here: a window has only one.
+        self.surface = None;
+        let make_surface = make_surface(window);
+        let surface = make_surface(&self.instance).map_err(RendererError::Surface)?;
         self.surface = Some(surface);
+        self.surface_maker = SurfaceMaker::new(Some(make_surface));
         self.resize(width.max(1), height.max(1));
         Ok(())
+    }
+
+    /// Makes a new surface in place of one that was lost, if there is a window.
+    /// Stays without one if that fails.
+    fn try_surface(&mut self) {
+        // First, since a window can have only one.
+        self.surface = None;
+        let Some(make) = self.surface_maker.start(surface::now()) else {
+            return;
+        };
+        let made = make(&self.instance).map_err(|e| e.to_string());
+        let made = made.and_then(|surface| {
+            // A mistake there would stop the program.
+            let ((), error) = self.catching(|device| surface.configure(device, &self.config));
+            error.map_or(Ok(surface), |e| Err(e.to_string()))
+        });
+        match made {
+            Ok(surface) => {
+                log::info!("the window's surface was lost: there is a new one");
+                self.surface = Some(surface);
+            }
+            Err(e) if self.surface_maker.failed() => {
+                self.error(format!(
+                    "the window's surface was lost, and no new one can be made: {e}"
+                ));
+            }
+            Err(e) => log::debug!("still no surface for the window: {e}"),
+        }
     }
 
     /// Whether there is no surface to draw into (never without a window).
@@ -1462,23 +1517,31 @@ impl Renderer {
             return;
         }
         let Some(surface) = &self.surface else {
+            if self.surface_maker.is_due(surface::now()) {
+                self.try_surface();
+            }
             return;
         };
-        let (frame, suboptimal) = match surface.get_current_texture() {
+        let status = surface.get_current_texture();
+        match NoFrame::of(&status) {
+            None | Some(NoFrame::Skip) => {}
+            Some(NoFrame::Configure) => surface.configure(&self.device, &self.config),
+            Some(NoFrame::Replace) => {
+                self.surface = None;
+                if self.surface_maker.is_due(surface::now()) {
+                    self.try_surface();
+                }
+            }
+            Some(NoFrame::Report) => log::error!("surface validation error, skipping frame"),
+        }
+        let (frame, suboptimal) = match status {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                surface.configure(&self.device, &self.config);
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return,
-            wgpu::CurrentSurfaceTexture::Validation => {
-                log::error!("surface validation error, skipping frame");
-                return;
-            }
+            _ => return,
         };
         let readback = self.draw_frame(list, &frame.texture, false);
         self.queue.present(frame);
+        self.surface_maker.drawn();
         // Not before: a frame that is still being drawn would be lost.
         if let (true, Some(surface)) = (suboptimal, &self.surface) {
             surface.configure(&self.device, &self.config);
