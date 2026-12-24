@@ -1618,7 +1618,11 @@ impl Renderer {
         // Camera: world units are logical pixels, +y points down (like Godot).
         let stretch = list.stretch;
         let (min, max) = list.view_bounds();
-        let render_size = stretch.render_size.map(|s| (s.x.max(1), s.y.max(1)));
+        // What a very thin window shows can be longer than any image: then its
+        // pixels are.
+        let most = self.device.limits().max_texture_dimension_2d;
+        let render_size = stretch.render_size;
+        let render_size = render_size.map(|s| (s.x.clamp(1, most), s.y.clamp(1, most)));
         let blit_size = render_size.map_or(Vec2::ONE, |(w, h)| Vec2::new(w as f32, h as f32));
         // Where the game lands in the window, in surface pixels.
         let surface_px = Vec2::new(target.width() as f32, target.height() as f32);

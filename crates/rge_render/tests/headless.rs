@@ -5,7 +5,9 @@ use std::io::Write;
 use std::sync::{Mutex, MutexGuard};
 
 use rge_core::prelude::*;
-use rge_core::{CanvasView, DrawList, Image, Material};
+use rge_core::{
+    CanvasView, ContentScale, DrawList, Image, Material, ScaleMode, StretchAspect, StretchMode,
+};
 use rge_render::Renderer;
 
 /// Tests run in parallel, but the Vulkan loader (`libvulkan`) can crash when one
@@ -314,4 +316,83 @@ fn pictures_too_large_for_the_gpu_are_drawn_smaller() {
     let errors = renderer.take_errors();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("1048576x1 pixels"), "{errors:?}");
+}
+
+/// Windows as thin as a line: what is kept of the game can be longer than any
+/// image that a GPU allows.
+#[test]
+fn windows_of_any_shape_are_drawn_into() {
+    let Some((_guard, mut renderer)) = renderer(20, 20) else {
+        return;
+    };
+    const SKY: [u8; 4] = [0, 0, 255, 255];
+    for (width, height) in [(1, 300), (300, 1), (1, 1), (3, 2000), (2000, 3)] {
+        renderer.resize(width, height);
+        for mode in [
+            StretchMode::Disabled,
+            StretchMode::CanvasItems,
+            StretchMode::Viewport,
+        ] {
+            for aspect in [
+                StretchAspect::Ignore,
+                StretchAspect::Keep,
+                StretchAspect::KeepWidth,
+                StretchAspect::KeepHeight,
+                StretchAspect::Expand,
+            ] {
+                for scale_mode in [ScaleMode::Fractional, ScaleMode::Integer] {
+                    for has_3d in [false, true] {
+                        let mut tree = SceneTree::new();
+                        tree.clear_color = Color::rgb(0.0, 0.0, 1.0);
+                        tree.set_content_scale(ContentScale {
+                            mode,
+                            aspect,
+                            scale_mode,
+                            ..ContentScale::canvas_items(320.0, 180.0)
+                        });
+                        tree.set_window_size(vec2(width as f32, height as f32), 1.0);
+                        let root = tree.root();
+                        // The left half, however high or wide the game is.
+                        let half = Node::rect("Half", vec2(160.0, 1e6), Color::rgb(1.0, 0.0, 0.0));
+                        tree.add_child(root, half);
+                        // Lights have images of the same size.
+                        tree.add_child(root, Node::canvas_modulate("Light", Color::WHITE));
+                        if has_3d {
+                            let camera = Node::camera_3d("Camera", Camera3D::default());
+                            tree.add_child(root, camera);
+                        }
+                        tree.refresh();
+                        let list = tree.draw_list();
+                        let image = renderer.render_to_image(&list, Vec::new());
+                        let image = image.expect("a frame");
+                        let what = format!(
+                            "{width} x {height}, {mode:?}, {aspect:?}, {scale_mode:?}, {has_3d}"
+                        );
+                        assert_eq!(renderer.take_errors(), [""; 0], "{what}");
+                        // Where the game has no pixel, or more than there are, it
+                        // only has to go on.
+                        let shown = list.stretch.screen_size;
+                        if shown.min_element() < 1.0 || shown.cmpgt(list.stretch.window).any() {
+                            continue;
+                        }
+                        // Seen from the middle of the pixel, as the mouse is.
+                        for x in [0, width / 4, width - 1] {
+                            let at = vec2(x as f32, (height / 2) as f32) + 0.5;
+                            let game = list.stretch.window_to_viewport(at);
+                            let is_inside = game.cmpge(Vec2::ZERO).all()
+                                && game.cmplt(list.stretch.viewport).all();
+                            let expected = match game.x {
+                                _ if !is_inside => [0, 0, 0, 255],
+                                x if (x - 160.0).abs() < 1.0 => continue,
+                                x if x < 160.0 => [255, 0, 0, 255],
+                                _ => SKY,
+                            };
+                            let color = pixel(&image, x, height / 2);
+                            assert_eq!(color, expected, "{what}, {at}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
