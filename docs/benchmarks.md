@@ -39,7 +39,7 @@ The counters are averages per frame:
 
 - Nodes visited: nodes looked at by each system, and those looked at to keep the lists of nodes and
   the boxes around shapes up to date, to find a child by its name, and to add, move or free a node.
-- Transforms updated: global transforms computed and stored.
+- Transforms updated: global transforms computed and stored, in 2D and 3D.
 - Pairs tested: pairs of shapes compared to find collisions, touching or not. Pairs that were left out
   because the boxes around them are apart do not count, nor do pairs of rigid bodies that both sleep;
   `Counters::boxes_tested`, which is not in the table, tells how many boxes were looked at for that.
@@ -62,6 +62,9 @@ and without it, the times below differ by less than two runs of the same program
 | Sprites | sprites in moving groups of 100, with 4 textures, all on screen |
 | Tile map | a camera scrolls over a filled map |
 | Characters on a tile map | `move_and_slide` on floors made of tiles |
+| Idle 3D nodes | the idle nodes, as `Node3D`s |
+| Moving 3D nodes | the moving nodes, as `Node3D`s |
+| 3D nodes under one moving parent | `Node3D`s that do nothing, all below one that a script moves |
 
 ## Rules for comparing
 
@@ -79,7 +82,7 @@ and without it, the times below differ by less than two runs of the same program
 > **Measured in a 4-core cloud container without a GPU.** `render` drew with a software driver. Use
 > these numbers to compare RGE with itself, not with other engines or machines. The two programs took
 > turns, five full runs each; the tables show the median of the five. The container is shared, so the
-> medians of single runs differ, by up to 23%. The counters were the same every time, except that they
+> medians of single runs differ, by up to 30%. The counters were the same every time, except that they
 > are averages over as many frames as were measured.
 
 ```text
@@ -88,7 +91,81 @@ CPU: Intel(R) Xeon(R) Processor @ 2.10GHz, 4 threads, linux
 Graphics: llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan, software)
 ```
 
-### Now
+### With 3D nodes
+
+There are `Node3D` and `Camera3D` now, and nothing 3D is drawn yet. The transforms of 3D nodes are in a
+table of their own, and only nodes that moved, and those below them, are looked at.
+
+| Scenario | Size | Frames | Median ms | p99 ms | Nodes visited | Transforms updated | Pairs tested | Draw items | Draw calls | Notes |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| Idle nodes | 50,000 | 300 | 0.856 | 1.001 | 50,501 | 0 | 0 | 0 | – | of which draw_list 0.849 ms |
+| Moving nodes | 10,000 | 300 | 0.958 | 1.064 | 60,101 | 10,000 | 0 | 0 | – | of which draw_list 0.155 ms |
+| Add nodes | 16,000 | 20 | 5.070 | 7.075 | 95,335 | 16,000 | 0 | – | – | |
+| Remove nodes | 16,000 | 20 | 4.259 | 4.570 | 48,000 | 0 | 0 | – | – | |
+| Add nodes | 50,000 | 20 | 18.437 | 24.065 | 297,635 | 50,000 | 0 | – | – | |
+| Remove nodes | 50,000 | 20 | 14.892 | 15.372 | 150,000 | 0 | 0 | – | – | |
+| Add nodes, one name | 16,000 | 20 | 6.822 | 8.849 | 112,150 | 16,000 | 0 | – | – | |
+| Remove nodes, one name | 16,000 | 20 | 5.291 | 5.817 | 48,000 | 0 | 0 | – | – | |
+| Rigid bodies | 2,000 | 300 | 5.322 | 7.185 | 11,900 | 1,873 | 4,332 | 0 | – | of which draw_list 0.027 ms |
+| Moving characters | 1,000 | 300 | 1.166 | 1.387 | 9,415 | 1,000 | 3,852 | 0 | – | of which draw_list 0.015 ms |
+| Ray casts | 10,000 among 1,000 bodies | 300 | 5.567 | 6.022 | 2,014 | 0 | 32,653 | 0 | – | of which draw_list 0.012 ms |
+| Sprites: step | 20,000 | 300 | 1.049 | 1.280 | 21,000 | 20,200 | 0 | 0 | – | |
+| Sprites: draw_list | 20,000 | 300 | 1.249 | 1.580 | 20,201 | 0 | 0 | 20,000 | – | |
+| Sprites: render | 20,000 | 300 | 1.366 | 1.582 | – | – | – | – | 200 | |
+| Tile map: step | 1,000 x 1,000 | 300 | 0.016 | 0.030 | 17 | 1 | 0 | 0 | – | |
+| Tile map: draw_list | 1,000 x 1,000 | 300 | 0.530 | 0.653 | 5 | 0 | 0 | 3,726 | – | |
+| Tile map: render | 1,000 x 1,000 | 300 | 0.277 | 0.370 | – | – | – | – | 1 | |
+| Characters on a tile map | 100 on 1,000 x 1,000 | 300 | 0.228 | 0.270 | 1,005 | 100 | 321 | 328 | – | of which draw_list 0.082 ms |
+| Idle 3D nodes | 50,000 | 300 | 0.986 | 1.064 | 50,501 | 0 | 0 | 0 | – | of which draw_list 0.979 ms |
+| Moving 3D nodes | 10,000 | 300 | 1.009 | 1.089 | 50,101 | 10,000 | 0 | 0 | – | of which draw_list 0.182 ms |
+| 3D nodes under one moving parent | 10,000 | 300 | 0.437 | 0.511 | 20,006 | 10,001 | 0 | 0 | – | of which draw_list 0.185 ms |
+
+What stands out:
+
+- 3D nodes that rest cost nothing in a step. The draw list still walks over them, as over idle 2D nodes.
+- 10,000 3D nodes that move themselves take as long as 2D ones, with a matrix twice as large.
+
+The scenes in 2D do the same work as before, with the same counters. The median ms of five full runs of
+each, taking turns:
+
+| Scenario | Size | Before 3D nodes | With them |
+|---|---|--:|--:|
+| Idle nodes | 50,000 | 0.930 | 0.856 |
+| Moving nodes | 10,000 | 1.057 | 0.958 |
+| Add nodes | 16,000 | 5.470 | 5.070 |
+| Remove nodes | 16,000 | 4.695 | 4.259 |
+| Add nodes | 50,000 | 20.249 | 18.437 |
+| Remove nodes | 50,000 | 15.487 | 14.892 |
+| Add nodes, one name | 16,000 | 7.008 | 6.822 |
+| Remove nodes, one name | 16,000 | 5.771 | 5.291 |
+| Rigid bodies | 2,000 | 5.808 | 5.322 |
+| Moving characters | 1,000 | 1.211 | 1.166 |
+| Ray casts | 10,000 among 1,000 bodies | 5.654 | 5.567 |
+| Sprites: step | 20,000 | 1.067 | 1.049 |
+| Sprites: draw_list | 20,000 | 1.261 | 1.249 |
+| Sprites: render | 20,000 | 1.384 | 1.366 |
+| Tile map: step | 1,000 x 1,000 | 0.015 | 0.016 |
+| Tile map: draw_list | 1,000 x 1,000 | 0.528 | 0.530 |
+| Tile map: render | 1,000 x 1,000 | 0.275 | 0.277 |
+| Characters on a tile map | 100 on 1,000 x 1,000 | 0.228 | 0.228 |
+
+These differences are smaller than those between single runs of the same program. The step of the sprites
+was 8% slower at first, in each of 15 runs: code that only nodes with a new kind need was built into the
+loop that places all nodes. It is kept out of it now.
+
+Memory for each node, everything that is kept for it included, after three frames:
+
+| Tree | 65,449 nodes | 66,661 nodes |
+|---|--:|--:|
+| 2D nodes only, before | 506 bytes | 924 bytes |
+| 2D nodes only | 506 bytes | 924 bytes |
+| every other node 3D | 642 bytes | 1,062 bytes |
+| 3D nodes only | 642 bytes | 1,191 bytes |
+
+It depends on how full the lists are, which double when they grow. The table takes 128 bytes for each
+place in it, used or not, and 4 for each node of the tree as soon as one was 3D.
+
+### Boxes around shapes: after
 
 Every body, area and character, and each convex piece of a collision polygon, has a box around it, and
 the boxes are kept in blocks of 8, blocks of blocks, and so on. Rigid bodies, areas, `move_and_slide`,
@@ -210,7 +287,7 @@ What stored transforms and the kept order cost. This was measured when they came
 - Moving nodes out of a parent one by one, neither first nor last, still searches its children, and
   freeing some children goes through that parent's list once per frame.
 
-### Before
+### Boxes around shapes: before
 
 Transforms were stored already. Every ray and `move_and_slide` looked at every shape, and on a tile map
 at every merged rectangle of tiles, and rigid bodies tested every pair, twice.
