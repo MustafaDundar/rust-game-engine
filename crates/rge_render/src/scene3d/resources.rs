@@ -2,11 +2,12 @@
 //! and versions of `rge_core::RenderWorld3D`.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Vec3};
 use rge_core::{
-    Batches3D, Color, Material3DId, MeshId, RenderInstance3D, RenderWorld3D, ShadingMode,
+    Batch3D, Batches3D, Color, Material3DId, MeshId, RenderInstance3D, RenderWorld3D, ShadingMode,
     StandardMaterial3D, SurfaceData, TextureFilter3D, TextureId, Transparency,
 };
 use wgpu::util::DeviceExt;
@@ -171,6 +172,8 @@ pub(crate) struct Canvas3D {
     /// Of the instances in `batches`, in that order.
     pub(super) places: wgpu::Buffer,
     places_capacity: usize,
+    /// How many of them there are, and whether that is all that `batches` needs.
+    places_written: (u32, bool),
     /// How many different instances `batches` draws.
     pub(super) meshes_drawn: u32,
     /// As large as what is drawn into.
@@ -192,6 +195,7 @@ impl Canvas3D {
             generation: 0,
             places: Self::create_places(device, places_capacity),
             places_capacity,
+            places_written: (0, true),
             meshes_drawn: 0,
             depth: None,
         }
@@ -238,34 +242,52 @@ impl Canvas3D {
         errors
     }
 
-    /// Writes where the instances of `batches` are, after [`Self::upload`].
+    /// Writes where the instances of `batches` are, after [`Self::upload`]. Those
+    /// that do not fit into a buffer of `most` bytes are not drawn. Returns that
+    /// when it begins.
     pub fn write_places(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         world: &RenderWorld3D,
-    ) {
-        let instances = self.batches.instances.iter();
+        most: u64,
+    ) -> Option<String> {
+        let most = (most / size_of::<Place>() as u64) as usize;
+        let needed = self.batches.instances.len();
+        let instances = self.batches.instances.iter().take(most);
         let places: Vec<Place> = instances
             .map(|&i| Place::of(&world.instances[i as usize]))
             .collect();
         if places.len() > self.places_capacity {
-            self.places_capacity = places.len().next_power_of_two();
+            self.places_capacity = places.len().next_power_of_two().min(most);
             self.places = Self::create_places(device, self.places_capacity);
         }
         queue.write_buffer(&self.places, 0, bytemuck::cast_slice(&places));
+        let had_all = self.places_written.1;
+        self.places_written = (places.len() as u32, needed <= most);
 
         // One may have more surfaces than one, also in different batches.
         let mut is_drawn = vec![false; world.instances.len()];
         for batch in super::in_order(&self.batches) {
+            let Some(places) = self.places_of(batch) else {
+                continue;
+            };
             if self.surface(batch.mesh, batch.surface).is_some() {
-                let all = &self.batches.instances[batch.first as usize..][..batch.count as usize];
-                for &i in all {
+                for &i in &self.batches.instances[places.start as usize..places.end as usize] {
                     is_drawn[i as usize] = true;
                 }
             }
         }
         self.meshes_drawn = is_drawn.iter().filter(|drawn| **drawn).count() as u32;
+        (had_all && needed > most).then(|| {
+            format!("only {most} of {needed} surfaces are drawn in 3D: this GPU allows no more")
+        })
+    }
+
+    /// Which places the instances of a batch have. `None` if there was no room.
+    pub(super) fn places_of(&self, batch: &Batch3D) -> Option<Range<u32>> {
+        let end = (batch.first + batch.count).min(self.places_written.0);
+        (batch.first < end).then_some(batch.first..end)
     }
 
     fn upload_mesh(
