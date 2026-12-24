@@ -565,7 +565,13 @@ impl NodeText {
             }
         }
         if i == self.fields.len() {
-            self.close = before_rest(stays, &self.close, line).into();
+            // A bracket on the same line would be a part of the comment.
+            let last = tokens(&stays).last();
+            if last.is_some_and(|t| t.0 == Token::LineComment) && !self.close.contains('\n') {
+                stays.push_str(line.unwrap_or("\n"));
+                self.close = self.close.trim_start().into();
+            }
+            self.close = format!("{stays}{}", self.close).into();
             if !has_comma(&old.trail)
                 && let Some(last) = self.fields.last_mut()
             {
@@ -576,10 +582,9 @@ impl NodeText {
             // The first one starts right after the bracket.
             next.lead = if i == 0 && line_start(&next.lead).is_none() {
                 let space = space_of(&old.lead);
-                let rest = format!("{space}{}", next.lead.trim_start());
-                before_rest(stays, &rest, line).into()
+                format!("{stays}{space}{}", next.lead.trim_start()).into()
             } else {
-                before_rest(stays, &next.lead, line).into()
+                format!("{stays}{}", next.lead).into()
             };
         }
     }
@@ -1133,19 +1138,6 @@ fn inline_comment(comment: &str) -> String {
         }
         _ => comment.to_owned(),
     }
-}
-
-/// `comments` with what comes after them, on a new line (`line`: a line break with
-/// an indentation) if it would become a part of a `//` comment.
-fn before_rest(mut comments: String, rest: &str, line: Option<&str>) -> String {
-    let after = rest.trim_start_matches([' ', '\t']);
-    let goes_on = !after.is_empty() && !after.starts_with(['\n', '\r']);
-    let last = tokens(&comments).last();
-    if goes_on && last.is_some_and(|t| t.0 == Token::LineComment) {
-        comments.push_str(line.unwrap_or("\n"));
-        return comments + after;
-    }
-    comments + rest
 }
 
 /// Comments, each followed by `line` (a line break with an indentation) or, on
