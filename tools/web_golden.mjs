@@ -327,7 +327,7 @@ async function open({ send, evaluate }, url) {
 }
 
 /// A screenshot of the scene, or an error that says why there is none.
-async function capture(browser, base, name, { says, isHidden }, [width, height]) {
+async function capture(browser, base, name, { says, isHidden, isBroken }, [width, height]) {
   const { send, evaluate, errors, logs } = browser;
   errors.length = 0;
   logs.length = 0;
@@ -358,6 +358,9 @@ async function capture(browser, base, name, { says, isHidden }, [width, height])
     fail(`the canvas has ${seen.size.join(" x ")} pixels, not ${width} x ${height}`);
   }
   if (!about3D().every((line) => line.includes(says))) fail(`the log should say "${says}"`);
+  // Only what the browser says it can do should be tried.
+  const refused = logs.filter((line) => line.includes("3D is not drawn with"));
+  if (refused.length > 0 !== Boolean(isBroken)) fail(`the GPU refuses ${refused.length} ways`);
   if (Boolean(seen.floats) === Boolean(isHidden)) fail(`it makes ${seen.floats} float targets`);
   const { data } = await send("Page.captureScreenshot", { format: "png" });
   if (errors.length > 0) fail("errors in the console");
