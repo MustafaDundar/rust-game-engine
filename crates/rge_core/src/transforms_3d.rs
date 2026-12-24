@@ -423,7 +423,8 @@ impl SceneTree {
     }
 
     /// The node has become 3D, or is no longer: it and its children start at
-    /// another place.
+    /// another place. Cold, so that placing 2D nodes stays as quick as it was.
+    #[cold]
     pub(crate) fn note_new_role_3d(&mut self, id: NodeId) {
         if self.is_3d(id) {
             self.note_3d(id);
