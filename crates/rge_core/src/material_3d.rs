@@ -147,7 +147,52 @@ impl Materials3D {
     }
 
     /// A copy with its own id, to change it for one node only.
-    /// [`Material3DId::NONE`] for an unknown id.
+    /// [`Material3DId::NONE`] for an unknown id. Whoever makes one for each node
+    /// removes it with the node:
+    ///
+    /// ```
+    /// use rge_core::prelude::*;
+    /// /// Flashes when it is hit.
+    /// struct Enemy { material: Material3DId }
+    /// impl Script for Enemy {
+    ///     fn ready(&mut self, ctx: &mut Ctx) {
+    ///         self.material = ctx.tree.materials_3d.duplicate(self.material);
+    ///         let shown = ctx.tree.mesh_instance_3d_mut(ctx.id).unwrap();
+    ///         shown.material_override = self.material;
+    ///     }
+    ///     fn on_signal(&mut self, ctx: &mut Ctx, method: &str, _args: &[Variant]) {
+    ///         match method {
+    ///             "on_hit" => {
+    ///                 let material = ctx.tree.materials_3d.get_mut(self.material).unwrap();
+    ///                 material.albedo_color = Color::WHITE;
+    ///             }
+    ///             "on_defeated" => {
+    ///                 ctx.tree.materials_3d.remove(self.material);
+    ///                 ctx.queue_free();
+    ///             }
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    /// # let mut tree = SceneTree::new();
+    /// # let mesh = tree.meshes.add(CapsuleMesh::default());
+    /// # let red = StandardMaterial3D { albedo_color: Color::RED, ..Default::default() };
+    /// # let red = tree.materials_3d.add(red);
+    /// # let root = tree.root();
+    /// # let new = |tree: &mut SceneTree| {
+    /// #     let node = Node::mesh_instance_3d("Enemy", mesh);
+    /// #     tree.add_child(root, node.with_script(Enemy { material: red }))
+    /// # };
+    /// # let (a, b) = (new(&mut tree), new(&mut tree));
+    /// # tree.process_step(0.1);
+    /// # let color = |tree: &SceneTree, id| {
+    /// #     let material = tree.mesh_instance_3d(id).unwrap().material_override;
+    /// #     tree.materials_3d.get(material).map(|m| m.albedo_color)
+    /// # };
+    /// # tree.call_deferred(a, "on_hit", vec![]);
+    /// # tree.process_step(0.1);
+    /// # assert_eq!((color(&tree, a), color(&tree, b)), (Some(Color::WHITE), Some(Color::RED)));
+    /// ```
     pub fn duplicate(&mut self, id: Material3DId) -> Material3DId {
         match self.get(id).cloned() {
             Some(material) => self.add(material),

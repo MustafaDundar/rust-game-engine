@@ -289,6 +289,7 @@ impl Stage {
 fn new_tree(window: Vec2) -> SceneTree {
     let mut tree = SceneTree::new();
     tree.debug.hotkeys = false;
+    tree.disable_3d = true;
     tree.set_viewport_size(window);
     tree
 }
@@ -548,6 +549,7 @@ impl Stage {
             // Its place is not one on the canvas.
             kind if kind.is_3d() => Extent::Nothing,
             NodeKind::Node
+            | NodeKind::WorldEnvironment(_)
             | NodeKind::Timer { .. }
             | NodeKind::AudioStreamPlayer { spatial: None, .. }
             | NodeKind::AnimationPlayer(_)

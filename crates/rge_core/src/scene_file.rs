@@ -3564,7 +3564,11 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
     match &*crate::theme::unthemed(n) {
         NodeKind::Node | NodeKind::Node2D => {}
         // What they have is in `properties`.
-        NodeKind::Node3D | NodeKind::Camera3D(_) => {}
+        NodeKind::Node3D
+        | NodeKind::Camera3D(_)
+        | NodeKind::MeshInstance3D(_)
+        | NodeKind::DirectionalLight3D(_)
+        | NodeKind::WorldEnvironment(_) => {}
         NodeKind::Sprite2D {
             texture,
             size,

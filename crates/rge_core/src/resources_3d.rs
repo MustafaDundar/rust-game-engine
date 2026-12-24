@@ -1,8 +1,10 @@
 //! What the registries of meshes and 3D materials have in common: ids that are
 //! never given twice, and a number for each state that something was in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+use crate::{NodeKind, SceneTree};
 
 /// A number that was never given before in this program. All that tells states
 /// apart takes its numbers here, so equal numbers mean the same content, also
@@ -17,6 +19,8 @@ pub(crate) struct Entry<T> {
     pub value: T,
     /// Another one after each `get_mut`.
     pub version: u64,
+    /// It was made for a node from a scene file, not by code.
+    pub from_file: bool,
 }
 
 #[derive(Debug)]
@@ -48,6 +52,7 @@ impl<T> Registry<T> {
         let entry = Entry {
             value,
             version: self.change(),
+            from_file: false,
         };
         self.last += 1;
         self.entries.insert(self.last, entry);
@@ -83,9 +88,87 @@ impl<T> Registry<T> {
     }
 }
 
+impl<T> Registry<T> {
+    /// Removes those from scene files that are not in `used`. Returns how many.
+    fn remove_unused(&mut self, used: &HashSet<u32>) -> usize {
+        let before = self.entries.len();
+        self.entries
+            .retain(|id, e| !e.from_file || used.contains(id));
+        let removed = before - self.entries.len();
+        if removed > 0 {
+            self.change();
+        }
+        removed
+    }
+}
+
+impl SceneTree {
+    /// Removes the meshes and 3D materials that were made from scene files and
+    /// that no node in the tree uses: for after a change of level. Those that
+    /// code added stay. Returns how many it removed.
+    ///
+    /// Nodes that are queued to be freed do not count, so it can be called right
+    /// after [`Self::queue_free`]. An id that only a script or a node outside the
+    /// tree has goes too.
+    pub fn remove_unused_resources_3d(&mut self) -> usize {
+        let (mut meshes, mut materials) = (HashSet::new(), HashSet::new());
+        for id in self.tree_order() {
+            if let Some(n) = self.node(id).filter(|n| !n.queued_for_free)
+                && let NodeKind::MeshInstance3D(m) = &n.kind
+            {
+                meshes.insert(m.mesh.0);
+                materials.insert(m.material_override.0);
+            }
+        }
+        let removed = self.meshes.all.remove_unused(&meshes);
+        for mesh in self.meshes.all.entries.values() {
+            materials.extend(mesh.value.mesh.materials().iter().map(|m| m.0));
+        }
+        removed + self.materials_3d.all.remove_unused(&materials)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{BoxMesh, Material3DId, MeshId, Node, StandardMaterial3D};
+
+    #[test]
+    fn what_no_node_uses_goes_if_it_is_from_a_file() {
+        let mut tree = SceneTree::new();
+        let from_file = |tree: &mut SceneTree| {
+            let material = tree.materials_3d.add(StandardMaterial3D::default());
+            let mesh = tree.meshes.add(BoxMesh {
+                material,
+                ..Default::default()
+            });
+            tree.meshes.all.untouched_mut(mesh.0).unwrap().from_file = true;
+            let entry = tree.materials_3d.all.untouched_mut(material.0);
+            entry.unwrap().from_file = true;
+            (mesh, material)
+        };
+        let [shown, freed, unused] = [(); 3].map(|_| from_file(&mut tree));
+        let by_code = tree.meshes.duplicate(unused.0);
+        let root = tree.root();
+        let node = Node::mesh_instance_3d("Shown", shown.0);
+        let other = tree.materials_3d.duplicate(shown.1);
+        let entry = tree.materials_3d.all.untouched_mut(other.0);
+        entry.unwrap().from_file = true;
+        let id = tree.add_child(root, node.with_material_override(other));
+        let level = tree.add_child(root, Node::mesh_instance_3d("Level", freed.0));
+        tree.queue_free(level);
+        assert_eq!(tree.remove_unused_resources_3d(), 3);
+        let meshes = |t: &SceneTree, ids: &[MeshId]| ids.iter().all(|&m| t.meshes.get(m).is_some());
+        assert!(meshes(&tree, &[shown.0, by_code]));
+        assert!(!meshes(&tree, &[freed.0]) && !meshes(&tree, &[unused.0]));
+        let has = |t: &SceneTree, m: Material3DId| t.materials_3d.get(m).is_some();
+        // The copy that code made of a mesh still has the material of the file.
+        assert!(has(&tree, shown.1) && has(&tree, other) && has(&tree, unused.1));
+        assert!(!has(&tree, freed.1));
+        assert_eq!(tree.remove_unused_resources_3d(), 0);
+        tree.mesh_instance_3d_mut(id).unwrap().material_override = Material3DId::NONE;
+        assert_eq!(tree.remove_unused_resources_3d(), 1);
+    }
 
     #[test]
     fn ids_and_versions_are_given_once() {

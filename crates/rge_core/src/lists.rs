@@ -24,7 +24,7 @@ macro_rules! tags {
 }
 
 tags! {
-    Node Node2D Node3D Camera3D Sprite2D ColorRect Circle2D Camera2D Area2D StaticBody2D CharacterBody2D
+    Node Node2D Node3D Camera3D MeshInstance3D DirectionalLight3D WorldEnvironment Sprite2D ColorRect Circle2D Camera2D Area2D StaticBody2D CharacterBody2D
     RigidBody2D RayCast2D AnimationPlayer AnimationTree NavigationRegion2D NavigationAgent2D
     NavigationObstacle2D Timer Label CanvasLayer AnimatedSprite2D Button TileMapLayer
     CpuParticles2D TouchScreenButton TouchJoystick Container Slider LineEdit TextEdit

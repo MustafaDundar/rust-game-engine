@@ -9,7 +9,7 @@ use std::sync::Arc;
 use glam::{Vec2, Vec3};
 
 use crate::resources_3d::Registry;
-use crate::{Color, Material3DId};
+use crate::{Color, Material3DId, NodeId, NodeKind, SceneTree};
 
 /// Identifies a mesh in [`Meshes`]. [`MeshId::NONE`] shows nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -420,7 +420,7 @@ impl From<&MeshSurface> for SurfaceData {
 pub(crate) struct KnownMesh {
     pub mesh: Mesh,
     /// Made when it is first needed.
-    data: Option<Arc<MeshData>>,
+    pub data: Option<Arc<MeshData>>,
 }
 
 /// The meshes of a scene tree ([`SceneTree::meshes`]).
@@ -433,6 +433,20 @@ pub(crate) struct KnownMesh {
 #[derive(Debug, Default)]
 pub struct Meshes {
     pub(crate) all: Registry<KnownMesh>,
+}
+
+impl Mesh {
+    /// Those of its surfaces.
+    pub(crate) fn materials(&self) -> Vec<Material3DId> {
+        match self {
+            Mesh::Box(m) => vec![m.material],
+            Mesh::Sphere(m) => vec![m.material],
+            Mesh::Plane(m) => vec![m.material],
+            Mesh::Cylinder(m) => vec![m.material],
+            Mesh::Capsule(m) => vec![m.material],
+            Mesh::Array(m) => m.surfaces.iter().map(|s| s.material).collect(),
+        }
+    }
 }
 
 impl Meshes {
@@ -484,5 +498,44 @@ impl Meshes {
             }))
         });
         Some((entry.version, data))
+    }
+}
+
+/// Settings of a [`NodeKind::MeshInstance3D`]: which mesh it shows, and how.
+///
+/// ```
+/// use rge_core::prelude::*;
+/// let mut tree = SceneTree::new();
+/// let crate_mesh = tree.meshes.add(BoxMesh::default());
+/// for i in 0..3 {
+///     let node = Node::mesh_instance_3d("Crate", crate_mesh)
+///         .with_position_3d(vec3(i as f32 * 2.0, 0.0, 0.0));
+///     tree.add_child(tree.root(), node);
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MeshInstance3D {
+    /// Of [`SceneTree::meshes`]. [`MeshId::NONE`] shows nothing.
+    pub mesh: MeshId,
+    /// Of [`SceneTree::materials_3d`]. Unless it is [`Material3DId::NONE`], it
+    /// takes the place of all materials of the mesh.
+    pub material_override: Material3DId,
+}
+
+impl SceneTree {
+    /// What a `MeshInstance3D` shows.
+    pub fn mesh_instance_3d(&self, id: NodeId) -> Option<&MeshInstance3D> {
+        match &self.node(id)?.kind {
+            NodeKind::MeshInstance3D(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    /// Like [`Self::mesh_instance_3d`], to change it.
+    pub fn mesh_instance_3d_mut(&mut self, id: NodeId) -> Option<&mut MeshInstance3D> {
+        match &mut self.untouched_mut(id)?.kind {
+            NodeKind::MeshInstance3D(m) => Some(m),
+            _ => None,
+        }
     }
 }

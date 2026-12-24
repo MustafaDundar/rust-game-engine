@@ -2,12 +2,15 @@
 //! rearrange and change them from inside their callbacks, and look after each
 //! one where everything is: `SceneTree::global_transform_3d` must be right at
 //! every moment, and what an update stores must be what was read before it.
+//! Draw lists must show what the tree has at that moment, whatever was drawn
+//! before.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use glam::Affine3A;
 use rge_core::prelude::*;
+use rge_core::{Batches3D, RenderScene3D, Transparency};
 
 use super::reference::{check_current, check_stored};
 
@@ -58,6 +61,11 @@ struct World {
     /// Every node ever added: some are freed, some alive outside the tree.
     ids: RefCell<Vec<NodeId>>,
     nested: Cell<bool>,
+    /// Some nodes may be queued for free, which cannot be asked.
+    freeing: Cell<bool>,
+    /// The last one that was drawn, and a copy of its world.
+    drawn: RefCell<Option<(RenderScene3D, rge_core::RenderWorld3D)>>,
+    batches: RefCell<Batches3D>,
 }
 
 type Shared = Rc<World>;
@@ -110,14 +118,153 @@ impl World {
 
     fn kind(&self) -> NodeKind {
         match self.below(12) {
-            0..6 => NodeKind::Node3D,
+            0..4 => NodeKind::Node3D,
+            4 | 5 => self.mesh_kind(),
             6 => NodeKind::Camera3D(Camera3D::default()),
             7 | 8 => NodeKind::Node2D,
+            10 => self.mesh_kind(),
             9 => NodeKind::CanvasLayer {
                 layer: 1,
                 follow_safe_area: self.one_in(2),
             },
             _ => NodeKind::Node,
+        }
+    }
+
+    /// Of what a scene has, had or never had.
+    fn mesh(&self) -> MeshId {
+        MeshId(self.below(6) as u32)
+    }
+
+    fn material(&self) -> Material3DId {
+        Material3DId(self.below(6) as u32)
+    }
+
+    fn mesh_kind(&self) -> NodeKind {
+        NodeKind::MeshInstance3D(MeshInstance3D {
+            mesh: self.mesh(),
+            material_override: self.material(),
+        })
+    }
+
+    /// Adds, changes or removes a mesh or a material.
+    fn change_resource(&self, tree: &mut SceneTree) {
+        let (mesh, id) = (self.mesh(), self.material());
+        match self.below(9) {
+            0..2 => {
+                tree.meshes.add(BoxMesh {
+                    material: id,
+                    ..Default::default()
+                });
+            }
+            2..4 => {
+                if let Some(Mesh::Box(m)) = tree.meshes.get_mut(mesh) {
+                    m.size = self.vec3();
+                    m.material = id;
+                }
+            }
+            4..6 => {
+                tree.materials_3d.add(StandardMaterial3D::default());
+            }
+            6..8 => {
+                if let Some(m) = tree.materials_3d.get_mut(id) {
+                    m.albedo_color.r = self.number();
+                    m.transparency = match self.one_in(2) {
+                        true => Transparency::Alpha,
+                        false => Transparency::Disabled,
+                    };
+                }
+            }
+            _ if self.one_in(4) => {
+                tree.meshes.remove(mesh);
+                tree.materials_3d.remove(id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Draws, without an update, and compares with what any game can read.
+    fn draw(&self, tree: &mut SceneTree) {
+        let mut expected = Vec::new();
+        let mut stack = vec![tree.root()];
+        while let Some(id) = stack.pop() {
+            let n = tree.node(id).expect("it is a child");
+            if !n.visible {
+                continue;
+            }
+            let transform: Affine3A = tree.global_transform_3d(id).into();
+            if let Some(m) = tree.mesh_instance_3d(id)
+                && m.mesh != MeshId::NONE
+                && transform.is_finite()
+            {
+                expected.push((transform, m.mesh, m.material_override));
+            }
+            let children = n.children().iter().rev();
+            stack.extend(children.filter(|&&c| tree.is_alive(c)));
+        }
+        let Some(scene) = tree.draw_list().scene_3d else {
+            assert_eq!(tree.current_camera_3d(), None);
+            return;
+        };
+        let world = &scene.world;
+        let instances = world.instances.iter();
+        let instances: Vec<_> = instances
+            .map(|i| {
+                assert_eq!(i.mirrored, i.transform.matrix3.determinant() < 0.0);
+                (i.transform, i.mesh, i.material_override)
+            })
+            .collect();
+        match self.freeing.get() {
+            true => expected = instances,
+            false => assert_eq!(instances, expected),
+        }
+        // What is there is there as it is now, and nothing is missing.
+        for (id, mesh) in &world.meshes {
+            let now = rge_core::MeshData::build(tree.meshes.get(*id).expect("not removed"));
+            assert_eq!(*mesh.data, now);
+        }
+        for (id, (_, material)) in &world.materials {
+            assert_eq!(tree.materials_3d.get(*id), Some(material));
+        }
+        for (_, mesh, material) in &expected {
+            let known = world.meshes.contains_key(mesh);
+            assert_eq!(known, tree.meshes.get(*mesh).is_some());
+            let known = world.materials.contains_key(material);
+            assert_eq!(known, tree.materials_3d.get(*material).is_some());
+        }
+        // An order that was kept is the same as a new one.
+        let mut kept = self.batches.borrow_mut();
+        let mut new = Batches3D::default();
+        world.batches(&scene.camera.frustum(), &mut kept);
+        world.batches(&scene.camera.frustum(), &mut new);
+        assert_eq!(kept.instances, new.instances);
+        assert_eq!(kept.opaque, new.opaque);
+        assert_eq!(kept.transparent, new.transparent);
+        // Both numbers change when they must, and only then.
+        if let Some((last, copy)) = self.drawn.take() {
+            let versions = |w: &rge_core::RenderWorld3D| {
+                let mut meshes: Vec<_> = w.meshes.iter().map(|(id, m)| (*id, m.version)).collect();
+                let materials = w.materials.iter().map(|(id, (version, _))| (*id, *version));
+                let mut materials: Vec<_> = materials.collect();
+                meshes.sort_unstable();
+                materials.sort_unstable();
+                (meshes, materials)
+            };
+            let what = |w: &rge_core::RenderWorld3D| -> Vec<_> {
+                let all = w.instances.iter();
+                all.map(|i| (i.mesh, i.material_override, i.mirrored))
+                    .collect()
+            };
+            assert_eq!(last.world.instances, copy.instances, "it was kept");
+            assert_eq!(versions(&last.world), versions(&copy), "it was kept");
+            let same_layout = what(&copy) == what(world) && versions(&copy) == versions(world);
+            let same = same_layout && copy.instances == world.instances;
+            assert_eq!(copy.revision == world.revision, same);
+            assert_eq!(copy.layout == world.layout, same_layout);
+        }
+        let copy = rge_core::RenderWorld3D::clone(world);
+        if !self.one_in(3) {
+            self.drawn.replace(Some((scene, copy)));
         }
     }
 
@@ -192,7 +339,7 @@ fn set_kind(tree: &mut SceneTree, id: NodeId, kind: NodeKind) {
 
 fn edit(w: &Shared, tree: &mut SceneTree) {
     let (id, other) = (w.node(tree), w.node(tree));
-    let mut what = w.below(24);
+    let mut what = w.below(30);
     // Neither grow forever nor run empty.
     match tree.node_count() {
         n if n > 60 && what < 4 => what = 4,
@@ -201,7 +348,10 @@ fn edit(w: &Shared, tree: &mut SceneTree) {
     }
     match what {
         0..4 if tree.is_alive(id) => add(w, tree, id),
-        4 => tree.queue_free(id),
+        4 => {
+            w.freeing.set(true);
+            tree.queue_free(id);
+        }
         5..8 => tree.reparent(id, other),
         8 | 9 => set_kind(tree, id, w.kind()),
         // Something looks at the node, or at one near it, while it is of another
@@ -232,6 +382,18 @@ fn edit(w: &Shared, tree: &mut SceneTree) {
         }
         14 => w.update(tree),
         15 => tree.move_child(id, 0),
+        24..26 => w.draw(tree),
+        26 | 27 => w.change_resource(tree),
+        28 => {
+            if let Some(m) = tree.mesh_instance_3d_mut(id) {
+                (m.mesh, m.material_override) = (w.mesh(), w.material());
+            }
+        }
+        29 => {
+            if let Some(n) = tree.node_mut(id) {
+                n.visible = !n.visible || !w.one_in(3);
+            }
+        }
         _ => change(w, tree, id),
     }
 }
@@ -334,8 +496,14 @@ pub fn play(seed: u64) {
         random: Cell::new(0x9e37_79b9_7f4a_7c15 ^ (seed + 1).wrapping_mul(0xd134_2543_de82_ef95)),
         ids: RefCell::default(),
         nested: Cell::new(false),
+        freeing: Cell::new(false),
+        drawn: RefCell::default(),
+        batches: RefCell::default(),
     });
     let mut tree = SceneTree::new();
+    for _ in 0..12 {
+        w.change_resource(&mut tree);
+    }
     let root = tree.root();
     if w.one_in(3) {
         // A root that has a place itself.
@@ -360,5 +528,9 @@ pub fn play(seed: u64) {
         check_stored(&tree);
         check_stored_3d(&tree);
         w.check(&tree);
+        w.freeing.set(false);
+        if !w.one_in(3) {
+            w.draw(&mut tree);
+        }
     }
 }

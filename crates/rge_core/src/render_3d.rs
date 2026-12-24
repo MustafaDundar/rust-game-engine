@@ -1,0 +1,569 @@
+//! What a 3D scene looks like: the whole state that a renderer needs for one
+//! picture, and in which order to draw it.
+//!
+//! [`SceneTree::draw_list`] hands over everything, not what changed since the
+//! last frame: a frame that is not drawn loses nothing. What changed is found by
+//! comparing, and told by numbers: [`RenderWorld3D::revision`] and the versions
+//! of meshes and materials.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use glam::{Affine3A, Mat4, Vec3, Vec4};
+
+use crate::resources_3d::next_version;
+use crate::transforms::Role;
+use crate::{
+    AmbientLightSource, BackgroundMode, CameraView3D, Color, Material3DId, MeshData, MeshId,
+    MeshInstance3D, NodeId, SceneTree, StandardMaterial3D, Transparency,
+};
+
+/// The 3D part of a [`crate::DrawList`]: what the current `Camera3D` sees,
+/// behind everything that is 2D.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct RenderScene3D {
+    pub camera: CameraView3D,
+    /// Linear, like all light here.
+    pub background: Vec3,
+    /// The light from all sides, energy included.
+    pub ambient: Vec3,
+    pub sun: Option<RenderSun3D>,
+    /// All is drawn as if its material were unshaded.
+    pub unshaded: bool,
+    pub world: Arc<RenderWorld3D>,
+}
+
+/// The light of a `DirectionalLight3D`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RenderSun3D {
+    /// Where it comes from: the way from any surface to the light (length 1).
+    pub toward: Vec3,
+    /// Linear, energy included.
+    pub light: Vec3,
+}
+
+/// All that there is to draw in 3D, from wherever it is seen.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct RenderWorld3D {
+    /// The visible ones, in tree order. Their mesh may be gone.
+    pub instances: Vec<RenderInstance3D>,
+    /// Those that were ever visible, until they are removed from
+    /// [`SceneTree::meshes`].
+    pub meshes: HashMap<MeshId, RenderMesh3D>,
+    /// Those of all these meshes and of the nodes, each with its version: a
+    /// number that no other state of any material has.
+    pub materials: HashMap<Material3DId, (u64, StandardMaterial3D)>,
+    /// Another number whenever anything here changed, never one from before nor
+    /// one of another scene tree.
+    pub revision: u64,
+    /// The same for what is drawn with what: not when only transforms changed.
+    pub layout: u64,
+}
+
+/// See [`RenderWorld3D::meshes`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct RenderMesh3D {
+    /// A number that no other state of any mesh has.
+    pub version: u64,
+    pub data: Arc<MeshData>,
+}
+
+/// A visible `MeshInstance3D`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RenderInstance3D {
+    /// From the space of the mesh to the world.
+    pub transform: Affine3A,
+    pub mesh: MeshId,
+    /// Counts before the materials of the surfaces. Those that are gone do not.
+    pub material_override: Material3DId,
+    /// The transform turns the mesh inside out: its triangles go around the
+    /// other way.
+    pub mirrored: bool,
+}
+
+impl RenderInstance3D {
+    /// `None` for a transform that is not finite.
+    fn new(transform: Affine3A, shown: MeshInstance3D) -> Option<Self> {
+        transform.is_finite().then(|| Self {
+            transform,
+            mesh: shown.mesh,
+            material_override: shown.material_override,
+            mirrored: transform.matrix3.determinant() < 0.0,
+        })
+    }
+
+    /// Whether it is drawn with the same things, wherever it is.
+    fn is_like(&self, other: &Self) -> bool {
+        let what = |i: &Self| (i.mesh, i.material_override, i.mirrored);
+        what(self) == what(other)
+    }
+}
+
+impl RenderWorld3D {
+    /// For tests that change what is in here themselves: afterwards nothing of
+    /// it counts as known.
+    pub fn mark_changed(&mut self) {
+        self.revision = next_version();
+        self.layout = next_version();
+    }
+
+    /// The material that counts: the override, else that of the surface, else
+    /// the default one. One that is gone is none.
+    fn material(&self, instance: &RenderInstance3D, of_surface: Material3DId) -> Material3DId {
+        let mut wanted = [instance.material_override, of_surface].into_iter();
+        let known = wanted.find(|id| self.materials.contains_key(id));
+        known.unwrap_or(Material3DId::NONE)
+    }
+
+    /// Whether something here has a color only where light falls on it.
+    fn needs_light(&self) -> bool {
+        self.instances.iter().any(|i| {
+            let surfaces = self.meshes.get(&i.mesh).map(|m| &m.data.surfaces);
+            surfaces.into_iter().flatten().any(|s| {
+                let material = self.materials.get(&self.material(i, s.material));
+                material.is_none_or(|(_, m)| m.shading_mode != crate::ShadingMode::Unshaded)
+            })
+        })
+    }
+
+    /// Takes over what changed among the visible nodes. Returns whether anything
+    /// did, and whether the layout did.
+    fn update_instances(
+        world: &mut Arc<Self>,
+        mut now: impl Iterator<Item = RenderInstance3D>,
+    ) -> (bool, bool) {
+        let mut same = 0;
+        let different = loop {
+            match now.next() {
+                Some(i) if world.instances.get(same) == Some(&i) => same += 1,
+                other => break other,
+            }
+        };
+        if different.is_none() && same == world.instances.len() {
+            return (false, false);
+        }
+        let instances = &mut Arc::make_mut(world).instances;
+        let mut has_layout_changed = false;
+        let mut at = same;
+        for new in different.into_iter().chain(now) {
+            match instances.get_mut(at) {
+                Some(old) => {
+                    has_layout_changed |= !old.is_like(&new);
+                    *old = new;
+                }
+                None => {
+                    has_layout_changed = true;
+                    instances.push(new);
+                }
+            }
+            at += 1;
+        }
+        has_layout_changed |= at < instances.len();
+        instances.truncate(at);
+        (true, has_layout_changed)
+    }
+
+    /// Takes over what changed in the registries. Returns whether anything did.
+    fn update_resources(world: &mut Arc<Self>, tree: &mut SceneTree) -> bool {
+        let known = world.meshes.keys().copied();
+        let shown = world.instances.iter().map(|i| i.mesh);
+        let wanted: HashSet<MeshId> = known.chain(shown).collect();
+        let (mut meshes, mut lost_meshes) = (Vec::new(), Vec::new());
+        for id in wanted {
+            let known = world.meshes.get(&id);
+            match tree.meshes.data(id) {
+                Some((version, _)) if known.is_some_and(|m| m.version == version) => {}
+                Some((version, data)) => {
+                    let data = data.clone();
+                    meshes.push((id, RenderMesh3D { version, data }));
+                }
+                None if known.is_some() => lost_meshes.push(id),
+                None => {}
+            }
+        }
+        let mut has_changed = !(meshes.is_empty() && lost_meshes.is_empty());
+        if has_changed {
+            let all = &mut Arc::make_mut(world).meshes;
+            all.retain(|id, _| !lost_meshes.contains(id));
+            all.extend(meshes);
+        }
+
+        let known = world.materials.keys().copied();
+        let overrides = world.instances.iter().map(|i| i.material_override);
+        let surfaces = world.meshes.values().flat_map(|m| &m.data.surfaces);
+        let shown = overrides.chain(surfaces.map(|s| s.material));
+        let wanted: HashSet<Material3DId> = known.chain(shown).collect();
+        let (mut materials, mut lost_materials) = (Vec::new(), Vec::new());
+        for id in wanted {
+            let known = world.materials.get(&id);
+            match tree.materials_3d.all.get(id.0) {
+                Some(now) if known.is_some_and(|(version, _)| *version == now.version) => {}
+                Some(now) => materials.push((id, (now.version, now.value.clone()))),
+                None if known.is_some() => lost_materials.push(id),
+                None => {}
+            }
+        }
+        if !(materials.is_empty() && lost_materials.is_empty()) {
+            let all = &mut Arc::make_mut(world).materials;
+            all.retain(|id, _| !lost_materials.contains(id));
+            all.extend(materials);
+            has_changed = true;
+        }
+        has_changed
+    }
+
+    /// What to draw for a view, in the right order. `out` is kept for the next
+    /// frame of the same view: an order that still holds is not made again.
+    pub fn batches(&self, view: &Frustum3D, out: &mut Batches3D) {
+        if out.layout != self.layout {
+            out.layout = self.layout;
+            self.sort_opaque(out);
+        }
+        out.instances.truncate(out.opaque.len());
+        // Whole surfaces, by the middle of their box. Among equal ones the order
+        // stays that of the tree.
+        let mut blended: Vec<(f32, &Surface)> = Vec::with_capacity(out.blended.len());
+        blended.extend(out.blended.iter().map(|s| {
+            let transform = self.instances[s.instance as usize].transform;
+            (view.depth(transform.transform_point3(s.middle)), s)
+        }));
+        blended.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+        out.transparent.clear();
+        for (_, s) in blended {
+            let first = out.instances.len() as u32;
+            out.transparent.push(Batch3D { first, ..s.batch });
+            out.instances.push(s.instance);
+        }
+    }
+
+    /// Finds all surfaces, puts the opaque ones into groups that need the same
+    /// things on the GPU and keeps the others for [`Self::batches`].
+    fn sort_opaque(&self, out: &mut Batches3D) {
+        let mut opaque = Vec::new();
+        out.blended.clear();
+        for (i, instance) in self.instances.iter().enumerate() {
+            let Some(mesh) = self.meshes.get(&instance.mesh) else {
+                continue;
+            };
+            for (surface, data) in mesh.data.surfaces.iter().enumerate() {
+                let material = self.material(instance, data.material);
+                let batch = Batch3D {
+                    mesh: instance.mesh,
+                    surface: surface as u32,
+                    material,
+                    mirrored: instance.mirrored,
+                    first: 0,
+                    count: 1,
+                };
+                let surface = Surface {
+                    batch,
+                    instance: i as u32,
+                    middle: data.aabb.center(),
+                };
+                let material = self.materials.get(&material).map(|(_, m)| m);
+                match material.map_or(Transparency::Disabled, |m| m.transparency) {
+                    Transparency::Disabled => {
+                        let cull_mode = material.map(|m| m.cull_mode).unwrap_or_default();
+                        opaque.push((cull_mode as u8, surface));
+                    }
+                    Transparency::Alpha => out.blended.push(surface),
+                }
+            }
+        }
+        opaque.sort_unstable_by_key(|(cull_mode, s)| {
+            let b = &s.batch;
+            let what = (*cull_mode, b.material, b.mesh, b.surface, b.mirrored);
+            (what, s.instance)
+        });
+        out.instances.clear();
+        out.opaque.clear();
+        for (i, (_, s)) in opaque.iter().enumerate() {
+            let first = i as u32;
+            out.opaque.push(Batch3D { first, ..s.batch });
+            out.instances.push(s.instance);
+        }
+    }
+}
+
+/// What a view sees: that of a camera ([`CameraView3D::frustum`]), or of
+/// something else that looks at the same world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frustum3D {
+    /// From the world to clip space, whose sides are those of the view.
+    clip: Mat4,
+    /// The dot product with a point (w = 1) is how far away it is.
+    depth: Vec4,
+}
+
+impl Frustum3D {
+    /// `view` leads into a space with y up that is seen along -Z, `projection`
+    /// from there to depths from 0 to 1.
+    pub fn new(view: Mat4, projection: Mat4) -> Self {
+        Self {
+            clip: projection * view,
+            depth: -view.row(2),
+        }
+    }
+
+    /// How far a point is along the direction of view. Negative behind the eye.
+    pub fn depth(&self, point: Vec3) -> f32 {
+        self.depth.dot(point.extend(1.0))
+    }
+}
+
+impl CameraView3D {
+    /// For [`RenderWorld3D::batches`].
+    pub fn frustum(&self) -> Frustum3D {
+        Frustum3D::new(self.view_matrix(), self.projection_matrix())
+    }
+}
+
+/// What is drawn with one call: a surface of a mesh with a material, at the
+/// places of `count` instances, from [`Batches3D::instances`]`[first]` on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Batch3D {
+    pub mesh: MeshId,
+    /// Which of the [`MeshData::surfaces`].
+    pub surface: u32,
+    /// It is in [`RenderWorld3D::materials`], or [`Material3DId::NONE`]: the
+    /// default one.
+    pub material: Material3DId,
+    pub mirrored: bool,
+    pub first: u32,
+    pub count: u32,
+}
+
+/// What a view draws: first `opaque`, then `transparent`, both in this order.
+/// From [`RenderWorld3D::batches`], one for each view.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Batches3D {
+    /// Indexes into [`RenderWorld3D::instances`].
+    pub instances: Vec<u32>,
+    pub opaque: Vec<Batch3D>,
+    /// The farthest first.
+    pub transparent: Vec<Batch3D>,
+    /// The layout that `opaque` and `blended` were made for.
+    layout: u64,
+    /// Those of `transparent`, in tree order.
+    blended: Vec<Surface>,
+}
+
+/// One surface of one instance.
+#[derive(Clone, Debug)]
+struct Surface {
+    /// Without its place in the list.
+    batch: Batch3D,
+    instance: u32,
+    /// Of its box, in the space of the mesh.
+    middle: Vec3,
+}
+
+/// What [`SceneTree::draw_list`] meets on its way through the tree: the visible
+/// nodes that matter in 3D.
+#[derive(Default)]
+pub(crate) struct Found3D {
+    /// Those with a mesh.
+    pub meshes: Vec<(NodeId, MeshInstance3D)>,
+    /// The first one, and whether there are more.
+    pub sun: Option<NodeId>,
+    pub has_more_suns: bool,
+    pub environment: Option<NodeId>,
+}
+
+/// What a scene tree keeps from one draw list to the next.
+#[derive(Default)]
+pub(crate) struct Drawn3D {
+    world: Arc<RenderWorld3D>,
+    /// `Registry::changed` of the meshes and materials that `world` was made of.
+    resources: (u64, u64),
+    /// The layout that was last looked at in vain for something without light.
+    checked: u64,
+    warned: Warned,
+}
+
+/// Each of these is said once.
+#[derive(Default)]
+struct Warned {
+    suns: bool,
+    light: bool,
+    camera: bool,
+}
+
+/// Linear. Energies that make no sense are none.
+fn light(color: Color, energy: f32) -> Vec3 {
+    let energy = if energy.is_finite() {
+        energy.max(0.0)
+    } else {
+        0.0
+    };
+    let [r, g, b, _] = color.to_linear();
+    Vec3::new(r, g, b) * energy
+}
+
+impl SceneTree {
+    /// The 3D part of a draw list. `None` without a camera.
+    pub(crate) fn render_scene_3d(&mut self, found: Found3D) -> Option<RenderScene3D> {
+        if self.disable_3d {
+            return None;
+        }
+        // The list of cameras would cost something in each 2D game.
+        let camera = match self.may_have_3d() {
+            true => self.current_camera_3d_view(),
+            false => None,
+        };
+        let Some(camera) = camera else {
+            if !found.meshes.is_empty() && !self.drawn_3d.warned.camera {
+                self.drawn_3d.warned.camera = true;
+                log::warn!("3D nodes are only drawn with a Camera3D");
+            }
+            return None;
+        };
+        let mut drawn = std::mem::take(&mut self.drawn_3d);
+        self.update_world_3d(&mut drawn, &found.meshes);
+
+        let environment = found.environment.and_then(|id| self.environment(id));
+        let background = match environment.map(|e| (e.background_mode, e.background_color)) {
+            Some((BackgroundMode::Color, color)) => color,
+            Some((BackgroundMode::ClearColor, _)) | None => self.clear_color,
+        };
+        let background = light(background, 1.0);
+        let ambient = environment.map_or(Vec3::ZERO, |e| match e.ambient_light_source {
+            AmbientLightSource::Background => background,
+            AmbientLightSource::Disabled => Vec3::ZERO,
+            AmbientLightSource::Color => light(e.ambient_light_color, e.ambient_light_energy),
+        });
+        let sun = found.sun.and_then(|id| {
+            let l = self.directional_light_3d(id)?;
+            Some(RenderSun3D {
+                toward: -self.global_forward_3d(id),
+                light: light(l.light_color, l.light_energy),
+            })
+        });
+
+        let Drawn3D {
+            world,
+            checked,
+            warned,
+            ..
+        } = &mut drawn;
+        if found.has_more_suns && !warned.suns {
+            warned.suns = true;
+            log::warn!("only the first visible DirectionalLight3D gives light");
+        }
+        let is_dark = sun.is_none() && ambient == Vec3::ZERO && !self.debug.unshaded;
+        if is_dark && !warned.light && *checked != world.layout {
+            *checked = world.layout;
+            if world.needs_light() {
+                warned.light = true;
+                log::warn!(
+                    "the 3D scene has no light: add a DirectionalLight3D or a WorldEnvironment"
+                );
+            }
+        }
+        let world = world.clone();
+        self.drawn_3d = drawn;
+        Some(RenderScene3D {
+            camera,
+            background,
+            ambient,
+            sun,
+            unshaded: self.debug.unshaded,
+            world,
+        })
+    }
+
+    fn update_world_3d(&mut self, drawn: &mut Drawn3D, found: &[(NodeId, MeshInstance3D)]) {
+        let is_stored = self.are_all_stored_3d();
+        let now = found.iter().filter_map(|&(id, shown)| {
+            let stored = is_stored.then(|| self.stored_3d(id)).flatten();
+            RenderInstance3D::new(stored.unwrap_or_else(|| self.global_3d(id)), shown)
+        });
+        let world = &mut drawn.world;
+        let (mut has_changed, mut has_layout_changed) = RenderWorld3D::update_instances(world, now);
+        let resources = (self.meshes.all.changed, self.materials_3d.all.changed);
+        if (has_layout_changed || drawn.resources != resources)
+            && RenderWorld3D::update_resources(world, self)
+        {
+            (has_changed, has_layout_changed) = (true, true);
+        }
+        drawn.resources = resources;
+        if has_changed {
+            let world = Arc::make_mut(world);
+            world.revision = next_version();
+            if has_layout_changed {
+                world.layout = next_version();
+            }
+        }
+    }
+
+    /// Whether there is or was anything 3D, also since the last update.
+    fn may_have_3d(&self) -> bool {
+        self.transforms_3d.was_used() || self.pending_kinds().any(|(is_3d, _)| is_3d)
+    }
+
+    /// Whether what is stored holds for all 3D nodes in the tree: neither a
+    /// place nor a kind changed since the last update.
+    fn are_all_stored_3d(&self) -> bool {
+        let is_known = |(is_3d, role)| match role {
+            Role::Unknown => false,
+            Role::Spatial3D => is_3d,
+            _ => !is_3d,
+        };
+        !self.transforms_3d.has_noted() && self.pending_kinds().all(is_known)
+    }
+
+    /// Of the nodes that may have changed since the last update: whether each is
+    /// 3D, and what it was then.
+    fn pending_kinds(&self) -> impl Iterator<Item = (bool, Role)> {
+        let slots = self
+            .transforms
+            .branches
+            .iter()
+            .chain(&self.transforms.leaves);
+        let nodes = slots.filter_map(|&slot| self.node_at(slot));
+        nodes.map(|(_, n)| (n.kind.is_3d(), n.role))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BoxMesh, Node, mixed_3d};
+
+    /// Here every stored transform is compared with one that is computed anew.
+    #[test]
+    fn random_trees_are_drawn_as_they_are() {
+        for seed in 2000..2012 {
+            mixed_3d::play(seed);
+        }
+    }
+
+    /// Whoever draws nothing in 3D pays for no vertices.
+    #[test]
+    fn meshes_that_nobody_sees_are_not_made() {
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let [seen, unused] = [(); 2].map(|_| tree.meshes.add(BoxMesh::default()));
+        tree.add_child(root, Node::mesh_instance_3d("Mesh", seen));
+        let is_made = |tree: &mut SceneTree, id: MeshId| {
+            let entry = tree.meshes.all.get(id.0).unwrap();
+            entry.value.data.is_some()
+        };
+        tree.draw_list();
+        assert!(!is_made(&mut tree, seen));
+        tree.add_child(root, Node::camera_3d("Camera", Default::default()));
+        tree.disable_3d = true;
+        tree.draw_list();
+        assert!(!is_made(&mut tree, seen));
+        tree.disable_3d = false;
+        tree.draw_list();
+        assert!(is_made(&mut tree, seen) && !is_made(&mut tree, unused));
+    }
+}
