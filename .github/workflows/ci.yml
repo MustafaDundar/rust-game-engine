@@ -193,6 +193,21 @@ jobs:
           # iOS apps cannot quit themselves; stop it so the runner calms down.
           pkill -x platformer || true
           cp "$dir/screenshot.png" dist/ios/platformer-simulator.png
+      # The simulator has rules of its own for the targets of 3D, and an app that
+      # breaks one ends at once.
+      - name: The same with 3D
+        timeout-minutes: 20
+        run: |
+          tools/build_ios.sh meshes_3d --run
+          for _ in $(seq 150); do grep -q "saved a" "$SIM_LOG" && break; sleep 1; done
+          cat "$SIM_LOG"
+          dir=$(sed -n 's|.*user:// is ||p' "$SIM_LOG" | head -1)
+          pkill -x meshes_3d || true
+          cp "$dir/screenshot.png" dist/ios/meshes_3d-simulator.png
+          grep "3D: .*4 samples" "$SIM_LOG"
+        env:
+          SIM_LOG: dist/ios/meshes_3d.log
+          SIMCTL_CHILD_RGE_SCREENSHOT: user://screenshot.png@6
       # The running game and simulator would slow down the steps after this.
       - name: Shut down the simulator
         if: always()
@@ -205,4 +220,4 @@ jobs:
           path: |
             dist/ios/platformer.app
             dist/ios/*.png
-            dist/ios/platformer.log
+            dist/ios/*.log
