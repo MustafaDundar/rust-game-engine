@@ -487,6 +487,24 @@ fn alpha_and_colors_have_limits() {
     // Half of 0.2159 and nothing.
     let half = Color::rgb(-1.0, 0.0, 0.0).with_alpha(0.5);
     assert_near(with(half), [93; 3], "negative glass");
+
+    // Light ends at 4096, long before a target cannot hold it. Two panes that
+    // each let a 128th through leave a quarter of white.
+    let mut tree = scene();
+    let white = cube(&mut tree, StandardMaterial3D::default());
+    add(&mut tree, white);
+    add(&mut tree, sun(1.0e6));
+    for z in [1.0, 2.0] {
+        let glass = StandardMaterial3D {
+            transparency: Transparency::Alpha,
+            ..unshaded(Color::BLACK.with_alpha(127.0 / 128.0))
+        };
+        let glass = square(&mut tree, glass).with_position_3d(vec3(0.0, 0.0, z));
+        add(&mut tree, glass);
+    }
+    let expected = if IS_FLOAT.get() { 137 } else { 0 };
+    let color = middle(&mut renderer, &mut tree);
+    assert_near(color, [expected; 3], "too much light");
 }
 
 /// The only difference between the two: a target that keeps light shows through
