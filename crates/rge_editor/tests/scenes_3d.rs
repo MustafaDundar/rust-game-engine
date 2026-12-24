@@ -3,8 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use rge::rge_core::{Property3DKind, ResourceKind3D, node_type_3d, node_types_3d};
-use rge::{PackedScene, SceneTree, Vec2};
+use rge::rge_core::{
+    Property3DKind, ResourceKind3D, node_type_3d, node_types_3d, resource_types_3d,
+};
+use rge::{Mesh, PackedScene, SceneTree, Vec2};
 use rge_editor::document::{Document, Edit, FieldChange};
 use rge_editor::file::{from_text, open};
 use rge_editor::stage::{Stage, Sync};
@@ -551,4 +553,464 @@ fn all_types_are_there() {
         check(&d);
         assert!(node_type_3d(t.name).is_some());
     }
+}
+
+const SHARED: &str = r##"(
+    format: 3,
+    name: "Room",
+    type: "Node3D",
+    resources: {
+        // Oak.
+        "wood": {"type": "StandardMaterial3D", "albedo_color": "#aa7744"}, // brown
+        "crate": {
+            "type": "BoxMesh",
+            "size": (1, 2, 1), // high
+            "material": "#wood",
+        },
+    },
+    children: [
+        (name: "A", type: "MeshInstance3D", properties: {"mesh": "#crate"}),
+        (name: "B", type: "MeshInstance3D", properties: {"mesh": "#crate"}),
+        (name: "C", type: "MeshInstance3D", properties: {
+            // A ball
+            "mesh": {
+                "type": "SphereMesh", // round
+                "material": {"type": "StandardMaterial3D" /* plain */, "albedo_color": "#ffffff"},
+            }, // end
+        }),
+    ],
+)
+"##;
+
+/// Every number at both ends of its range and beyond, every name.
+#[test]
+fn every_property_of_a_resource_can_be_set() {
+    let start = "(name: \"A\", children: [(name: \"N\", type: \"MeshInstance3D\")])";
+    for t in resource_types_3d() {
+        let field = match t.of {
+            ResourceKind3D::Mesh => "properties/mesh",
+            _ => "properties/material_override",
+        };
+        let mut d = from_text(start).expect("a scene");
+        let first = format!("{{\"type\": \"{}\"}}", t.name);
+        assert_eq!(set(&mut d, "N", field, &first), [""; 0]);
+        check(&d);
+        for p in t.properties {
+            let (good, beyond): (Vec<String>, Vec<String>) = match p.kind {
+                Property3DKind::Bool => (vec!["true".into(), "false".into()], vec![]),
+                Property3DKind::Float { min, max, .. } => {
+                    let ends = [min.max(-1e30), max.min(1e30)];
+                    let beyond = [min, max].into_iter().filter(|v| v.is_finite());
+                    let beyond = beyond.map(|v| if v == min { v - 1.0 } else { v * 2.0 });
+                    (
+                        ends.map(|v| format!("{v:?}")).to_vec(),
+                        beyond.map(|v| format!("{v:?}")).collect(),
+                    )
+                }
+                Property3DKind::Int { min, max } => (
+                    vec![min.to_string(), max.to_string()],
+                    vec![(min - 1).to_string(), (max + 1).to_string()],
+                ),
+                Property3DKind::Vec2 { .. } => (vec!["(1, 2.5)".into()], vec![]),
+                Property3DKind::Vec3 { .. } => (vec!["(1, 2.5, 3)".into()], vec![]),
+                Property3DKind::Color => {
+                    (vec!["\"#336699\"".into(), "(0.1, 1, 0.3)".into()], vec![])
+                }
+                Property3DKind::Enum(names) => {
+                    (names.iter().map(|n| format!("\"{n}\"")).collect(), vec![])
+                }
+                Property3DKind::Resource(ResourceKind3D::Material) => {
+                    (vec!["{\"type\": \"StandardMaterial3D\"}".into()], vec![])
+                }
+                // The file need not be there to be named, but to be loaded.
+                Property3DKind::Texture => continue,
+                other => panic!("{other:?} is not tested"),
+            };
+            let inner = format!("{field}/{}", p.name);
+            for value in good {
+                assert_eq!(set(&mut d, "N", &inner, &value), [""; 0], "{inner}");
+                assert!(
+                    d.scene()
+                        .print()
+                        .contains(&format!("\"{}\": {value}", p.name))
+                );
+                // Few enough points to build them.
+                if p.name != "radial_segments" && !p.name.contains("subdivide") {
+                    check(&d);
+                }
+            }
+            for value in beyond {
+                let notes = set(&mut d, "N", &inner, &value);
+                assert_eq!(notes.len(), 1, "{inner}: {value}");
+                assert!(notes[0].contains("out of range"), "{notes:?}");
+                // The same as a part of the whole.
+                let whole = format!("{{\"type\": \"{}\", \"{}\": {value}}}", t.name, p.name);
+                let after = entry(&d, "N", field.strip_prefix("properties/").unwrap());
+                let notes = set(&mut d, "N", field, &whole);
+                assert!(notes[0].contains("the nearest one"), "{notes:?}");
+                assert_eq!(entry(&d, "N", &field[11..]), after, "{inner}");
+            }
+            reset(&mut d, "N", &inner);
+            assert_eq!(entry(&d, "N", &field[11..]), Some(first.clone()));
+        }
+    }
+}
+
+#[test]
+fn shared_ones_are_changed_in_the_root() {
+    let mut d = from_text(SHARED).expect("a scene");
+    let root = d.scene().root().uid();
+    apply(
+        &mut d,
+        change(root, "resources/crate/size", Some("(3, 3, 3)")),
+    );
+    let expected = SHARED.replace("(1, 2, 1)", "(3, 3, 3)");
+    assert_eq!(d.scene().print(), expected);
+    apply(
+        &mut d,
+        change(root, "resources/wood/albedo_color", Some("\"#000000\"")),
+    );
+    let expected = expected.replace("#aa7744", "#000000");
+    assert_eq!(d.scene().print(), expected);
+    let texts = "resources/wood/uv1_scale";
+    apply(&mut d, change(root, texts, Some("(2, 2, 2)")));
+    let with_scale = expected.replace("\"#000000\"}", "\"#000000\", \"uv1_scale\": (2, 2, 2)}");
+    assert_eq!(d.scene().print(), with_scale);
+    apply(&mut d, change(root, texts, None));
+    assert_eq!(d.scene().print(), expected);
+    // Inside of others.
+    set(
+        &mut d,
+        "C",
+        "properties/mesh/material/albedo_color",
+        "\"#123456\"",
+    );
+    let expected = expected.replace("#ffffff", "#123456");
+    assert_eq!(d.scene().print(), expected);
+    set(&mut d, "C", "properties/mesh/radius", "2");
+    reset(&mut d, "C", "properties/mesh/material/albedo_color");
+    reset(&mut d, "C", "properties/mesh/material");
+    let printed = d.scene().print();
+    for comment in [
+        "// Oak.",
+        "// brown",
+        "// high",
+        "// A ball",
+        "// round",
+        "/* plain */",
+        "// end",
+    ] {
+        assert_eq!(
+            printed.matches(comment).count(),
+            1,
+            "{comment} in {printed}"
+        );
+    }
+    check(&d);
+
+    // A used one that goes is told, and the engine says it too.
+    let resources = "{\"crate\": {\"type\": \"BoxMesh\"}}";
+    let notes = apply(&mut d, change(root, "resources", Some(resources)));
+    assert_eq!(notes, [""; 0]);
+    let notes = apply(&mut d, change(root, "resources", None));
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("no \"crate\""), "{notes:?}");
+}
+
+#[test]
+fn wrong_resources_are_refused() {
+    let mut d = from_text(SHARED).expect("a scene");
+    for (name, field, value, says) in [
+        ("A", "properties/mesh", "\"#wood\"", "is no mesh"),
+        (
+            "A",
+            "properties/material_override",
+            "\"#crate\"",
+            "is no material",
+        ),
+        ("A", "properties/mesh", "\"#gone\"", "there is no \"gone\""),
+        ("A", "properties/mesh", "\"crate\"", "#"),
+        (
+            "A",
+            "properties/mesh",
+            "{\"type\": \"StandardMaterial3D\"}",
+            "one of",
+        ),
+        (
+            "A",
+            "properties/mesh",
+            "{\"type\": \"TorusMesh\"}",
+            "one of",
+        ),
+        ("A", "properties/mesh", "{\"size\": (1, 1, 1)}", "type"),
+        (
+            "A",
+            "properties/mesh",
+            "{\"type\": \"BoxMesh\", \"radius\": 1}",
+            "radius",
+        ),
+        (
+            "A",
+            "properties/mesh",
+            "{\"type\": \"BoxMesh\", \"size\": (1, 1)}",
+            "size",
+        ),
+        (
+            "A",
+            "properties/mesh",
+            "{\"type\": \"BoxMesh\", \"material\": \"#gone\"}",
+            "gone",
+        ),
+        (
+            "A",
+            "properties/mesh/size",
+            "(1, 1, 1)",
+            "changed in the \"resources\"",
+        ),
+        (
+            "A",
+            "properties/material_override/albedo_color",
+            "\"#ffffff\"",
+            "there is no",
+        ),
+        (
+            "C",
+            "properties/mesh/size",
+            "(1, 1, 1)",
+            "SphereMesh does not have it",
+        ),
+        ("C", "properties/mesh/radius", "\"big\"", "number"),
+        (
+            "C",
+            "properties/mesh/material/albedo_color",
+            "\"blue\"",
+            "color",
+        ),
+        ("C", "properties/mesh/material", "\"#gone\"", "gone"),
+        ("C", "properties/position/x", "1", "no position"),
+        ("C", "resources", "{}", "root"),
+        ("C", "resources/wood/albedo_color", "\"#ffffff\"", "root"),
+        ("Room", "resources/gone/size", "(1, 1, 1)", "no gone"),
+        (
+            "Room",
+            "resources/crate/radius",
+            "1",
+            "BoxMesh does not have it",
+        ),
+        (
+            "Room",
+            "resources/a#b",
+            "{\"type\": \"BoxMesh\"}",
+            "cannot be a name",
+        ),
+        (
+            "Room",
+            "resources",
+            "{\"a/b\": {\"type\": \"BoxMesh\"}}",
+            "cannot be a name",
+        ),
+        (
+            "Room",
+            "resources",
+            "{\"a\": {\"type\": \"BoxMesh\", \"material\": \"#b\"}}",
+            "\"b\"",
+        ),
+        ("Room", "resources", "{\"a\": 5}", "a"),
+        ("Room", "resources", "5", ""),
+    ] {
+        let message = refused(&mut d, name, field, value);
+        assert!(message.contains(says), "{field} {value}: {message}");
+    }
+    // Nor added with nodes.
+    for text in [
+        "(type: \"MeshInstance3D\", properties: {\"mesh\": \"#gone\"})",
+        "(type: \"MeshInstance3D\", properties: {\"mesh\": \"#wood\"})",
+        "(type: \"Node3D\", children: [(type: \"MeshInstance3D\", properties: \
+         {\"mesh\": {\"type\": \"BoxMesh\", \"material\": \"#gone\"}})])",
+    ] {
+        let edit = Edit::Add {
+            parent: find(&d, "Room"),
+            index: 0,
+            text: text.to_owned(),
+        };
+        assert!(d.apply(edit, "Paste", None, 0.0).is_err(), "{text}");
+    }
+    assert_eq!(d.scene().print(), SHARED);
+}
+
+/// What the stage has of a mesh or a material goes with the last edit of it, and
+/// it shows nothing 3D.
+#[test]
+fn the_stage_keeps_no_old_resources() {
+    let mut d = from_text(SHARED).expect("a scene");
+    let mut stage = Stage::new(Vec2::new(1280.0, 720.0));
+    stage.sync(d.scene(), d.base_dir());
+    assert_eq!(stage.problems(), []);
+    let root = d.scene().root().uid();
+    for i in 1..20 {
+        let value = format!("({i}, 1, 1)");
+        apply(&mut d, change(root, "resources/crate/size", Some(&value)));
+        assert_eq!(stage.sync(d.scene(), d.base_dir()), Sync::Rebuild);
+        set(&mut d, "C", "properties/mesh/radius", &format!("{i}"));
+        assert_eq!(stage.sync(d.scene(), d.base_dir()), Sync::Rebuild);
+        assert_eq!(stage.problems(), []);
+        assert_eq!(stage.tree_mut().remove_unused_resources_3d(), 0, "{i}");
+    }
+    // It is the new one that the stage has.
+    let mut boxes = Vec::new();
+    for name in ["A", "B"] {
+        let node = stage.node(find(&d, name)).expect("it is there");
+        let shape = stage.tree().mesh_instance_3d(node).expect("a mesh");
+        boxes.push(shape.mesh);
+        match stage.tree().meshes.get(shape.mesh) {
+            Some(Mesh::Box(b)) => assert_eq!(b.size.x, 19.0),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(boxes[0], boxes[1]);
+}
+
+/// Adds what is copied from one scene to another. Returns the notes.
+fn paste(from: &Document, name: &str, to: &mut Document) -> Vec<String> {
+    let copy = from.copy(&[find(from, name)]).expect("a text");
+    let (text, _) = to.pasted(&copy).expect("it can be read");
+    let root = to.scene().root().uid();
+    let edit = Edit::Add {
+        parent: root,
+        index: 100,
+        text,
+    };
+    let notes = apply(to, edit);
+    check(to);
+    notes
+}
+
+fn resources(d: &Document) -> String {
+    let text = d.scene().root().field("resources").unwrap_or_default();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn copied_nodes_bring_their_resources() {
+    let from = from_text(SHARED).expect("a scene");
+    // Into an empty scene, with the material of the mesh.
+    let mut d = from_text("(name: \"New\", type: \"Node3D\")").expect("a scene");
+    assert_eq!(paste(&from, "A", &mut d), [""; 0]);
+    assert_eq!(entry(&d, "A", "mesh").as_deref(), Some("\"#crate\""));
+    let first = resources(&d);
+    assert!(
+        first.contains("\"#aa7744\"") && first.contains("(1, 2, 1)"),
+        "{first}"
+    );
+    assert!(first.contains("// high"), "{first}");
+    assert_eq!(d.scene().root().desc().format, Some(3));
+    // They are there now.
+    assert_eq!(paste(&from, "B", &mut d), [""; 0]);
+    assert_eq!(resources(&d), first);
+    // One without shared ones brings nothing.
+    let copy = from.copy(&[find(&from, "C")]).expect("a text");
+    assert!(copy.starts_with('('), "{copy}");
+
+    // Beside others with the same names: the names in the nodes and in the mesh
+    // follow. The second time nothing is new.
+    let other = "(name: \"New\", type: \"Node3D\", resources: {\"wood\": \
+                 {\"type\": \"StandardMaterial3D\", \"albedo_color\": \"#000000\"}})";
+    let mut d = from_text(other).expect("a scene");
+    let notes = paste(&from, "A", &mut d);
+    assert_eq!(
+        notes,
+        ["\"#wood\" is another one here: it is called \"#wood2\""]
+    );
+    let first = resources(&d);
+    assert!(
+        first.contains(
+            "\"wood\": {\"type\": \"StandardMaterial3D\", \"albedo_color\": \"#000000\"}"
+        )
+    );
+    assert!(first.contains("\"material\": \"#wood2\""), "{first}");
+    assert_eq!(entry(&d, "A", "mesh").as_deref(), Some("\"#crate\""));
+    assert_eq!(paste(&from, "B", &mut d), [""; 0]);
+    assert_eq!(resources(&d), first);
+    let root = d.scene().root().uid();
+    apply(
+        &mut d,
+        change(root, "resources/crate/size", Some("(9, 9, 9)")),
+    );
+    paste(&from, "B", &mut d);
+    let last = d.scene().root().children().last().expect("a child").clone();
+    assert_eq!(last.entry("properties", "mesh"), Some("\"#crate2\""));
+    assert!(resources(&d).contains("(9, 9, 9)"));
+
+    // In the same scene nothing is new either.
+    let mut same = from_text(SHARED).expect("a scene");
+    paste(&from, "A", &mut same);
+    assert!(
+        same.scene()
+            .print()
+            .contains(&SHARED[..SHARED.find("children").unwrap()])
+    );
+    // A broken line is no reason to lose the nodes' names silently.
+    let edit = Edit::Add {
+        parent: find(&d, "New"),
+        index: 0,
+        text: "// With resources \"{\"\n(type: \"MeshInstance3D\", properties: {\"mesh\": \"#x\"})"
+            .to_owned(),
+    };
+    assert!(d.apply(edit, "Paste", None, 0.0).is_err());
+}
+/// They are lines of the file like those that somebody wrote.
+#[test]
+fn copied_resources_look_as_before() {
+    let from = from_text(SHARED).expect("a scene");
+    for line_break in ["\n", "\r\n"] {
+        let start = "(\n    name: \"New\",\n    type: \"Node3D\",\n)\n";
+        let start = start.replace('\n', line_break);
+        let mut d = from_text(&start).expect("a scene");
+        paste(&from, "A", &mut d);
+        let expected = r##"
+    resources: {
+        "wood": {"type": "StandardMaterial3D", "albedo_color": "#aa7744"},
+        "crate": {
+            "type": "BoxMesh",
+            "size": (1, 2, 1), // high
+            "material": "#wood",
+        },
+    },
+    children: [
+        (name: "A", type: "MeshInstance3D", properties: {"mesh": "#crate"}),
+    ],
+)
+"##;
+        let printed = d.scene().print();
+        assert!(
+            printed.ends_with(&expected.replace('\n', line_break)),
+            "{printed}"
+        );
+
+        // The root of a scene brings its own.
+        let mut d = from_text(&start).expect("a scene");
+        paste(&from, "Room", &mut d);
+        let printed = d.scene().print();
+        assert_eq!(printed.matches("resources:").count(), 1, "{printed}");
+        assert!(
+            d.scene()
+                .at(&[0])
+                .expect("Room")
+                .field("resources")
+                .is_none()
+        );
+        assert_eq!(entry(&d, "A", "mesh").as_deref(), Some("\"#crate\""));
+    }
+    // Other nodes have none.
+    let mut d = from_text(SHARED).expect("a scene");
+    let edit = Edit::Add {
+        parent: find(&d, "Room"),
+        index: 0,
+        text: "(type: \"Node3D\", children: [(type: \"MeshInstance3D\", \
+               resources: {\"z\": {\"type\": \"BoxMesh\"}})])"
+            .to_owned(),
+    };
+    let error = d.apply(edit, "Paste", None, 0.0).expect_err("no root");
+    assert!(error.message.contains("root"), "{error}");
+    assert_eq!(d.scene().print(), SHARED);
 }

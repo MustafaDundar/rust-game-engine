@@ -19,6 +19,7 @@ use crate::inspector::Inspector;
 use crate::layout::{self, HEADER, Rects, Splits, Splitter};
 use crate::literal::quote;
 use crate::refs::{Instances, dangling};
+use crate::resources::split_line;
 use crate::run::{Runner, Start};
 use crate::scene_panel::{ScenePanel, shown_name};
 use crate::settings::{Project, Settings, project_folder};
@@ -1315,7 +1316,7 @@ impl Editor {
         };
         let nodes = self.document.as_ref().map(|d| d.pasted(text.trim()));
         let (text, notes) = match nodes {
-            Some(Ok((text, notes))) if text.starts_with(['(', '[']) => (text, notes),
+            Some(Ok((text, notes))) if split_line(&text).1.starts_with(['(', '[']) => (text, notes),
             Some(Err(e)) => return self.fail(format!("The nodes cannot be pasted: {e}")),
             _ => return self.fail("The clipboard has no nodes in it"),
         };

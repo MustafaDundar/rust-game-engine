@@ -20,6 +20,7 @@ pub mod inspector;
 pub mod layout;
 pub mod literal;
 pub mod refs;
+mod resources;
 pub mod run;
 pub mod scene_panel;
 pub mod settings;

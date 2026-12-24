@@ -180,6 +180,8 @@ impl Stage {
         self.owners.clear();
         self.map(scene.root(), root);
         self.tree.refresh();
+        // What an edit left behind would stay with the tree.
+        self.tree.remove_unused_resources_3d();
     }
 
     /// Finds the live nodes of a node and its children.

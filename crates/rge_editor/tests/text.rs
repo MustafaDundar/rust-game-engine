@@ -713,3 +713,95 @@ fn copy_of(piece: &rge_editor::text::Piece) -> String {
     scene.insert(root, 0, piece.clone()).expect("goes in");
     scene.copy(&[piece.uid()]).expect("exists")
 }
+
+/// Entries of maps inside of each other, against a model of them.
+#[test]
+fn entries_of_maps_in_maps() {
+    use std::collections::BTreeMap;
+    let start = "(
+    properties: { // one
+        \"a\": {\"b\": {\"c\": 1 /* two */, \"d\": 2}, // three
+            \"e\": 3},
+        // four
+        \"f\": 4,
+    }, // five
+)";
+    let read = |scene: &SceneText| -> BTreeMap<String, String> {
+        // Every number with the way to it.
+        fn numbers(way: &str, text: &str, out: &mut BTreeMap<String, String>) {
+            let value: ron::Value = ron::from_str(text).expect("RON");
+            fn walk(way: &str, value: &ron::Value, out: &mut BTreeMap<String, String>) {
+                match value {
+                    ron::Value::Map(map) => {
+                        for (key, value) in map.iter() {
+                            let ron::Value::String(key) = key else {
+                                panic!("{key:?}");
+                            };
+                            walk(&format!("{way}/{key}"), value, out);
+                        }
+                    }
+                    other => drop(out.insert(way.to_owned(), format!("{other:?}"))),
+                }
+            }
+            walk(way, &value, out);
+        }
+        let mut out = BTreeMap::new();
+        if let Some(text) = scene.root().field("properties") {
+            numbers("", text, &mut out);
+        }
+        out
+    };
+    for seed in 1..=60 {
+        let mut random = Random(seed);
+        let mut scene = SceneText::parse(start).expect("a node");
+        let root = scene.root().uid();
+        for step in 0..40 {
+            let mut model = read(&scene);
+            let depth = 1 + random.below(3);
+            let keys = ["a", "b", "c", "x"];
+            let path: Vec<&str> = (0..depth).map(|_| keys[random.below(4)]).collect();
+            let way = format!("/{}", path.join("/"));
+            let value = (random.below(3) > 0).then(|| (step + 10).to_string());
+            let before = scene.print();
+            let done = scene.set_in_entry(root, "properties", &path, value.as_deref());
+            // A number on the way is no map.
+            let blocked =
+                (1..depth).any(|i| model.contains_key(&format!("/{}", path[..i].join("/"))));
+            if blocked {
+                assert!(done.is_err(), "{path:?} in {before}");
+                assert_eq!(scene.print(), before);
+                continue;
+            }
+            done.unwrap_or_else(|e| panic!("{path:?}: {e} in {before}"));
+            model.retain(|k, _| *k != way && !k.starts_with(&format!("{way}/")));
+            if let Some(value) = &value {
+                let value: ron::Value = ron::from_str(value).expect("a number");
+                model.insert(way, format!("{value:?}"));
+            }
+            let text = scene.print();
+            assert_eq!(read(&scene), model, "{path:?} {value:?} in {before}");
+            for comment in ["one", "two", "three", "four", "five"] {
+                let count = text.matches(comment).count();
+                assert_eq!(count, 1, "{comment}: {path:?} {value:?}\n{before}\n{text}");
+            }
+        }
+    }
+    // A new line has the indentation of its map.
+    let mut scene = SceneText::parse(
+        "(
+    properties: {
+        \"mesh\": {
+            \"type\": \"BoxMesh\",
+        },
+    },
+)",
+    )
+    .expect("a node");
+    let root = scene.root().uid();
+    let way = ["mesh", "size"];
+    let size = scene.set_in_entry(root, "properties", &way, Some("(1, 2, 3)"));
+    size.expect("a map");
+    let expected =
+        "            \"type\": \"BoxMesh\",\n            \"size\": (1, 2, 3),\n        },";
+    assert!(scene.print().contains(expected), "{}", scene.print());
+}

@@ -1464,3 +1464,222 @@ fn numbers_of_3d_nodes_are_edited_at_the_right() {
     assert_eq!(saved, w.text());
     assert!(saved.contains("// where it starts") && !w.modified());
 }
+
+const ROOM: &str = r##"(
+    format: 3,
+    name: "Room",
+    type: "Node3D",
+    resources: {
+        "wood": {"type": "StandardMaterial3D", "albedo_color": "#aa7744"},
+        "crate": {"type": "BoxMesh", "material": "#wood"}, // of oak
+    },
+    children: [
+        (name: "A", type: "MeshInstance3D"),
+        (name: "B", type: "MeshInstance3D", properties: {"mesh": "#crate"}),
+        (name: "Lamp", instance: "lamp.ron"),
+        (name: "Gone", type: "MeshInstance3D", properties: {"mesh": "#gone"}),
+    ],
+)
+"##;
+
+impl Window {
+    /// Picks something from the list of a mesh or material.
+    fn choose(&mut self, name: &str, choice: &str) {
+        let id = self.editor().inspector().field(name).expect("a row")[0];
+        let options = self.tree.option_button(id).expect("a list");
+        let index = options.items.iter().position(|o| o == choice);
+        let index = index.unwrap_or_else(|| panic!("no {choice}: {:?}", options.items));
+        let height = options.size.y;
+        let at = self.center(id);
+        self.click(at);
+        self.click(at + vec2(0.0, height * (index as f32 + 1.0) + 2.0));
+    }
+
+    /// What such a list shows.
+    fn chosen(&mut self, name: &str) -> String {
+        let id = self.editor().inspector().field(name).expect("a row")[0];
+        let options = self.tree.option_button(id).expect("a list");
+        options.items[options.selected() as usize].clone()
+    }
+
+    fn select_row(&mut self, path: &[usize]) {
+        let at = self.row(path);
+        self.click(at);
+    }
+
+    fn enter(&mut self, name: &str, part: usize, text: &str) {
+        let at = self.field(name, part);
+        self.click(at);
+        self.retype(text);
+        self.key(Key::Enter);
+    }
+
+    fn has_row(&mut self, name: &str) -> bool {
+        self.editor().inspector().field(name).is_some()
+    }
+
+    fn entry(&mut self, path: &[usize], key: &str) -> Option<String> {
+        let document = self.editor().document().unwrap();
+        let node = document.scene().at(path).unwrap();
+        node.entry("properties", key).map(str::to_owned)
+    }
+}
+
+#[test]
+fn meshes_and_materials_are_chosen_and_edited() {
+    let folder = Folder::new("room");
+    let path = folder.file("room.ron", ROOM);
+    let mut w = Window::with_size("room", Some(&path), vec2(1440.0, 1800.0));
+    w.select_row(&[0]);
+    assert_eq!(w.chosen("properties/mesh"), "(none)");
+    assert!(!w.has_row("properties/mesh/size") && !w.has_row("resources/crate/size"));
+    let mut size = "";
+    for (choice, inside) in [
+        ("BoxMesh", "size"),
+        ("PlaneMesh", "orientation"),
+        ("SphereMesh", "is_hemisphere"),
+        ("CylinderMesh", "cap_top"),
+        ("CapsuleMesh", "height"),
+    ] {
+        w.choose("properties/mesh", choice);
+        let new = format!("{{\"type\": \"{choice}\"{size}}}");
+        assert_eq!(w.entry(&[0], "mesh").as_deref(), Some(&*new));
+        assert_eq!(w.chosen("properties/mesh"), choice);
+        assert!(w.has_row(&format!("properties/mesh/{inside}")));
+        if choice == "BoxMesh" {
+            // A plane has another size.
+            w.enter("properties/mesh/size", 0, "2");
+        }
+        if choice == "SphereMesh" {
+            w.enter("properties/mesh/radius", 0, "2");
+            w.enter("properties/mesh/height", 0, "7");
+            // A cylinder has no radius.
+            size = ", \"height\": 7";
+        }
+    }
+
+    // A material inside of the mesh, and a color inside of that.
+    w.choose("properties/mesh/material", "StandardMaterial3D");
+    w.enter("properties/mesh/material/albedo_color", 0, "#123456");
+    let mesh = "{\"type\": \"CapsuleMesh\", \"height\": 7, \"material\": \
+                {\"type\": \"StandardMaterial3D\", \"albedo_color\": \"#123456\"}}";
+    assert_eq!(w.entry(&[0], "mesh").as_deref(), Some(mesh));
+    let name = "properties/mesh/material/albedo_color";
+    w.enter(name, 0, "blue");
+    assert!(w.editor().inspector().field_error(name).is_some());
+    assert_eq!(w.entry(&[0], "mesh").as_deref(), Some(mesh));
+    w.key(Key::Escape);
+    let reset = w.editor().inspector().reset_button(name).unwrap();
+    let at = w.center(reset);
+    w.click(at);
+    let mesh = mesh.replace(", \"albedo_color\": \"#123456\"", "");
+    assert_eq!(w.entry(&[0], "mesh"), Some(mesh));
+
+    // A shared one: the rows are those of the root, and each is there once.
+    w.choose("properties/mesh", "#crate");
+    assert_eq!(w.entry(&[0], "mesh").as_deref(), Some("\"#crate\""));
+    assert!(!w.has_row("properties/mesh/size"));
+    w.enter("resources/crate/size", 1, "5");
+    w.select_row(&[1]);
+    w.enter("resources/wood/albedo_color", 0, "#000000");
+    w.enter("resources/crate/size", 0, "3");
+    let resources = w.raw(&[], "resources").unwrap();
+    let new = "{\"type\": \"BoxMesh\", \"material\": \"#wood\", \"size\": (3, 5, 1)}, // of oak";
+    assert!(resources.contains(new), "{resources}");
+    assert!(resources.contains("\"albedo_color\": \"#000000\""));
+    assert_eq!(w.raw(&[1], "resources"), None);
+    // A picture is chosen in a dialog, also for those of the root.
+    folder.file("oak.png", "");
+    // The button is at the right of the text.
+    let id = w
+        .editor()
+        .inspector()
+        .field("resources/wood/albedo_texture");
+    let id = id.expect("a row")[0];
+    let width = w.tree.item_rect(id).unwrap().size.x;
+    let at = w.center(id) + vec2(width * 0.5 + 18.0, 0.0);
+    w.click(at);
+    assert_eq!(w.dialog().unwrap(), "Choose a file");
+    w.type_text("oak.png");
+    w.key(Key::Enter);
+    assert_eq!(w.dialog(), None);
+    let resources = w.raw(&[], "resources").unwrap();
+    let new = "\"#000000\", \"albedo_texture\": \"oak.png\"}";
+    assert!(resources.contains(new), "{resources}");
+    w.choose("properties/mesh", "(none)");
+    assert_eq!(w.raw(&[1], "properties"), None);
+    w.undo();
+    // One that is not there is a text, so that it can be seen and changed.
+    w.select_row(&[3]);
+    let id = w.editor().inspector().field("properties/mesh").unwrap()[0];
+    assert!(w.tree.option_button(id).is_none());
+    assert_eq!(w.tree.text_edit_text(id).as_deref(), Some("\"#gone\""));
+    // The root has all of them as a text.
+    w.select_row(&[]);
+    assert!(w.has_row("resources"));
+
+    while w.modified() {
+        w.undo();
+    }
+    assert_eq!(w.text(), ROOM);
+    // Only what was chosen last is new in the file.
+    w.select_row(&[1]);
+    w.choose("properties/material_override", "#wood");
+    w.save();
+    let crate_ = "\"mesh\": \"#crate\"";
+    let expected = ROOM.replace(
+        crate_,
+        &format!("{crate_}, \"material_override\": \"#wood\""),
+    );
+    assert_eq!(read(&path), expected);
+}
+
+/// The names and paths in the file of an instance mean nothing beside it.
+#[test]
+fn an_instance_shows_the_type_of_its_mesh() {
+    let folder = Folder::new("lamp");
+    let path = folder.file("room.ron", ROOM);
+    let lamp = "(format: 3, name: \"Lamp\", type: \"MeshInstance3D\", \
+                resources: {\"shade\": {\"type\": \"SphereMesh\", \"radius\": 2}}, \
+                properties: {\"mesh\": \"#shade\"})";
+    let lamp_path = folder.file("lamp.ron", lamp);
+    let mut w = Window::with_size("lamp", Some(&path), vec2(1440.0, 1800.0));
+    w.select_row(&[2]);
+    assert_eq!(w.chosen("properties/mesh"), "(SphereMesh)");
+    assert_eq!(w.chosen("properties/material_override"), "(none)");
+    assert!(!w.has_row("properties/mesh/radius") && !w.has_row("resources/shade/radius"));
+    w.choose("properties/mesh", "BoxMesh");
+    assert_eq!(w.entry(&[2], "mesh").unwrap(), "{\"type\": \"BoxMesh\"}");
+    w.enter("properties/mesh/size", 2, "4");
+    let size = "{\"type\": \"BoxMesh\", \"size\": (1, 1, 4)}";
+    assert_eq!(w.entry(&[2], "mesh").unwrap(), size);
+    w.choose("properties/mesh", "#crate");
+    assert!(w.has_row("resources/crate/size"));
+    w.choose("properties/mesh", "(SphereMesh)");
+    assert_eq!(w.raw(&[2], "properties"), None);
+    w.save();
+    assert_eq!(read(&path), ROOM);
+    assert_eq!(read(&lamp_path), lamp);
+}
+
+/// The line with the shared ones goes through the clipboard.
+#[test]
+fn shared_ones_go_through_the_clipboard() {
+    let folder = Folder::new("shared");
+    let path = folder.file("room.ron", ROOM);
+    let mut w = Window::open("shared", Some(&path));
+    w.select_row(&[1]);
+    w.ctrl(Key::C, TextEvent::Copy);
+    let text = w.tree.clipboard_get().to_owned();
+    assert!(text.contains("\n// With resources ") || text.starts_with("// With resources "));
+    let other = folder.file("other.ron", "(name: \"Other\", type: \"Node3D\")");
+    let mut w = Window::open("shared2", Some(&other));
+    w.select_row(&[]);
+    w.ctrl(Key::V, TextEvent::Paste(text));
+    assert_eq!(w.entry(&[0], "mesh").unwrap(), "\"#crate\"");
+    assert!(!w.text().contains("With resources"));
+    let resources = w.raw(&[], "resources").unwrap();
+    assert!(resources.contains("#aa7744") && resources.contains("\"crate\""));
+    w.undo();
+    assert_eq!(w.text(), "(name: \"Other\", type: \"Node3D\")");
+}
