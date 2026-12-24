@@ -8,7 +8,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 `process` / `physics_process` callbacks, and connect nodes with **signals**.
 
 **Try it in the browser:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
-(17 demos, built and published by CI on every push).
+(18 demos, built and published by CI on every push).
 
 | Tilemap (auto-tiled terrain, painted with the mouse, hot reloaded) | Debug overlay: F3 stats, F4 collision shapes |
 |---|---|
@@ -23,6 +23,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 | ![Touch controls on a phone](docs/touch.png) | ![Physics demo](docs/physics.png) |
 | **Coin Collector** | **Showcase** |
 | ![Coin Collector demo](docs/screenshot.png) | ![Showcase demo](docs/showcase.png) |
+| **Meshes in 3D** (the `meshes_3d` example: no files, all made in code) | |
+| ![Meshes in 3D](docs/meshes_3d.png) | |
 
 > ⚠️ Early stage (v0.1). The API will change.
 
@@ -35,8 +37,10 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   `RigidBody2D`, `RayCast2D`, `AnimationPlayer`, `AnimationTree`, `CPUParticles2D`, `Timer`,
   `AudioStreamPlayer`, `AudioStreamPlayer2D`, `AudioListener2D`, `NavigationRegion2D`,
   `NavigationAgent2D`, `NavigationObstacle2D`
-- **The ground for 3D**: `Node3D` and `Camera3D`, in scene files, tweens, animations and the editor.
-  **Nothing 3D is drawn yet.** See [3D nodes](#3d-nodes)
+- **First 3D**: `MeshInstance3D` with Godot's primitive meshes or your own, `StandardMaterial3D`,
+  one sun (`DirectionalLight3D`), a `WorldEnvironment` with ambient light, and `Camera3D`, with 2D
+  drawn in front. In code, scene files, tweens, animations and the editor. No shadows yet. See
+  [3D](#3d)
 - **Scene files**: the engine's version of Godot's `.tscn` and `PackedScene`. You describe a tree
   in a readable RON file and load it with `tree.load_scene(parent, "level.ron")`. Scenes can be
   instanced inside other scenes, and a live tree can be saved back with `PackedScene::pack`.
@@ -415,7 +419,10 @@ picture: no physics, animations, sounds or scripts run while you edit.
 | F, Shift+F, Ctrl+0, G | Show the selection, show all, 100 %, snap to the grid |
 | F5, F8, Esc | Run, stop, cancel or select nothing |
 
-3D nodes are edited with the numbers of their properties; the view shows the 2D nodes only.
+3D nodes are edited with the numbers of their properties; the view shows the 2D nodes only. The mesh or
+material of a `MeshInstance3D` is a list of types, whose properties are in the rows below it. Those with a
+name (`#wood`) are shared: what you change there changes for all nodes that use it. New names are written in the
+`resources` row of the root. Copied nodes take what they use along, also into another scene.
 
 Not there yet: a 3D view; handles to turn, scale and resize; changing several nodes' properties at once;
 editing the inside of an instance in place (*Open scene* opens its file); a color picker; signals
@@ -1261,16 +1268,72 @@ ctx.create_tween()
     .tween_callback(me, "remove"); // arrives in on_signal
 ```
 
-### 3D nodes
+### 3D
 
-This is the ground for 3D: nodes with a place in space and cameras that turn points on the screen
-into rays. **Nothing 3D is drawn yet.** As in Godot, y is up, lengths are meters and a node looks
-along its -Z.
+A `Camera3D` sees what `MeshInstance3D` nodes show, behind everything that is 2D. As in Godot, y is up,
+lengths are meters, and a node looks along its -Z. The `meshes_3d` example shows all of this.
+
+![Meshes in 3D](docs/meshes_3d.png)
 
 ```rust
-let player = tree.add_child(root, Node::new("Player", NodeKind::Node3D).with_position_3d(vec3(0.0, 1.0, -4.0)));
-let eyes = Node::camera_3d("Eyes", Camera3D { fov: 60.0, ..Default::default() });
-tree.add_child(player, eyes.with_position_3d(vec3(0.0, 1.6, 0.0)));
+let red = tree.materials_3d.add(StandardMaterial3D { albedo_color: Color::hex(0xe76f51), ..Default::default() });
+let cube = tree.meshes.add(BoxMesh { material: red, ..Default::default() });
+let floor = tree.meshes.add(PlaneMesh { size: vec2(10.0, 10.0), ..Default::default() });
+tree.add_child(tree.root(), Node::node3d("World").with_children([
+    Node::mesh_instance_3d("Crate", cube).with_position_3d(vec3(0.0, 0.5, 0.0)),
+    Node::mesh_instance_3d("Floor", floor),
+    Node::directional_light_3d("Sun", DirectionalLight3D::default()).with_rotation_degrees_3d(vec3(-50.0, 30.0, 0.0)),
+    Node::world_environment("Sky", Environment::default()), // ambient light in the color of the background
+    Node::camera_3d("Eyes", Camera3D::default())
+        .with_position_3d(vec3(0.0, 2.0, 4.0))
+        .with_rotation_degrees_3d(vec3(-22.0, 0.0, 0.0)),
+]));
+```
+
+**Without a light, meshes are black**: add a `DirectionalLight3D`, a `WorldEnvironment` with ambient light, or
+materials with `ShadingMode::Unshaded`. The log says so once.
+
+**Meshes**: `BoxMesh`, `SphereMesh`, `PlaneMesh`, `CylinderMesh` (a cone with `top_radius: 0.0`) and
+`CapsuleMesh` have Godot's sizes and UVs. A `BoxMesh` has one picture for all six sides, three beside each
+other in two rows. To see a whole picture on each side, give the material `uv1_scale: vec3(3.0, 2.0, 1.0)`. An
+`ArrayMesh` has vertices of your own, and what you leave out of a surface (normals, UVs, colors, indices) is
+filled in:
+
+```rust
+let triangle = MeshSurface {
+    // Clockwise, seen from the front.
+    vertices: vec![vec3(-0.5, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.5, 0.0, 0.0)],
+    ..Default::default()
+};
+let triangle = tree.meshes.add(ArrayMesh { surfaces: vec![triangle] });
+```
+
+> **The front of a triangle is where its vertices go clockwise**, as in Godot. In glTF files and many other
+> tools they go counter-clockwise, so swap two vertices of each triangle that you take from there. If you look
+> through the front of a mesh and see its inside, this is why. `cull_mode: CullMode3D::Disabled` shows both sides.
+
+**Materials**: `albedo_color` times `albedo_texture`, lit or `Unshaded`. For glass, set `transparency` to
+`Transparency::Alpha`; whole objects are sorted by their distance then, so two that go through each other can
+look wrong. `material_override` of a node counts before the material of its mesh.
+
+**Meshes and materials are shared.** A node has only an id, so what you change with `get_mut` changes on every
+node with that id. The instances of one scene file share theirs too, as in Godot. For one that changes alone, make
+a copy:
+
+```rust
+let own = ctx.tree.materials_3d.duplicate(shared);
+ctx.tree.mesh_instance_3d_mut(ctx.id).unwrap().material_override = own;
+ctx.tree.materials_3d.get_mut(own).unwrap().albedo_color = Color::WHITE;
+```
+
+Nothing counts who uses an id. Remove such a copy with `remove` when its node goes. After a change of level,
+`tree.remove_unused_resources_3d()` removes all meshes and materials that came from scene files and that no node
+in the tree uses any more.
+
+Nodes are moved with methods of their own:
+
+```rust
+let player = tree.add_child(root, Node::node3d("Player").with_position_3d(vec3(0.0, 1.0, -4.0)));
 
 // In a script:
 ctx.transform_3d_mut().position.y += 1.0;
@@ -1278,26 +1341,39 @@ ctx.set_rotation_degrees_3d(vec3(0.0, 90.0, 0.0));
 ctx.move_3d(vec3(0.0, 0.0, -delta));       // along the parent's axes
 ctx.look_at_3d(target, Vec3::Y);
 ctx.create_tween().tween_property(me, "rotation_degrees:y", 180.0, 1.0);
+ctx.create_tween().tween_property(sun, "light_color", Color::hex(0xff9a5a), 5.0);
 ```
 
-In a scene file everything that is 3D stands in `properties`. A scene with such nodes starts with
-`format: 2`, which saving and the editor add. Older versions of RGE cannot read it; scenes without
-3D nodes are saved as before.
+In a scene file everything that is 3D stands in `properties`. A mesh or a material is written where it is used,
+or once in the `resources` of the root, under a name that `"#name"` refers to:
 
 ```ron
 (
-    format: 2,
-    name: "World",
-    type: "Node3D",
+    format: 3,
+    name: "Room", type: "Node3D",
+    resources: {
+        "wood": {"type": "StandardMaterial3D", "albedo_color": "#ddaa88", "albedo_texture": "wood.png"},
+        "crate": {"type": "BoxMesh", "size": (1, 1, 1), "material": "#wood"},
+    },
     children: [
-        (name: "Eyes", type: "Camera3D", properties: {
-            "position": (0, 1.6, 4),
-            "rotation_degrees": (-15, 0, 0),
-            "fov": 60,
+        (name: "Crate", type: "MeshInstance3D", properties: {"mesh": "#crate", "position": (0, 0.5, 0)}),
+        (name: "Floor", type: "MeshInstance3D", properties: {
+            "mesh": {"type": "PlaneMesh", "size": (20, 20)},
+            "material_override": {"type": "StandardMaterial3D", "albedo_color": "#667755"},
         }),
+        (name: "Sun", type: "DirectionalLight3D", properties: {"rotation_degrees": (-50, 30, 0)}),
+        (name: "World", type: "WorldEnvironment", properties: {
+            "ambient_light_source": "color", "ambient_light_color": "#404850"}),
+        (name: "Eyes", type: "Camera3D", properties: {
+            "position": (0, 2, 4), "rotation_degrees": (-22, 0, 0), "fov": 50}),
     ],
 )
 ```
+
+A scene with meshes, materials, a 3D light or a `WorldEnvironment` starts with `format: 3`, one with only `Node3D`
+and `Camera3D` with `format: 2`. Saving and the editor add it. Older versions of RGE cannot read such files;
+scenes without 3D nodes are saved as before. An `ArrayMesh` made in code cannot be saved, and the log says which
+node lost it. To create many instances of one scene, keep its `PackedScene` instead of loading the file each time.
 
 2D and 3D nodes can be in one tree, and take no place from each other. So a health bar is a 2D node, put
 where the camera sees the head. Here its layer has `follow_safe_area`; without that, leave the
@@ -1325,6 +1401,14 @@ tree.set_global_transform_3d(crate_id, global);
 
 What differs from Godot:
 
+- Meshes and materials are ids in `tree.meshes` and `tree.materials_3d`, not objects that count who uses them.
+- `texture_filter` is in the material only: `pixelated` of a texture counts in 2D. There are no mipmaps
+  yet, so the two filters with mipmaps look like those without.
+- One `DirectionalLight3D` gives light, the first visible one. There are no shadows, no other lights and no
+  metal, roughness or normal maps yet.
+- Far surfaces that are close to each other can flicker. Raise `near` of the camera then: 0.05, as in Godot, is
+  made for things right in front of it.
+- `tree.disable_3d = true` draws no 3D (`Viewport.disable_3d`), and `tree.debug.unshaded` shows it without light.
 - 3D transforms are read and changed with methods (`transform_3d_mut`, `set_transform_3d`,
   `ctx.…_3d`), not through `node_mut`; `NodeData::transform` means nothing for a 3D node.
 - The transform of a node has no shear; its global transform can have one.
@@ -1338,8 +1422,9 @@ An animation can move all of this too, by the names that the scene file has (`"E
 node without it, is an error when a scene file is loaded, and a warning when an animation made in code plays.
 
 `NodeKind`, `Variant`, `TweenValue`, `TweenProperty`, `TrackKind`, `MetaValue` and `KeyValueDesc` will
-grow with 3D, so a `match` on one of them needs a `_` arm. The prelude has new names, such as `Vec3`,
-`Transform3D` and `Projection`. A type of the same name that a game imports with `*` must be imported by
+grow with 3D, so a `match` on one of them needs a `_` arm. So will meshes, materials, lights and
+`Environment`: end them with `..Default::default()`. `DrawList` has the new field `scene_3d` and `NodeDesc` the new
+field `resources`. The prelude has new names, such as `Vec3`, `Transform3D`, `Projection`, `Mesh` and `Environment`. A type of the same name that a game imports with `*` must be imported by
 name now.
 
 ### Signals
@@ -1364,7 +1449,7 @@ impl Script for Main {
 | Crate        | What it does                                                             |
 |--------------|--------------------------------------------------------------------------|
 | `rge_core`   | Scene tree, nodes, scripts, signals, input, areas, text layout, animation and the audio API. No GPU or audio device needed |
-| `rge_render` | wgpu renderer that turns a `DrawList` into instanced draw calls, with separate world and screen projections |
+| `rge_render` | wgpu renderer that turns a `DrawList` into draw calls: the 3D scene first, then instanced 2D, with separate world and screen projections |
 | `rge`        | Window and main loop (winit), audio playback (kira), plus re-exports. This is the crate games use. Natively and in the browser |
 | `rge_editor` | The scene editor, an application made with `rge`. Games do not depend on it |
 
@@ -1377,7 +1462,8 @@ How a frame runs:
    tweens, then signals, then frees.
 4. The audio backend plays queued sounds and reports finished players.
 5. `draw_list()` collects the visible nodes sorted by canvas layer and z, and lays out text into
-   the glyph atlas. The renderer then draws them.
+   the glyph atlas. With a `Camera3D` it also says what there is to see in 3D, with numbers that tell what
+   changed. The renderer then draws 3D, and 2D over it.
 
 Signals are **deferred**: handlers run right after the current batch of callbacks. That way a
 handler never runs while another script is mutably borrowed.
@@ -1435,7 +1521,8 @@ handler never runs while another script is mutably borrowed.
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [x] A scene editor
-- [ ] 3D: `Node3D` and `Camera3D` are there, drawing is not
+- [x] 3D: meshes, a simple material, one sun and ambient light
+- [ ] More 3D: mipmaps and faster drawing of many meshes, metal and roughness, more lights, shadows, glTF files, physics
 - [ ] Tile map, animation and script editing in the editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -1447,7 +1534,7 @@ düğümlerden (node) oluşan bir sahne ağacıyla kurulur. Düğümlere `ready`
 `physics_process` çağrıları alan script'ler eklenir, düğümler birbiriyle sinyallerle konuşur.
 
 **Tarayıcıda dene:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
-(17 demo; her güncellemede CI tarafından otomatik yayınlanır).
+(18 demo; her güncellemede CI tarafından otomatik yayınlanır).
 
 Desteklenenler:
 
@@ -1466,7 +1553,10 @@ Desteklenenler:
 - Alttan geçilebilen platformlar
 - `.ron` sahne dosyaları: Godot'daki `.tscn` gibi; seviyeler kod yazmadan düzenlenebilir
 - Sahne editörü (Linux, Windows, macOS): `cargo run -p rge_editor` ile açılır ve kendisi de RGE ile yazılmıştır. Sahne ağacı, yakınlaştırılabilen görünüm, özellik paneli, geri al/yinele ve sahneyi çalıştırma düğmesi vardır; dosyalardaki yorumları ve düzeni korur
-- 3B temeli (hazırlanıyor): Node3D ve Camera3D düğümleri, sahne dosyalarında ve editörde 3B özellikler; 3B çizim henüz yok
+- İlk 3B çizim: Godot'daki gibi `MeshInstance3D` (kutu, küre, düzlem, silindir, kapsül ya da kodla yapılan `ArrayMesh`), `StandardMaterial3D` (renk, resim, cam gibi saydamlık), tek güneş (`DirectionalLight3D`), ortam ışığı ve arka plan (`WorldEnvironment`), `Camera3D`; 2B her zaman önde çizilir. Sahne dosyalarında ve editörde de vardır; gölge henüz yok — `meshes_3d` örneği
+  - Işık yoksa ağlar (mesh) siyah görünür: bir güneş ya da ortam ışığı ekleyin
+  - Kodla yapılan üçgenlerin ön yüzü, köşeleri **saat yönünde** görünen yüzdür (Godot'daki gibi, glTF'in tersi)
+  - Ağlar ve materyaller **paylaşılır**: aynı sahne dosyasının kopyaları da aynı materyali kullanır, birinde yapılan değişiklik hepsinde görünür. Tek bir düğüm için `duplicate` ile kopya alın; bölüm değişince kullanılmayanları `remove_unused_resources_3d()` siler
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır
@@ -1505,6 +1595,7 @@ Desteklenenler:
 cargo run --example tilemap
 cargo run --example scene_file
 cargo run --example platformer
+cargo run --example meshes_3d
 cargo run --example stretch
 cargo run --example ui
 cargo run --example notebook
