@@ -12,6 +12,9 @@ pub(crate) const SPACE: u8 = 8;
 pub(crate) const MOVED: u8 = 16;
 /// Nodes whose global transform in 3D is out of date, and that of all below.
 pub(crate) const PLACE_3D: u8 = 32;
+/// Only during an update in 3D: neither this node nor any above it has
+/// `PLACE_3D`.
+pub(crate) const CLEAR_3D: u8 = 64;
 
 /// By slot: those that have the node on their list. All in one place, since
 /// `SceneTree::node_mut` asks each time.
