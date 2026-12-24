@@ -38,20 +38,6 @@ fn ortho_y_down(min: Vec2, max: Vec2) -> Mat4 {
     ])
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ortho_maps_corners() {
-        let m = ortho_y_down(Vec2::new(0.0, 0.0), Vec2::new(800.0, 600.0));
-        let top_left = m.project_point3(glam::Vec3::new(0.0, 0.0, 0.0));
-        let bottom_right = m.project_point3(glam::Vec3::new(800.0, 600.0, 0.0));
-        assert!((top_left - glam::Vec3::new(-1.0, 1.0, 0.0)).length() < 1e-6);
-        assert!((bottom_right - glam::Vec3::new(1.0, -1.0, 0.0)).length() < 1e-6);
-    }
-}
-
 /// Per-quad data uploaded to the GPU. Layout must match `sprite.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -2103,5 +2089,19 @@ impl Renderer {
             height: r.height,
             rgba,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ortho_maps_corners() {
+        let m = ortho_y_down(Vec2::new(0.0, 0.0), Vec2::new(800.0, 600.0));
+        let top_left = m.project_point3(glam::Vec3::new(0.0, 0.0, 0.0));
+        let bottom_right = m.project_point3(glam::Vec3::new(800.0, 600.0, 0.0));
+        assert!((top_left - glam::Vec3::new(-1.0, 1.0, 0.0)).length() < 1e-6);
+        assert!((bottom_right - glam::Vec3::new(1.0, -1.0, 0.0)).length() < 1e-6);
     }
 }
