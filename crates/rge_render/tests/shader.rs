@@ -5,6 +5,7 @@ fn own_shaders_are_valid() {
     for source in [
         include_str!("../src/sprite.wgsl"),
         include_str!("../src/scene3d/mesh.wgsl"),
+        include_str!("../src/scene3d/mips.wgsl"),
     ] {
         rge_render::validate_wgsl(source).unwrap_or_else(|e| panic!("{e}"));
     }

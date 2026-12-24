@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use rge::prelude::*;
 use rge::rge_core::{
-    Affine3A, AmbientLightSource, BlendMode, DrawList, DrawShape, Image, LightMode, Material,
-    PackedScene, RenderInstance3D, RenderSun3D, RenderWorld3D, TextureUpload, Textures,
-    Transparency,
+    Affine3, Affine3A, AmbientLightSource, BlendMode, CameraView3D, DrawList, DrawShape, Image,
+    LightMode, Material, PackedScene, RenderInstance3D, RenderSun3D, RenderWorld3D,
+    TextureFilter3D, TextureUpload, Textures, Transparency,
 };
 use rge::{AppConfig, Renderer};
 
@@ -256,6 +256,9 @@ const VIEWPORT_3D: Golden = still(&scenes_3d::SCENES[2]);
 /// A 3D scene in a texture, on a sprite and on a mesh.
 const PICTURE_3D: Golden = still(&scenes_3d::SCENES[3]);
 
+/// Textures with mipmaps, up to the horizon.
+const MIPMAPS_3D: Golden = still(&scenes_3d::SCENES[4]);
+
 #[test]
 fn solids_3d() {
     check(&SOLIDS_3D);
@@ -274,6 +277,11 @@ fn viewport_3d() {
 #[test]
 fn picture_3d() {
     check(&PICTURE_3D);
+}
+
+#[test]
+fn mipmaps_3d() {
+    check(&MIPMAPS_3D);
 }
 
 #[test]
@@ -484,7 +492,7 @@ fn small_changes_are_noticed() {
         let scene = list.scene_3d.as_mut().expect("has a Camera3D");
         scene.sun.as_mut().expect("has a sun")
     }
-    let changes: [(&Golden, &str, Change); 26] = [
+    let changes: [(&Golden, &str, Change); 29] = [
         (&UI, "text one pixel to the right", |list| {
             for i in &mut list.items {
                 // Glyphs: textured quads of the font atlas.
@@ -643,6 +651,33 @@ fn small_changes_are_noticed() {
                 let (version, material) = shown.expect("the cylinder's");
                 *version += 1;
                 material.albedo_color = green.darkened(0.1);
+            });
+        }),
+        (&MIPMAPS_3D, "the camera 1% nearer", |list| {
+            let scene = list.scene_3d.as_mut().expect("has a camera");
+            let camera = Camera3D {
+                fov: 60.0,
+                ..Default::default()
+            };
+            let place = scene.camera.view_matrix().inverse();
+            let mut place = Affine3::from_mat4(place);
+            place.translation *= 0.99;
+            scene.camera = CameraView3D::new(&camera, place, vec2(480.0, 320.0));
+        }),
+        (&MIPMAPS_3D, "no mipmaps", |list| {
+            world(list, |world, _| {
+                for (version, material) in world.materials.values_mut() {
+                    *version += 1;
+                    material.texture_filter = TextureFilter3D::Linear;
+                }
+            });
+        }),
+        (&MIPMAPS_3D, "no crisp pixels", |list| {
+            world(list, |world, _| {
+                for (version, material) in world.materials.values_mut() {
+                    *version += 1;
+                    material.texture_filter = TextureFilter3D::LinearWithMipmaps;
+                }
             });
         }),
     ];

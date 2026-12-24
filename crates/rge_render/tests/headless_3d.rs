@@ -855,6 +855,265 @@ fn a_new_texture_shows_at_once() {
     assert_eq!(middle(&mut renderer, &mut tree), [255; 3]);
 }
 
+/// A square of 50 pixels, or of half of that, shows a texture of 100: the first
+/// smaller copy, or the second. All pixels of one have the same color.
+#[test]
+fn smaller_copies_have_the_mean_color() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let red = [255, 0, 0, 255];
+    let nothing = [0, 0, 0, 0];
+    let hidden = [200, 100, 50, 0];
+    // Each has its two texels in the rows of the texture, in turns.
+    for (what, is_linear, texels, opaque, transparent) in [
+        // Half the light is 188 of 255.
+        (
+            "two colors",
+            false,
+            [red, [0, 0, 255, 255]],
+            [188, 0, 188],
+            [188, 0, 188],
+        ),
+        ("a cut-out", false, [red, nothing], [255, 0, 0], [188, 0, 0]),
+        (
+            "a cut-out beside a hidden color",
+            false,
+            [red, [0, 255, 0, 0]],
+            [255, 0, 0],
+            [188, 0, 0],
+        ),
+        (
+            "only hidden ones",
+            false,
+            [hidden; 2],
+            [200, 100, 50],
+            [0; 3],
+        ),
+        // 150 of 255 as a plain number.
+        (
+            "numbers",
+            true,
+            [[100, 0, 0, 255], [200, 0, 0, 255]],
+            [202, 0, 0],
+            [202, 0, 0],
+        ),
+    ] {
+        let mut tree = scene();
+        let rows = texels.map(|t| t.repeat(100)).concat().repeat(50);
+        let texture = match is_linear {
+            true => tree.textures.create_linear(100, 100, rows, true),
+            false => tree.textures.create_rgba(100, 100, rows, true),
+        };
+        let node = square(&mut tree, unshaded(Color::WHITE));
+        let id = add(&mut tree, node);
+        for filter in [
+            TextureFilter3D::LinearWithMipmaps,
+            TextureFilter3D::NearestWithMipmaps,
+        ] {
+            for (transparency, expected) in [
+                (Transparency::Disabled, opaque),
+                (Transparency::Alpha, transparent),
+            ] {
+                let material = StandardMaterial3D {
+                    albedo_texture: texture,
+                    texture_filter: filter,
+                    transparency,
+                    ..unshaded(Color::WHITE)
+                };
+                let material = tree.materials_3d.add(material);
+                let override_ = &mut tree.mesh_instance_3d_mut(id).unwrap().material_override;
+                *override_ = material;
+                for size in [1.0, 0.5] {
+                    tree.transform_3d_mut(id).unwrap().scale = Vec3::splat(size);
+                    let image = draw(&mut renderer, &mut tree);
+                    for (x, y) in [(50, 50), (41, 44), (60, 57)] {
+                        let what = format!("{what}, {filter:?}, {transparency:?}, {size}");
+                        assert_near(pixel(&image, x, y), expected, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Four materials show one texture, whose rows are red twice, then blue twice.
+/// Without mipmaps a quarter of it only meets rows that are red.
+#[test]
+fn only_filters_with_mipmaps_use_them() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let rows = [RED, RED, BLUE, BLUE].map(|c| [c.r, c.g, c.b, c.a].map(|v| (v * 255.0) as u8));
+    let rows = rows.map(|c| c.repeat(100)).concat().repeat(25);
+    let texture = tree.textures.create_rgba(100, 100, rows, true);
+    for (filter, at, expected) in [
+        (TextureFilter3D::LinearWithMipmaps, -0.75, [188, 0, 188]),
+        (TextureFilter3D::Linear, -0.25, [255, 0, 0]),
+        (TextureFilter3D::NearestWithMipmaps, 0.25, [188, 0, 188]),
+        (TextureFilter3D::Nearest, 0.75, [255, 0, 0]),
+    ] {
+        let material = StandardMaterial3D {
+            albedo_texture: texture,
+            texture_filter: filter,
+            uv1_offset: vec3(0.0, 0.01, 0.0),
+            ..unshaded(Color::WHITE)
+        };
+        let node = square(&mut tree, material);
+        let node = node.with_position_3d(vec3(at, 0.0, 0.0));
+        let id = add(&mut tree, node);
+        tree.transform_3d_mut(id).unwrap().scale = Vec3::splat(0.5);
+        // The later ones find a texture that has mipmaps already.
+        let image = draw(&mut renderer, &mut tree);
+        let x = (50.0 + at * 50.0) as u32;
+        for y in 40..60 {
+            assert_near(pixel(&image, x, y), expected, &format!("{filter:?}, {y}"));
+        }
+    }
+}
+
+/// Also where there is no pixel left to halve.
+#[test]
+fn one_color_stays_in_all_copies() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for (width, height) in [(1, 1), (2, 1), (1, 300), (3, 5), (200, 7), (129, 255)] {
+        let mut tree = scene();
+        let pixels = [90, 180, 40, 255].repeat((width * height) as usize);
+        let picture = StandardMaterial3D {
+            albedo_texture: tree.textures.create_rgba(width, height, pixels, false),
+            ..unshaded(Color::WHITE)
+        };
+        let node = square(&mut tree, picture);
+        let id = add(&mut tree, node);
+        for scale in [1.0, 0.3, 0.1] {
+            tree.transform_3d_mut(id).unwrap().scale = Vec3::splat(scale);
+            let color = middle(&mut renderer, &mut tree);
+            assert_near(
+                color,
+                [90, 180, 40],
+                &format!("{width} x {height}, {scale}"),
+            );
+        }
+    }
+}
+
+/// A floor of black and white tiles, as far as one can see.
+fn floor(filter: TextureFilter3D) -> SceneTree {
+    let mut tree = SceneTree::new();
+    tree.clear_color = BLUE;
+    tree.set_window_size(vec2(200.0, 100.0), 1.0);
+    let tiles = tree.textures.checkerboard(64, 32, [255; 4], [0, 0, 0, 255]);
+    let mesh = tree.meshes.add(PlaneMesh {
+        size: Vec2::splat(1000.0),
+        ..Default::default()
+    });
+    let material = tree.materials_3d.add(StandardMaterial3D {
+        albedo_texture: tiles,
+        texture_filter: filter,
+        uv1_scale: Vec3::splat(500.0),
+        ..unshaded(Color::WHITE)
+    });
+    add(
+        &mut tree,
+        Node::mesh_instance_3d("Floor", mesh).with_material_override(material),
+    );
+    let camera = Node::camera_3d("Camera", Camera3D::default());
+    add(&mut tree, camera.with_position_3d(vec3(0.0, 2.0, 0.0)));
+    tree
+}
+
+#[test]
+fn a_floor_is_calm_in_the_distance() {
+    let Some((_guard, mut renderer)) = renderer(200, 100) else {
+        return;
+    };
+    let mut spread = |filter, y: u32| {
+        let image = draw(&mut renderer, &mut floor(filter));
+        assert_eq!(pixel(&image, 100, 40), [0, 0, 255], "the sky");
+        let row = (0..200).map(|x| pixel(&image, x, y)[0]);
+        let (min, max) = (row.clone().min().unwrap(), row.max().unwrap());
+        (min, max)
+    };
+    for filter in [
+        TextureFilter3D::LinearWithMipmaps,
+        TextureFilter3D::NearestWithMipmaps,
+    ] {
+        // Grey: half the light of white.
+        let (min, max) = spread(filter, 53);
+        assert!(max - min < 16, "{filter:?}: {min} to {max}");
+        assert!(min > 180 && max < 196, "{filter:?}: {min} to {max}");
+        // Near the camera there are tiles.
+        assert_eq!(spread(filter, 98), (0, 255), "{filter:?}");
+    }
+    for filter in [TextureFilter3D::Linear, TextureFilter3D::Nearest] {
+        let (min, max) = spread(filter, 53);
+        assert!(max - min > 150, "{filter:?}: {min} to {max}");
+    }
+}
+
+/// The same texture, also much smaller than it is, before 3D wants copies of it,
+/// while it shows them and afterwards.
+#[test]
+fn mipmaps_change_nothing_in_2d() {
+    let Some((_guard, mut renderer)) = renderer(200, 100) else {
+        return;
+    };
+    for pixelated in [true, false] {
+        let mut tree = SceneTree::new();
+        tree.set_window_size(vec2(200.0, 100.0), 1.0);
+        let pixels = (0..61 * 47_u32).flat_map(|i| {
+            let i = i.wrapping_mul(2654435761);
+            [i as u8, (i >> 8) as u8, (i >> 16) as u8, (i >> 24) as u8]
+        });
+        let texture = tree
+            .textures
+            .create_rgba(61, 47, pixels.collect(), pixelated);
+        for (i, size) in [vec2(61.0, 47.0), vec2(20.0, 9.0), vec2(80.0, 90.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = vec2(35.0 + 60.0 * i as f32, 50.0);
+            let node = Node::sprite("Sprite", texture, size).with_position(at);
+            add(&mut tree, node);
+        }
+        let before = draw(&mut renderer, &mut tree);
+        // On a square that the sprites do not cover, but behind them all.
+        add(&mut tree, camera());
+        let picture = StandardMaterial3D {
+            albedo_texture: texture,
+            ..unshaded(Color::WHITE)
+        };
+        let node = square(&mut tree, picture).with_scale_3d(Vec3::splat(0.1));
+        let node = add(&mut tree, node.with_position_3d(vec3(-1.95, 0.9, 0.0)));
+        let during = draw(&mut renderer, &mut tree);
+        assert_eq!(renderer.meshes_drawn(), 1);
+        let changed = before
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(during.rgba.as_chunks::<4>().0);
+        let changed = changed.enumerate().filter(|(_, (a, b))| a != b);
+        let changed: Vec<usize> = changed.map(|(i, _)| i).collect();
+        assert!(!changed.is_empty(), "the square is there");
+        for i in changed {
+            assert!(i % 200 < 5 && i / 200 < 9, "{pixelated}: {i}");
+        }
+        tree.node_mut(node).unwrap().visible = false;
+        assert!(draw(&mut renderer, &mut tree).rgba == before.rgba);
+        // Other pixels, for both.
+        tree.node_mut(node).unwrap().visible = true;
+        let red = [255, 0, 0, 255].repeat(61 * 47);
+        tree.textures.update_rgba(texture, 61, 47, red, pixelated);
+        let image = draw(&mut renderer, &mut tree);
+        assert_eq!(pixel(&image, 2, 5), [255, 0, 0], "in 3D");
+        assert_eq!(pixel(&image, 35, 50), [255, 0, 0], "in 2D");
+    }
+}
+
 /// 10 x 10 red boxes, with one mesh and one material.
 fn boxes() -> SceneTree {
     let mut tree = scene();
