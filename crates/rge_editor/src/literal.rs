@@ -1,10 +1,13 @@
 //! Single values as RON text: what property fields show and what they accept.
 
 use rge::rge_core::scene_file::{ColorValue, PropertyValue};
-use rge::rge_core::{Property3D, Property3DKind, PropertyInfo, PropertyKind};
+use rge::rge_core::{
+    Property3D, Property3DKind, PropertyInfo, PropertyKind, ResourceKind3D, resource_type_3d,
+    resource_types_3d,
+};
 use rge::{Color, Vec2};
 
-use crate::text::{Token, indent_lines, single_value, tokens};
+use crate::text::{Token, indent_lines, map_entries, replace_ranges, single_value, tokens};
 
 /// `text` as a string in RON, with quotes.
 pub fn quote(text: &str) -> String {
@@ -153,7 +156,19 @@ pub(crate) fn check_3d(property: &Property3D, value: &str) -> Result<Option<Stri
     match (property.kind, read) {
         (Property3DKind::Bool, Ok(PropertyValue::Bool(_)))
         | (Property3DKind::Vec3 { .. }, Ok(PropertyValue::Vec3(_)))
+        | (Property3DKind::Vec2 { .. }, Ok(PropertyValue::Vec2(_)))
         | (Property3DKind::Quat, Ok(PropertyValue::Quat(_))) => Ok(None),
+        (Property3DKind::Color, Ok(_)) if to_color(value).is_some() => Ok(None),
+        (Property3DKind::Texture, Ok(PropertyValue::Str(file))) if !file.is_empty() => Ok(None),
+        (Property3DKind::Int { min, max }, Ok(PropertyValue::Int(n))) => {
+            Ok((n.clamp(min, max) != n).then(|| n.clamp(min, max).to_string()))
+        }
+        (Property3DKind::Resource(_), Ok(PropertyValue::Str(name)))
+            if name.len() > 1 && name.starts_with('#') =>
+        {
+            Ok(None)
+        }
+        (Property3DKind::Resource(of), Ok(PropertyValue::Map(_))) => check_resource(of, value),
         (
             Property3DKind::Float { min, max, .. },
             Ok(PropertyValue::Int(_) | PropertyValue::Float(_)),
@@ -175,9 +190,51 @@ pub(crate) fn check_3d(property: &Property3D, value: &str) -> Result<Option<Stri
             Property3DKind::Enum(names) => {
                 format!("must be one of \"{}\"", names.join("\", \""))
             }
+            Property3DKind::Color => {
+                "must be a color: \"#rrggbb\", \"#rrggbbaa\", (r, g, b) or (r, g, b, a)".to_owned()
+            }
+            Property3DKind::Int { .. } => "must be a whole number".to_owned(),
+            Property3DKind::Vec2 { .. } => "must be two numbers: (x, y)".to_owned(),
+            Property3DKind::Texture => "must be the path of a picture in quotes".to_owned(),
+            Property3DKind::Resource(_) => {
+                "must be \"#name\" or a map with a \"type\": {\"type\": \"...\"}".to_owned()
+            }
             _ => "has another kind of value".to_owned(),
         }),
     }
+}
+
+/// The name of a mesh or material type in a map, as [`check_resource`] wants it.
+pub(crate) fn resource_type_name(value: &str) -> Option<String> {
+    let entries = map_entries(value).into_iter().rev();
+    let (_, range) = entries.into_iter().find(|(name, _)| name == "type")?;
+    unquote(&value[range])
+}
+
+/// The same as [`check_3d`] for a map that is a mesh or a material.
+pub(crate) fn check_resource(of: ResourceKind3D, value: &str) -> Result<Option<String>, String> {
+    let name = resource_type_name(value);
+    let known = name.as_deref().and_then(resource_type_3d);
+    let Some(resource_type) = known.filter(|t| t.of == of) else {
+        let fitting = resource_types_3d().iter().filter(|t| t.of == of);
+        let names: Vec<&str> = fitting.map(|t| t.name).collect();
+        let names = names.join("\", \"");
+        return Err(format!("needs a \"type\" that is one of \"{names}\""));
+    };
+    let type_name = resource_type.name;
+    let mut changes = Vec::new();
+    for (name, range) in map_entries(value) {
+        if name == "type" {
+            continue;
+        }
+        let property = resource_type.property(&name);
+        let property = property.ok_or_else(|| format!("{name}: a {type_name} does not have it"))?;
+        let other = check_3d(property, &value[range.clone()]);
+        if let Some(other) = other.map_err(|e| format!("{name}: {e}"))? {
+            changes.push((range, other));
+        }
+    }
+    Ok((!changes.is_empty()).then(|| replace_ranges(value, &changes)))
 }
 
 /// The value in `Some(value)`, which scene files may leave out.

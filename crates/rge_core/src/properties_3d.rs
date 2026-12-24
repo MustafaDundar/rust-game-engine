@@ -1,14 +1,21 @@
-//! The properties of 3D nodes by name, for scene files, the editor, tweens and
-//! animations. A new type of 3D node needs one entry in `TYPES`.
+//! The properties of 3D nodes, and of the meshes and materials they use, by
+//! name: for scene files, the editor, tweens and animations. A new type of 3D
+//! node needs one entry in `TYPES`, one of a mesh or material in `RESOURCES`.
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::transforms_3d::Local3D;
-use crate::{Camera3D, KeepAspect, NodeId, NodeKind, Projection, SceneTree, Variant};
+use crate::{
+    AmbientLightSource, BackgroundMode, Camera3D, Color, CullMode3D, DirectionalLight3D,
+    Environment, KeepAspect, Material3DId, Mesh, MeshId, MeshInstance3D, NodeId, NodeKind,
+    PlaneOrientation, Projection, SceneTree, ShadingMode, StandardMaterial3D, TextureFilter3D,
+    TextureId, Transparency, Variant,
+};
 #[cfg(feature = "scene")]
 use crate::{Node, transforms_3d::turn};
 
-/// A type of 3D node, as in a scene file's `type`.
+/// A type of 3D node, as in a scene file's `type`. `WorldEnvironment` is one,
+/// although it has no place in 3D.
 #[derive(Debug)]
 pub struct NodeType3D {
     pub name: &'static str,
@@ -28,14 +35,62 @@ impl NodeType3D {
     }
 }
 
-/// A property of a 3D node.
+/// What a [`Property3DKind::Resource`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ResourceKind3D {
+    /// In [`SceneTree::meshes`].
+    Mesh,
+    /// In [`SceneTree::materials_3d`].
+    Material,
+}
+
+impl ResourceKind3D {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Mesh => "mesh",
+            Self::Material => "material",
+        }
+    }
+}
+
+/// A type of mesh or 3D material that scene files can have, by the name in its
+/// `"type"`.
+#[derive(Debug)]
+pub struct ResourceType3D {
+    pub name: &'static str,
+    pub of: ResourceKind3D,
+    pub properties: &'static [Property3D],
+    /// The first scene format that has it.
+    pub since: u32,
+    #[cfg(feature = "scene")]
+    new: fn() -> Resource3D,
+}
+
+impl ResourceType3D {
+    /// The property called `name`, if this type has it.
+    pub fn property(&self, name: &str) -> Option<&'static Property3D> {
+        self.properties.iter().find(|p| p.name == name)
+    }
+}
+
+/// A mesh or a material that is in no registry.
+#[cfg(feature = "scene")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Resource3D {
+    Mesh(Mesh),
+    Material(StandardMaterial3D),
+}
+
+/// A property of a 3D node, or of a mesh or material.
 #[derive(Debug)]
 pub struct Property3D {
     pub name: &'static str,
     /// Properties with the same one belong together.
     pub section: &'static str,
     pub kind: Property3DKind,
-    /// The value of a new node, in RON.
+    /// The value that a new one has, in RON. Empty for no texture, mesh or
+    /// material: files say so by leaving it out.
     pub default: &'static str,
     /// Whether scene files have it. The others are another way to say the same.
     pub in_files: bool,
@@ -44,7 +99,8 @@ pub struct Property3D {
     access: Access,
 }
 
-/// The kind of value a [`Property3D`] has.
+/// The kind of value a [`Property3D`] has. More will come, so a `match` on it
+/// needs a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Property3DKind {
@@ -63,6 +119,21 @@ pub enum Property3DKind {
     Quat,
     /// One of these texts.
     Enum(&'static [&'static str]),
+    /// `"#rrggbb"`, `"#rrggbbaa"`, `(r, g, b)` or `(r, g, b, a)`
+    Color,
+    Int {
+        min: i64,
+        max: i64,
+    },
+    /// `(x, y)`
+    Vec2 {
+        step: f32,
+    },
+    /// In a file the path of a picture, else a [`Variant::Texture`].
+    Texture,
+    /// In a file a map with a `"type"` of [`resource_types_3d`], or `"#name"`;
+    /// else a [`Variant::Mesh`] or [`Variant::Material3D`].
+    Resource(ResourceKind3D),
 }
 
 impl Property3DKind {
@@ -72,8 +143,20 @@ impl Property3DKind {
         match (self, value) {
             (Self::Float { .. }, _) => value.as_float().map(Variant::Float),
             (Self::Bool, Variant::Bool(_))
+            | (Self::Int { .. }, Variant::Int(_))
+            | (Self::Vec2 { .. }, Variant::Vec2(_))
             | (Self::Vec3 { .. }, Variant::Vec3(_))
-            | (Self::Quat, Variant::Quat(_)) => Some(value.clone()),
+            | (Self::Quat, Variant::Quat(_))
+            | (Self::Color, Variant::Color(_))
+            | (Self::Texture, Variant::Texture(_))
+            | (Self::Resource(ResourceKind3D::Mesh), Variant::Mesh(_))
+            | (Self::Resource(ResourceKind3D::Material), Variant::Material3D(_)) => {
+                Some(value.clone())
+            }
+            // As files have them.
+            (Self::Color, Variant::Str(s)) => Color::from_text(s).map(Variant::Color),
+            (Self::Color, Variant::Vec3(v)) => Some(Color::rgb(v.x, v.y, v.z).into()),
+            (Self::Color, Variant::Quat(q)) => Some(Color::rgba(q.x, q.y, q.z, q.w).into()),
             (Self::Enum(names), Variant::Str(s)) => {
                 names.contains(&s.as_str()).then(|| value.clone())
             }
@@ -89,6 +172,11 @@ impl Property3DKind {
             Self::Vec3 { .. } => "three numbers".into(),
             Self::Quat => "a quaternion (x, y, z, w)".into(),
             Self::Enum(names) => format!("\"{}\"", names.join("\" or \"")),
+            Self::Color => "a color such as \"#ff8800\" or (1, 0.5, 0)".into(),
+            Self::Int { .. } => "a whole number".into(),
+            Self::Vec2 { .. } => "two numbers".into(),
+            Self::Texture => "a texture".into(),
+            Self::Resource(of) => format!("a {}", of.name()),
         }
     }
 }
@@ -104,6 +192,30 @@ enum Access {
         get: fn(&Camera3D) -> Variant,
         set: fn(&mut Camera3D, &Variant),
     },
+    MeshInstance {
+        get: fn(&MeshInstance3D) -> Variant,
+        set: fn(&mut MeshInstance3D, &Variant),
+    },
+    Light {
+        get: fn(&DirectionalLight3D) -> Variant,
+        set: fn(&mut DirectionalLight3D, &Variant),
+    },
+    Environment {
+        get: fn(&Environment) -> Variant,
+        set: fn(&mut Environment, &Variant),
+    },
+    /// Of a mesh in place of a node.
+    #[cfg_attr(not(feature = "scene"), allow(dead_code))]
+    Mesh {
+        get: fn(&Mesh) -> Variant,
+        set: fn(&mut Mesh, &Variant),
+    },
+    /// Of a material in place of a node.
+    #[cfg_attr(not(feature = "scene"), allow(dead_code))]
+    Material {
+        get: fn(&StandardMaterial3D) -> Variant,
+        set: fn(&mut StandardMaterial3D, &Variant),
+    },
 }
 
 /// Every type of 3D node.
@@ -114,6 +226,16 @@ pub fn node_types_3d() -> &'static [NodeType3D] {
 /// The type of 3D node called `name`.
 pub fn node_type_3d(name: &str) -> Option<&'static NodeType3D> {
     TYPES.iter().find(|t| t.name == name)
+}
+
+/// Every type of mesh and 3D material that scene files can have.
+pub fn resource_types_3d() -> &'static [ResourceType3D] {
+    RESOURCES
+}
+
+/// The type of mesh or 3D material called `name`.
+pub fn resource_type_3d(name: &str) -> Option<&'static ResourceType3D> {
+    RESOURCES.iter().find(|t| t.name == name)
 }
 
 fn number(v: &Variant) -> f32 {
@@ -208,6 +330,217 @@ const SCALE: Property3D = place(
 const PROJECTIONS: &[&str] = &["perspective", "orthogonal"];
 const KEEP_ASPECTS: &[&str] = &["keep_height", "keep_width"];
 
+/// A field of a mesh, a material or the settings of a node, as a [`Variant`].
+trait Field: Sized {
+    fn to_variant(&self) -> Variant;
+    fn from_variant(value: &Variant) -> Option<Self>;
+}
+
+macro_rules! fields {
+    ($($type:ident: $variant:ident($value:ident) => $from:expr;)*) => {
+        $(impl Field for $type {
+            fn to_variant(&self) -> Variant {
+                (*self).into()
+            }
+            fn from_variant(value: &Variant) -> Option<Self> {
+                match value {
+                    Variant::$variant($value) => Some($from),
+                    _ => None,
+                }
+            }
+        })*
+    };
+}
+
+fields! {
+    bool: Bool(v) => *v;
+    f32: Float(v) => *v as f32;
+    u32: Int(v) => (*v).clamp(0, u32::MAX as i64) as u32;
+    Vec2: Vec2(v) => *v;
+    Vec3: Vec3(v) => *v;
+    Color: Color(v) => *v;
+    TextureId: Texture(v) => *v;
+    MeshId: Mesh(v) => *v;
+    Material3DId: Material3D(v) => *v;
+}
+
+/// The texts that stand for the values of an enum.
+macro_rules! names {
+    ($($type:ident $names:ident { $($variant:ident $name:literal)* })*) => {
+        $(const $names: Property3DKind = Property3DKind::Enum(&[$($name),*]);
+        impl Field for $type {
+            fn to_variant(&self) -> Variant {
+                match self {
+                    $(Self::$variant => $name.into(),)*
+                }
+            }
+            fn from_variant(value: &Variant) -> Option<Self> {
+                match value.as_str()? {
+                    $($name => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+        })*
+    };
+}
+
+names! {
+    BackgroundMode BACKGROUND_MODE { ClearColor "clear_color" Color "color" }
+    AmbientLightSource AMBIENT_LIGHT_SOURCE {
+        Background "background" Disabled "disabled" Color "color"
+    }
+    PlaneOrientation ORIENTATION { FaceX "face_x" FaceY "face_y" FaceZ "face_z" }
+    ShadingMode SHADING_MODE { Unshaded "unshaded" PerPixel "per_pixel" }
+    Transparency TRANSPARENCY { Disabled "disabled" Alpha "alpha" }
+    CullMode3D CULL_MODE { Back "back" Front "front" Disabled "disabled" }
+    TextureFilter3D TEXTURE_FILTER {
+        Nearest "nearest"
+        Linear "linear"
+        NearestWithMipmaps "nearest_with_mipmaps"
+        LinearWithMipmaps "linear_with_mipmaps"
+    }
+}
+
+/// A property that is a field of the same name.
+macro_rules! field {
+    (@ $section:literal, $access:ident, $field:ident, $kind:expr, $default:literal,
+     $of:ident => $settings:expr) => {
+        Property3D {
+            name: stringify!($field),
+            section: $section,
+            kind: $kind,
+            default: $default,
+            in_files: true,
+            since: 3,
+            access: Access::$access {
+                get: |$of| $settings.map_or(Variant::Nil, |s| s.$field.to_variant()),
+                set: |$of, value| {
+                    if let (Some(s), Some(value)) = ($settings, Field::from_variant(value)) {
+                        s.$field = value;
+                    }
+                },
+            },
+        }
+    };
+    // Of one type of mesh.
+    ($type:ident, $field:ident, $kind:expr, $default:literal) => {
+        field!(@ "Mesh", Mesh, $field, $kind, $default, mesh => match mesh {
+            Mesh::$type(m) => Some(m),
+            _ => None,
+        })
+    };
+    ($access:ident $section:literal, $field:ident, $kind:expr, $default:literal) => {
+        field!(@ $section, $access, $field, $kind, $default, settings => Some(settings))
+    };
+}
+
+const VEC3: Property3DKind = Property3DKind::Vec3 { step: 0.1 };
+const LENGTH: Property3DKind = float(0.0, 1e6, 0.1);
+const ENERGY: Property3DKind = float(0.0, 1000.0, 0.1);
+const MESH: Property3DKind = Property3DKind::Resource(ResourceKind3D::Mesh);
+const MATERIAL: Property3DKind = Property3DKind::Resource(ResourceKind3D::Material);
+
+/// How often something is cut, at most 1024 times.
+const fn count(min: i64) -> Property3DKind {
+    Property3DKind::Int { min, max: 1024 }
+}
+
+const RESOURCES: &[ResourceType3D] = &[
+    ResourceType3D {
+        name: "BoxMesh",
+        of: ResourceKind3D::Mesh,
+        properties: &[
+            field!(Box, size, VEC3, "(1, 1, 1)"),
+            field!(Box, subdivide_width, count(0), "0"),
+            field!(Box, subdivide_height, count(0), "0"),
+            field!(Box, subdivide_depth, count(0), "0"),
+            field!(Box, material, MATERIAL, ""),
+        ],
+        since: 3,
+        #[cfg(feature = "scene")]
+        new: || Resource3D::Mesh(crate::BoxMesh::default().into()),
+    },
+    ResourceType3D {
+        name: "SphereMesh",
+        of: ResourceKind3D::Mesh,
+        properties: &[
+            field!(Sphere, radius, LENGTH, "0.5"),
+            field!(Sphere, height, LENGTH, "1"),
+            field!(Sphere, radial_segments, count(4), "64"),
+            field!(Sphere, rings, count(1), "32"),
+            field!(Sphere, is_hemisphere, Property3DKind::Bool, "false"),
+            field!(Sphere, material, MATERIAL, ""),
+        ],
+        since: 3,
+        #[cfg(feature = "scene")]
+        new: || Resource3D::Mesh(crate::SphereMesh::default().into()),
+    },
+    ResourceType3D {
+        name: "PlaneMesh",
+        of: ResourceKind3D::Mesh,
+        properties: &[
+            field!(Plane, size, Property3DKind::Vec2 { step: 0.1 }, "(2, 2)"),
+            field!(Plane, subdivide_width, count(0), "0"),
+            field!(Plane, subdivide_depth, count(0), "0"),
+            field!(Plane, center_offset, VEC3, "(0, 0, 0)"),
+            field!(Plane, orientation, ORIENTATION, "\"face_y\""),
+            field!(Plane, material, MATERIAL, ""),
+        ],
+        since: 3,
+        #[cfg(feature = "scene")]
+        new: || Resource3D::Mesh(crate::PlaneMesh::default().into()),
+    },
+    ResourceType3D {
+        name: "CylinderMesh",
+        of: ResourceKind3D::Mesh,
+        properties: &[
+            field!(Cylinder, top_radius, LENGTH, "0.5"),
+            field!(Cylinder, bottom_radius, LENGTH, "0.5"),
+            field!(Cylinder, height, LENGTH, "2"),
+            field!(Cylinder, radial_segments, count(4), "64"),
+            field!(Cylinder, rings, count(0), "4"),
+            field!(Cylinder, cap_top, Property3DKind::Bool, "true"),
+            field!(Cylinder, cap_bottom, Property3DKind::Bool, "true"),
+            field!(Cylinder, material, MATERIAL, ""),
+        ],
+        since: 3,
+        #[cfg(feature = "scene")]
+        new: || Resource3D::Mesh(crate::CylinderMesh::default().into()),
+    },
+    ResourceType3D {
+        name: "CapsuleMesh",
+        of: ResourceKind3D::Mesh,
+        properties: &[
+            field!(Capsule, radius, LENGTH, "0.5"),
+            field!(Capsule, height, LENGTH, "2"),
+            field!(Capsule, radial_segments, count(4), "64"),
+            field!(Capsule, rings, count(0), "8"),
+            field!(Capsule, material, MATERIAL, ""),
+        ],
+        since: 3,
+        #[cfg(feature = "scene")]
+        new: || Resource3D::Mesh(crate::CapsuleMesh::default().into()),
+    },
+    ResourceType3D {
+        name: "StandardMaterial3D",
+        of: ResourceKind3D::Material,
+        properties: &[
+            field!(Material "Material", albedo_color, Property3DKind::Color, "\"#ffffff\""),
+            field!(Material "Material", albedo_texture, Property3DKind::Texture, ""),
+            field!(Material "Material", shading_mode, SHADING_MODE, "\"per_pixel\""),
+            field!(Material "Material", transparency, TRANSPARENCY, "\"disabled\""),
+            field!(Material "Material", cull_mode, CULL_MODE, "\"back\""),
+            field!(Material "Material", texture_filter, TEXTURE_FILTER, "\"linear_with_mipmaps\""),
+            field!(Material "Material", uv1_scale, VEC3, "(1, 1, 1)"),
+            field!(Material "Material", uv1_offset, VEC3, "(0, 0, 0)"),
+            field!(Material "Material", vertex_color_use_as_albedo, Property3DKind::Bool, "false"),
+        ],
+        since: 3,
+        #[cfg(feature = "scene")]
+        new: || Resource3D::Material(StandardMaterial3D::default()),
+    },
+];
+
 const TYPES: &[NodeType3D] = &[
     NodeType3D {
         name: "Node3D",
@@ -294,6 +627,55 @@ const TYPES: &[NodeType3D] = &[
         #[cfg(feature = "scene")]
         new: || NodeKind::Camera3D(Camera3D::default()),
     },
+    NodeType3D {
+        name: "MeshInstance3D",
+        properties: &[
+            POSITION,
+            ROTATION_DEGREES,
+            ROTATION,
+            QUATERNION,
+            SCALE,
+            field!(MeshInstance "Mesh", mesh, MESH, ""),
+            field!(MeshInstance "Mesh", material_override, MATERIAL, ""),
+        ],
+        since: 3,
+        #[cfg(feature = "scene")]
+        new: || NodeKind::MeshInstance3D(MeshInstance3D::default()),
+    },
+    NodeType3D {
+        name: "DirectionalLight3D",
+        properties: &[
+            POSITION,
+            ROTATION_DEGREES,
+            ROTATION,
+            QUATERNION,
+            SCALE,
+            field!(Light "Light", light_color, Property3DKind::Color, "\"#ffffff\""),
+            field!(Light "Light", light_energy, ENERGY, "1"),
+        ],
+        since: 3,
+        #[cfg(feature = "scene")]
+        new: || NodeKind::DirectionalLight3D(DirectionalLight3D::default()),
+    },
+    NodeType3D {
+        name: "WorldEnvironment",
+        properties: &[
+            field!(Environment "Background", background_mode, BACKGROUND_MODE, "\"clear_color\""),
+            field!(Environment "Background", background_color, Property3DKind::Color, "\"#000000\""),
+            field!(
+                Environment "Ambient Light", ambient_light_source, AMBIENT_LIGHT_SOURCE,
+                "\"background\""
+            ),
+            field!(
+                Environment "Ambient Light", ambient_light_color, Property3DKind::Color,
+                "\"#000000\""
+            ),
+            field!(Environment "Ambient Light", ambient_light_energy, ENERGY, "1"),
+        ],
+        since: 3,
+        #[cfg(feature = "scene")]
+        new: || NodeKind::WorldEnvironment(Box::default()),
+    },
 ];
 
 /// The name of a property of 3D nodes, maybe of one number of it: `"fov"`,
@@ -332,11 +714,19 @@ impl PropertyPath3D {
             .map(|p| Self { name: p.name, part })
     }
 
-    /// Whether tweens and animations can change it: numbers and rotations.
+    /// Whether tweens and animations can change it: numbers, rotations and
+    /// colors.
     pub(crate) fn is_animatable(self) -> bool {
-        use Property3DKind::{Float, Quat, Vec3};
+        use Property3DKind::{Color, Float, Quat, Vec3};
         let mut named = TYPES.iter().filter_map(|t| t.property(self.name));
-        named.any(|p| matches!(p.kind, Float { .. } | Vec3 { .. } | Quat))
+        named.any(|p| matches!(p.kind, Float { .. } | Vec3 { .. } | Quat | Color))
+    }
+
+    /// Whether three and four numbers in a file are a color.
+    #[cfg(feature = "scene")]
+    pub(crate) fn is_color(self) -> bool {
+        let mut named = TYPES.iter().filter_map(|t| t.property(self.name));
+        named.any(|p| p.kind == Property3DKind::Color)
     }
 
     /// The property of a node of this kind.
@@ -354,12 +744,15 @@ impl Property3D {
         match (self.access, kind) {
             (Access::Place { get, .. }, _) => get(place),
             (Access::Camera { get, .. }, NodeKind::Camera3D(c)) => get(c),
-            // Only cameras have these.
-            (Access::Camera { .. }, _) => Variant::Nil,
+            (Access::MeshInstance { get, .. }, NodeKind::MeshInstance3D(m)) => get(m),
+            (Access::Light { get, .. }, NodeKind::DirectionalLight3D(l)) => get(l),
+            (Access::Environment { get, .. }, NodeKind::WorldEnvironment(e)) => get(e),
+            // Only one type of node has these, or none.
+            _ => Variant::Nil,
         }
     }
 
-    fn accept(&self, value: &Variant) -> Result<Variant, String> {
+    pub(crate) fn accept(&self, value: &Variant) -> Result<Variant, String> {
         self.kind.accept(value).ok_or_else(|| {
             let hint = match (self.name, value) {
                 ("rotation" | "rotation_degrees", Variant::Quat(_)) => {
@@ -386,9 +779,66 @@ pub(crate) fn set_from_file(node: &mut Node, name: &str, value: &Variant) -> Res
             set(node.transform_3d.get_or_insert_default(), &value);
         }
         (Access::Camera { set, .. }, NodeKind::Camera3D(c)) => set(c, &value),
-        (Access::Camera { .. }, _) => {}
+        (Access::MeshInstance { set, .. }, NodeKind::MeshInstance3D(m)) => set(m, &value),
+        (Access::Light { set, .. }, NodeKind::DirectionalLight3D(l)) => set(l, &value),
+        (Access::Environment { set, .. }, NodeKind::WorldEnvironment(e)) => set(e, &value),
+        _ => {}
     }
     Ok(())
+}
+
+#[cfg(feature = "scene")]
+impl ResourceType3D {
+    /// A new one with these values, which are of the right kind.
+    pub(crate) fn build(&self, values: &[(&'static Property3D, Variant)]) -> Resource3D {
+        let mut new = (self.new)();
+        for (property, value) in values {
+            match (property.access, &mut new) {
+                (Access::Mesh { set, .. }, Resource3D::Mesh(m)) => set(m, value),
+                (Access::Material { set, .. }, Resource3D::Material(m)) => set(m, value),
+                _ => {}
+            }
+        }
+        new
+    }
+}
+
+#[cfg(feature = "scene")]
+impl Resource3D {
+    /// `None` for one that no scene file can have.
+    pub(crate) fn resource_type(&self) -> Option<&'static ResourceType3D> {
+        resource_type_3d(match self {
+            Self::Mesh(Mesh::Box(_)) => "BoxMesh",
+            Self::Mesh(Mesh::Sphere(_)) => "SphereMesh",
+            Self::Mesh(Mesh::Plane(_)) => "PlaneMesh",
+            Self::Mesh(Mesh::Cylinder(_)) => "CylinderMesh",
+            Self::Mesh(Mesh::Capsule(_)) => "CapsuleMesh",
+            Self::Mesh(Mesh::Array(_)) => return None,
+            Self::Material(_) => "StandardMaterial3D",
+        })
+    }
+
+    fn get(&self, property: &Property3D) -> Variant {
+        match (property.access, self) {
+            (Access::Mesh { get, .. }, Self::Mesh(m)) => get(m),
+            (Access::Material { get, .. }, Self::Material(m)) => get(m),
+            _ => Variant::Nil,
+        }
+    }
+
+    /// The values that a scene file has: those that a new one of its type does
+    /// not have already.
+    pub(crate) fn values_for_file(&self) -> Vec<(&'static str, Variant)> {
+        let Some(resource_type) = self.resource_type() else {
+            return Vec::new();
+        };
+        let new = (resource_type.new)();
+        let values = resource_type.properties.iter().map(|p| {
+            let value = self.get(p);
+            (value != new.get(p)).then_some((p.name, value))
+        });
+        values.flatten().collect()
+    }
 }
 
 /// The properties of a node that a scene file has: those that a new node of its
@@ -427,7 +877,8 @@ impl SceneTree {
     /// A property of a 3D node by the name it has in scene files, such as
     /// `"position"`, `"rotation_degrees"` or `"fov"` (see [`node_types_3d`]).
     /// `:x`, `:y` and `:z` give one number of three: `"position:y"`. `None` if
-    /// the node has no such property.
+    /// the node has no such property. Those of its mesh and its materials are in
+    /// [`Self::meshes`] and [`Self::materials_3d`].
     pub fn property_3d(&self, id: NodeId, name: &str) -> Option<Variant> {
         self.read_3d(id, PropertyPath3D::parse(name)?).ok()
     }
@@ -465,18 +916,18 @@ impl SceneTree {
         })
     }
 
-    /// Whether [`Self::write_3d`] would accept the value.
+    /// The value as [`Self::write_3d`] would write it, or why it does not fit.
     pub(crate) fn check_3d(
         &self,
         id: NodeId,
         path: PropertyPath3D,
         value: &Variant,
-    ) -> Result<(), String> {
+    ) -> Result<Variant, String> {
         let node = self.node(id).ok_or("the node was freed")?;
         let property = path.of(&node.kind)?;
         match path.part {
-            None => property.accept(value).map(|_| ()),
-            Some(_) if value.as_float().is_some() => Ok(()),
+            None => property.accept(value),
+            Some(_) if value.as_float().is_some() => Ok(value.clone()),
             Some(_) => Err(format!("'{path}' takes a number, not {value:?}")),
         }
     }
@@ -487,8 +938,7 @@ impl SceneTree {
         path: PropertyPath3D,
         value: &Variant,
     ) -> Result<(), String> {
-        self.check_3d(id, path, value)?;
-        let mut value = value.clone();
+        let mut value = self.check_3d(id, path, value)?;
         if let Some(i) = path.part {
             let whole = PropertyPath3D { part: None, ..path };
             let mut v = vec3(&self.read_3d(id, whole)?);
@@ -507,6 +957,23 @@ impl SceneTree {
                     set(c, &value);
                 }
             }
+            Access::MeshInstance { set, .. } => {
+                if let Some(m) = self.mesh_instance_3d_mut(id) {
+                    set(m, &value);
+                }
+            }
+            Access::Light { set, .. } => {
+                if let Some(l) = self.directional_light_3d_mut(id) {
+                    set(l, &value);
+                }
+            }
+            Access::Environment { set, .. } => {
+                if let Some(e) = self.environment_mut(id) {
+                    set(e, &value);
+                }
+            }
+            // No node has these.
+            Access::Mesh { .. } | Access::Material { .. } => {}
         }
         Ok(())
     }

@@ -17,6 +17,7 @@ const NOT_PROPERTIES: &[&str] = &[
     "type",
     "instance",
     "properties",
+    "resources",
     "children",
 ];
 

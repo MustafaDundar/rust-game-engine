@@ -202,9 +202,9 @@ impl Moving {
             if !has_position(text, &instances) {
                 let name = instances.type_of(text);
                 let name = name.as_deref().unwrap_or(type_name(text));
-                reason = reason.or(Some(match instances.is_3d(text) {
-                    Some(true) => format!("A {name} is moved with the numbers of its position"),
-                    _ => format!("A {name} has no position"),
+                reason = reason.or(Some(match instances.has_place_3d(text) {
+                    true => format!("A {name} is moved with the numbers of its position"),
+                    false => format!("A {name} has no position"),
                 }));
                 continue;
             }
@@ -331,7 +331,7 @@ pub fn keep_place(
         let Some(node) = scene.node(uid).filter(|_| !same) else {
             continue;
         };
-        if instances.is_3d(node) == Some(true) {
+        if instances.has_place_3d(node) {
             let name = shown_name(node);
             note = Some(format!("{name} keeps its numbers: it is in 3D"));
             continue;

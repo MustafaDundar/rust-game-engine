@@ -124,6 +124,9 @@ pub struct SceneTree {
     /// `Viewport.disable_3d`).
     pub disable_3d: bool,
     pub(crate) drawn_3d: crate::render_3d::Drawn3D,
+    /// The meshes and 3D materials that instances of the same file share.
+    #[cfg(feature = "scene")]
+    pub(crate) resources_of_files: crate::resources_of_files::MadeOfFiles,
     /// Themes for controls (see [`crate::Theme`]).
     pub themes: crate::Themes,
     /// The navigation map built from `NavigationRegion2D` nodes.
@@ -272,6 +275,8 @@ impl SceneTree {
             materials_3d: crate::Materials3D::default(),
             disable_3d: false,
             drawn_3d: Default::default(),
+            #[cfg(feature = "scene")]
+            resources_of_files: Default::default(),
             themes: crate::Themes::default(),
             navigation: crate::NavigationServer::default(),
             default_theme: None,

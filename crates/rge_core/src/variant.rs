@@ -1,6 +1,6 @@
 use glam::{Quat, Vec2, Vec3};
 
-use crate::NodeId;
+use crate::{Color, Material3DId, MeshId, NodeId, TextureId};
 
 /// A dynamically typed value, used for signal arguments (like Godot's `Variant`).
 ///
@@ -18,7 +18,13 @@ pub enum Variant {
     Vec3(Vec3),
     /// A rotation in 3D.
     Quat(Quat),
+    Color(Color),
     Node(NodeId),
+    /// Of [`SceneTree::meshes`](crate::SceneTree::meshes).
+    Mesh(MeshId),
+    /// Of [`SceneTree::materials_3d`](crate::SceneTree::materials_3d).
+    Material3D(Material3DId),
+    Texture(TextureId),
     /// A list of values (e.g. high scores in a `ConfigFile`).
     Array(Vec<Variant>),
 }
@@ -75,6 +81,13 @@ impl Variant {
         }
     }
 
+    pub fn as_color(&self) -> Option<Color> {
+        match self {
+            Variant::Color(v) => Some(*v),
+            _ => None,
+        }
+    }
+
     pub fn as_array(&self) -> Option<&[Variant]> {
         match self {
             Variant::Array(v) => Some(v),
@@ -109,7 +122,11 @@ impl_from!(
     Vec2 => Vec2,
     Vec3 => Vec3,
     Quat => Quat,
+    Color => Color,
     NodeId => Node,
+    MeshId => Mesh,
+    Material3DId => Material3D,
+    TextureId => Texture,
 );
 
 impl<T: Into<Variant>> From<Vec<T>> for Variant {
@@ -138,6 +155,8 @@ mod tests {
             (at.as_vec2(), at.as_quat(), turn.as_vec3()),
             (None, None, None)
         );
+        let red = Variant::from(Color::RED);
+        assert_eq!((red.as_color(), at.as_color()), (Some(Color::RED), None));
         assert!(size_of::<Variant>() <= 32);
     }
 }

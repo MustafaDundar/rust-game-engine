@@ -154,15 +154,20 @@ fn widget(kind: PropertyKind, value: Option<&str>) -> Widget {
 
 /// The same for a property of a 3D node.
 fn widget_3d(kind: Property3DKind, value: Option<&str>) -> Widget {
-    let numbered = |parts| Widget::Numbers {
-        parts,
-        whole: false,
-    };
+    let numbered = |parts, whole| Widget::Numbers { parts, whole };
     let widget = match kind {
         Property3DKind::Bool => Widget::Check,
-        Property3DKind::Float { .. } => numbered(&[""]),
-        Property3DKind::Vec3 { .. } => numbered(&["x", "y", "z"]),
-        Property3DKind::Quat => numbered(&["x", "y", "z", "w"]),
+        Property3DKind::Int { .. } => numbered(&[""], true),
+        Property3DKind::Float { .. } => numbered(&[""], false),
+        Property3DKind::Vec2 { .. } => numbered(&["x", "y"], false),
+        Property3DKind::Vec3 { .. } => numbered(&["x", "y", "z"], false),
+        Property3DKind::Quat => numbered(&["x", "y", "z", "w"], false),
+        Property3DKind::Color => Widget::Color,
+        // The same files as for a sprite.
+        Property3DKind::Texture => match override_info("texture").map(|p| p.kind) {
+            Some(PropertyKind::File(extensions)) => Widget::File(extensions),
+            _ => Widget::Text,
+        },
         Property3DKind::Enum(names) => Widget::Options {
             names,
             quoted: true,

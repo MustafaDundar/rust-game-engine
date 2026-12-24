@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rge::rge_core::{Property3DKind, node_type_3d, node_types_3d};
+use rge::rge_core::{Property3DKind, ResourceKind3D, node_type_3d, node_types_3d};
 use rge::{PackedScene, SceneTree, Vec2};
 use rge_editor::document::{Document, Edit, FieldChange};
 use rge_editor::file::{from_text, open};
@@ -122,12 +122,20 @@ fn every_property_can_be_set_and_taken_away() {
                 Property3DKind::Vec3 { .. } => "(1, -2.5, 3)",
                 Property3DKind::Quat => "(0, 0.6, 0, 0.8)",
                 Property3DKind::Enum(names) => &format!("\"{}\"", names[1]),
+                Property3DKind::Color => "(0.45, 0.1, 0.9)",
+                Property3DKind::Resource(ResourceKind3D::Mesh) => {
+                    "{\"type\": \"SphereMesh\", \"radius\": 2}"
+                }
+                Property3DKind::Resource(ResourceKind3D::Material) => {
+                    "{\"type\": \"StandardMaterial3D\", \"uv1_scale\": (2, 1, 1)}"
+                }
                 other => panic!("{other:?} is not tested"),
             };
+            let format = t.since.max(p.since);
             let field = format!("properties/{}", p.name);
             assert_eq!(set(&mut d, "N", &field, value), [""; 0]);
             let expected = format!(
-                "(format: 2, name: \"A\", children: [(name: \"N\", type: \"{}\", \
+                "(format: {format}, name: \"A\", children: [(name: \"N\", type: \"{}\", \
                  properties: {{\"{}\": {value}}})])",
                 t.name, p.name
             );
@@ -135,7 +143,8 @@ fn every_property_can_be_set_and_taken_away() {
             check(&d);
             // The field goes with its last entry.
             reset(&mut d, "N", &field);
-            assert_eq!(d.scene().print(), format!("(format: 2, {}", &text[1..]));
+            let expected = format!("(format: {format}, {}", &text[1..]);
+            assert_eq!(d.scene().print(), expected);
         }
     }
 }
@@ -288,6 +297,7 @@ fn what_the_engine_would_refuse_is_refused() {
         ("Crate", "properties/fov", "5", "Node3D"),
         ("Bar", "properties/position", "(1, 2, 3)", "ColorRect"),
         ("Player", "properties", "{}", "this way"),
+        ("World", "position", "(1, 2)", "is for 2D nodes"),
         ("World", "format", "3", "this way"),
     ] {
         let message = refused(&mut d, name, field, value);
@@ -478,11 +488,11 @@ fn versions_of_files() {
     assert_eq!(scene.root().desc().format, Some(9));
 
     for text in [
-        "(format: 3, name: \"A\")",
-        "(format: 3, name: \"A\", gravity: 1)",
+        "(format: 4, name: \"A\")",
+        "(format: 4, name: \"A\", gravity: 1)",
     ] {
         let error = from_text(text).err().expect("it is newer");
-        let says = "this scene has format 3; this version of RGE reads up to 2";
+        let says = "this scene has format 4; this version of RGE reads up to 3";
         assert!(error.contains(says), "{error}");
     }
 }

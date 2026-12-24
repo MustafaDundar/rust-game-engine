@@ -306,6 +306,20 @@ fn visit<'a>(
     Ok(())
 }
 
+/// The entries of a map with texts as keys, and where their values are.
+pub(crate) fn map_entries(text: &str) -> Vec<(String, Range<usize>)> {
+    let mut out = Vec::new();
+    // The engine has read it, so there are no errors.
+    let _ = each_value(text, &mut |way, range| {
+        if let [Key::Entry(key)] = way
+            && let Some(key) = unquote(key)
+        {
+            out.push((key, range));
+        }
+    });
+    out
+}
+
 /// Replaces ranges of `text`, given in order.
 pub(crate) fn replace_ranges(text: &str, changes: &[(Range<usize>, String)]) -> String {
     let mut out = String::new();
@@ -422,16 +436,8 @@ impl NodeText {
     /// `properties`, as the file has them.
     pub fn entries(&self, field: &str) -> Vec<(String, &str)> {
         let text = self.field(field).unwrap_or_default();
-        let mut out = Vec::new();
-        // The engine has read it, so there are no errors.
-        let _ = each_value(text, &mut |way, range| {
-            if let [Key::Entry(key)] = way
-                && let Some(key) = unquote(key)
-            {
-                out.push((key, &text[range]));
-            }
-        });
-        out
+        let all = map_entries(text).into_iter();
+        all.map(|(key, range)| (key, &text[range])).collect()
     }
 
     /// The value of an entry of such a field. The last one counts.

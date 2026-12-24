@@ -448,8 +448,7 @@ impl Work<'_> {
                     && self.instances.is_3d(&node) == Some(true)
                     && !has_field(&node, &c.field, &self.instances)
                 {
-                    let name = self.instances.type_of(&node).unwrap_or_default();
-                    return Err(error(format!("is for 2D nodes, and this is a {name}")));
+                    return Err(error(no_place(&node, &self.instances)));
                 }
                 if c.field == "type" && !unquoted_type_exists(v) {
                     return Err(error(format!("there is no node type {v}")));
@@ -794,7 +793,7 @@ fn check_fit(node: &NodeText, instances: &Instances) -> Done {
     };
     let name = instances.type_of(node).unwrap_or_default();
     if let Some(field) = places.filter(|_| is_3d) {
-        return wrong(field, format!("is for 2D nodes, and this is a {name}"));
+        return wrong(field, no_place(node, instances));
     }
     for (key, value) in entries {
         if !is_3d {
@@ -806,6 +805,15 @@ fn check_fit(node: &NodeText, instances: &Instances) -> Done {
         }
     }
     Ok(())
+}
+
+/// Why a node cannot have a field for the 2D place of a node.
+fn no_place(node: &NodeText, instances: &Instances) -> String {
+    let name = instances.type_of(node).unwrap_or_default();
+    match instances.has_place_3d(node) {
+        true => format!("is for 2D nodes, and this is a {name}"),
+        false => format!("is not for a {name}: it has no place"),
+    }
 }
 
 fn unquoted_type_exists(value: &str) -> bool {

@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 
 use rge_core::prelude::*;
 use rge_core::scene_file::{NodeDesc, PropertyValue};
-use rge_core::{PackedScene, SceneError, TweenValue, node_types_3d};
+use rge_core::{
+    PackedScene, Property3DKind, ResourceKind3D, SceneError, TweenValue, node_types_3d,
+    resource_types_3d,
+};
 
 fn parse(text: &str) -> PackedScene {
     PackedScene::parse(text, "").unwrap_or_else(|e| panic!("{e}: {text}"))
@@ -481,27 +484,27 @@ fn what_is_unknown_may_be_newer() {
 
 #[test]
 fn newer_files_are_refused() {
-    let says = "this scene has format 3; this version of RGE reads up to 2";
+    let says = "this scene has format 4; this version of RGE reads up to 3";
     for text in [
-        "(format: 3, name: \"A\")",
-        "(format: 3, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
-        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(3))",
+        "(format: 4, name: \"A\")",
+        "(format: 4, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
+        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(4))",
     ] {
         let message = error(text);
         assert!(message.contains(says), "{message}");
     }
     // Known fields with new values.
-    assert!(error("(format: 3, name: \"A\", position: (1, 2, 3))").contains(says));
+    assert!(error("(format: 4, name: \"A\", position: (1, 2, 3))").contains(says));
     // In the root alone. What else is wrong is said of files that are not newer.
-    let child = parse("(name: \"A\", children: [(name: \"B\", format: 3)])");
+    let child = parse("(name: \"A\", children: [(name: \"B\", format: 4)])");
     load(&child);
-    for text in ["(format: 2, gravity: 3)", "(gravity: 3)", "(format: 2"] {
+    for text in ["(format: 3, gravity: 3)", "(gravity: 3)", "(format: 2"] {
         assert!(!error(text).contains("this scene has"), "{text}");
     }
 
     let dir = std::env::temp_dir().join(format!("rge_newer_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("new.ron"), "(format: 3, name: \"N\", odd: 1)").unwrap();
+    std::fs::write(dir.join("new.ron"), "(format: 4, name: \"N\", odd: 1)").unwrap();
     let scene = PackedScene::parse(
         "(name: \"A\", children: [(name: \"B\", instance: \"new.ron\")])",
         &dir,
@@ -534,6 +537,7 @@ fn scenes_get_the_format_they_need() {
     let since = node_types_3d()
         .iter()
         .flat_map(|t| t.properties.iter().map(|p| p.since).chain([t.since]))
+        .chain(resource_types_3d().iter().map(|t| t.since))
         .max()
         .unwrap();
     parse(&format!("(format: {since})"));
@@ -562,4 +566,907 @@ fn the_shared_scene_plays() {
         panic!("not a ColorRect");
     };
     assert!((color.a - 0.75).abs() < 1e-5, "{color:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Meshes, materials, lights
+// ---------------------------------------------------------------------------
+
+/// A folder with a picture in it, for one test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("rge_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = Self(dir);
+        folder.picture("wood.png");
+        folder
+    }
+
+    fn picture(&self, name: &str) {
+        let image = rge_core::Image {
+            width: 1,
+            height: 1,
+            rgba: vec![200, 150, 100, 255],
+        };
+        image.save_png(self.0.join(name)).unwrap();
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.0.join(name), text).unwrap();
+    }
+
+    fn parse(&self, text: &str) -> PackedScene {
+        PackedScene::parse(text, &self.0).unwrap_or_else(|e| panic!("{e}: {text}"))
+    }
+
+    fn load(&self, name: &str, tree: &mut SceneTree) -> NodeId {
+        let root = tree.root();
+        tree.load_scene(root, self.0.join(name))
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const ROOM: &str = r##"(
+    format: 3,
+    name: "Room", type: "Node3D",
+    resources: {
+        "wood": {"type": "StandardMaterial3D", "albedo_color": "#aa7744", "albedo_texture": "wood.png"},
+        "crate": {"type": "BoxMesh", "size": (1, 1, 1), "material": "#wood"},
+    },
+    children: [
+        (name: "Crate", type: "MeshInstance3D", properties: {"mesh": "#crate", "position": (0, 0.5, 0)}),
+        (name: "Floor", type: "MeshInstance3D", properties: {
+            "mesh": {"type": "PlaneMesh", "size": (20, 20)},
+            "material_override": {"type": "StandardMaterial3D", "albedo_color": "#667755"},
+        }),
+        (name: "Sun", type: "DirectionalLight3D", properties: {"rotation_degrees": (-50, 30, 0)}),
+        (name: "World", type: "WorldEnvironment", properties: {
+            "ambient_light_source": "color", "ambient_light_color": "#404850"},
+         children: [(name: "Below", type: "MeshInstance3D", properties: {"position": (1, 2, 3)})]),
+    ],
+)"##;
+
+fn material_text(tree: &SceneTree, id: Material3DId) -> String {
+    let Some(material) = tree.materials_3d.get(id) else {
+        return "none".to_owned();
+    };
+    let picture = tree.textures.path_of(material.albedo_texture);
+    let mut material = material.clone();
+    material.albedo_texture = TextureId::WHITE;
+    format!("{material:?} {picture:?}")
+}
+
+/// What every node below `id` is and shows, by path. The ids of meshes and
+/// materials are numbered in the order in which they come.
+fn shown(tree: &SceneTree, id: NodeId) -> Vec<String> {
+    let (mut meshes, mut materials) = (vec![MeshId::NONE], vec![Material3DId::NONE]);
+    fn number<T: PartialEq + Copy>(known: &mut Vec<T>, id: T) -> usize {
+        known.iter().position(|k| *k == id).unwrap_or_else(|| {
+            known.push(id);
+            known.len() - 1
+        })
+    }
+    let mut out = Vec::new();
+    for (path, local, global, kind) in places(tree, id) {
+        let NodeKind::MeshInstance3D(m) = kind else {
+            out.push(format!("{path} {local:?} {kind:?}"));
+            continue;
+        };
+        let mut mesh = tree.meshes.get(m.mesh).cloned();
+        let own = match &mut mesh {
+            Some(Mesh::Box(m)) => std::mem::take(&mut m.material),
+            Some(Mesh::Sphere(m)) => std::mem::take(&mut m.material),
+            Some(Mesh::Plane(m)) => std::mem::take(&mut m.material),
+            Some(Mesh::Cylinder(m)) => std::mem::take(&mut m.material),
+            Some(Mesh::Capsule(m)) => std::mem::take(&mut m.material),
+            _ => Material3DId::NONE,
+        };
+        let number_of_mesh = number(&mut meshes, m.mesh);
+        let [own, over] = [own, m.material_override].map(|id| {
+            let number = number(&mut materials, id);
+            format!("{number} {}", material_text(tree, id))
+        });
+        let place = (local, global.position);
+        out.push(format!(
+            "{path} {place:?} {number_of_mesh} {mesh:?} own {own} over {over}"
+        ));
+    }
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        out.extend(tree.environment(id).map(|e| format!("{e:?}")));
+        stack.extend(tree.node(id).unwrap().children());
+    }
+    out
+}
+
+fn mesh_of(tree: &SceneTree, path: &str) -> MeshId {
+    let id = tree.get_node(path).unwrap_or_else(|| panic!("{path}"));
+    tree.mesh_instance_3d(id).unwrap().mesh
+}
+
+fn override_of(tree: &SceneTree, path: &str) -> Material3DId {
+    let id = tree.get_node(path).unwrap_or_else(|| panic!("{path}"));
+    tree.mesh_instance_3d(id).unwrap().material_override
+}
+
+/// The material of a box or a plane.
+fn material_in(tree: &SceneTree, mesh: MeshId) -> Material3DId {
+    match tree.meshes.get(mesh) {
+        Some(Mesh::Box(m)) => m.material,
+        Some(Mesh::Plane(m)) => m.material,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn meshes_and_materials_survive_saving() {
+    let folder = Folder::new("room");
+    let scene = folder.parse(ROOM);
+    let (tree, id) = load(&scene);
+    let mesh = mesh_of(&tree, "Room/Crate");
+    let wood = tree.materials_3d.get(material_in(&tree, mesh)).unwrap();
+    assert_eq!(wood.albedo_color, Color::hex(0xaa7744));
+    assert_eq!(
+        tree.textures.path_of(wood.albedo_texture),
+        Some(&*folder.0.join("wood.png"))
+    );
+    let Some(Mesh::Plane(floor)) = tree.meshes.get(mesh_of(&tree, "Room/Floor")) else {
+        panic!("no plane");
+    };
+    assert_eq!(floor.size, vec2(20.0, 20.0));
+    // A `WorldEnvironment` has no place that its children go along with.
+    let below = tree.get_node("Room/World/Below").unwrap();
+    assert_eq!(tree.global_position_3d(below), vec3(1.0, 2.0, 3.0));
+
+    let packed = PackedScene::pack(&tree, id, &folder.0).unwrap();
+    let text = packed.to_ron().unwrap();
+    for expected in [
+        "format: 3",
+        "\"wood\": {",
+        "\"albedo_texture\": \"wood.png\"",
+        "\"material\": \"#wood\"",
+        "\"mesh\": \"#crate\"",
+        "\"albedo_color\": \"#667755\"",
+        "\"ambient_light_color\": \"#404850\"",
+    ] {
+        assert!(text.contains(expected), "{expected} in {text}");
+    }
+    // The size is the default, and what one node uses has no name.
+    assert!(!text.contains("(1.0, 1.0, 1.0)"), "{text}");
+    assert_eq!(packed.root.resources.len(), 2);
+    for text in [text.clone(), scene.to_ron().unwrap()] {
+        let again = folder.parse(&text);
+        let (new_tree, new_id) = load(&again);
+        assert_eq!(shown(&tree, id), shown(&new_tree, new_id));
+    }
+    let (new_tree, new_id) = load(&folder.parse(&text));
+    let again = PackedScene::pack(&new_tree, new_id, &folder.0).unwrap();
+    assert_eq!(again.to_ron().unwrap(), text);
+}
+
+/// Each property of each type: the default of the table is that of a new one,
+/// and another value is saved and loaded.
+#[test]
+fn every_property_of_a_resource_is_saved() {
+    let folder = Folder::new("every");
+    let scene = |fields: &str, of| {
+        let property = match of {
+            ResourceKind3D::Mesh => "mesh",
+            _ => "material_override",
+        };
+        folder.parse(&format!(
+            "(name: \"M\", type: \"MeshInstance3D\", properties: {{\"{property}\": {{{fields}}}}})"
+        ))
+    };
+    for t in resource_types_3d() {
+        let plain = scene(&format!("\"type\": \"{}\"", t.name), t.of);
+        let (plain_tree, plain_id) = load(&plain);
+        let plain = shown(&plain_tree, plain_id);
+        for p in t.properties {
+            let other: Vec<String> = match p.kind {
+                Property3DKind::Bool => vec![(p.default != "true").to_string()],
+                Property3DKind::Float { min, max, .. } => vec![min.to_string(), max.to_string()],
+                Property3DKind::Int { min, max } => vec![min.to_string(), max.to_string()],
+                Property3DKind::Vec2 { .. } => vec!["(0.25, 0.1)".into()],
+                Property3DKind::Vec3 { .. } => vec!["(0.25, 0.1, -3)".into()],
+                Property3DKind::Color => vec!["(0.45, 0.1, 0.9)".into(), "\"#01020304\"".into()],
+                Property3DKind::Enum(names) => names.iter().map(|n| format!("\"{n}\"")).collect(),
+                Property3DKind::Texture => vec!["\"wood.png\"".into()],
+                Property3DKind::Resource(_) => {
+                    vec!["{\"type\": \"StandardMaterial3D\", \"uv1_scale\": (3, 2, 1)}".into()]
+                }
+                other => panic!("{other:?} is not tested"),
+            };
+            for value in other.iter().map(|v| &**v).chain([p.default]) {
+                if value.is_empty() {
+                    continue;
+                }
+                let text = format!("\"type\": \"{}\", \"{}\": {value}", t.name, p.name);
+                let (tree, id) = load(&scene(&text, t.of));
+                assert_eq!(
+                    shown(&tree, id) == plain,
+                    value == p.default,
+                    "{} {}: {value}",
+                    t.name,
+                    p.name
+                );
+                let packed = PackedScene::pack(&tree, id, &folder.0).unwrap();
+                let saved = packed.to_ron().unwrap();
+                assert_eq!(
+                    saved.contains(&format!("\"{}\"", p.name)),
+                    value != p.default
+                );
+                let (again, new) = load(&folder.parse(&saved));
+                assert_eq!(shown(&tree, id), shown(&again, new), "{saved}");
+            }
+        }
+    }
+}
+
+#[test]
+fn errors_say_what_is_wrong_with_a_resource() {
+    let hint = "or the scene was made with a newer RGE";
+    let material = r#"{"type": "StandardMaterial3D"}"#;
+    let mesh = |value: &str| format!("\"mesh\": {value}");
+    let cases = [
+        (
+            mesh("\"wood\""),
+            "'mesh': write \"#name\" or {\"type\": ...}",
+            false,
+        ),
+        (mesh("\"crate.glb#Mesh\""), "'mesh': write \"#name\"", false),
+        (mesh("3"), "'mesh': write \"#name\"", false),
+        (
+            mesh("\"#Wood\""),
+            "'mesh': there is no \"Wood\" in the 'resources'",
+            false,
+        ),
+        (mesh("\"#\""), "'mesh': there is no \"\"", false),
+        (mesh("{}"), "'mesh': it needs a \"type\"", false),
+        (mesh("{\"type\": 3}"), "'mesh': it needs a \"type\"", false),
+        (
+            mesh("{\"type\": \"Cube\"}"),
+            "'mesh': unknown type 'Cube'",
+            true,
+        ),
+        (
+            mesh(material),
+            "'mesh': a StandardMaterial3D is no mesh",
+            false,
+        ),
+        (mesh("\"#wood\""), "'mesh': '#wood' is no mesh", false),
+        (
+            "\"material_override\": {\"type\": \"BoxMesh\"}".into(),
+            "'material_override': a BoxMesh is no material",
+            false,
+        ),
+        (
+            "\"material_override\": \"#crate\"".into(),
+            "'material_override': '#crate' is no material",
+            false,
+        ),
+        (
+            mesh("{\"type\": \"BoxMesh\", \"radius\": 3}"),
+            "'mesh': a BoxMesh has no property 'radius'",
+            true,
+        ),
+        (
+            mesh("{\"type\": \"BoxMesh\", \"size\": 3}"),
+            "'mesh': 'size' takes three numbers",
+            false,
+        ),
+        (
+            mesh("{\"type\": \"SphereMesh\", \"rings\": 3.5}"),
+            "'mesh': 'rings' takes a whole number",
+            false,
+        ),
+        (
+            mesh("{\"type\": \"PlaneMesh\", \"orientation\": \"up\"}"),
+            "'mesh': 'orientation' takes \"face_x\" or",
+            false,
+        ),
+        (
+            mesh("{\"type\": \"PlaneMesh\", \"size\": {\"x\": 3}}"),
+            "'mesh': 'size' does not take a map",
+            false,
+        ),
+        (
+            mesh("{\"type\": \"BoxMesh\", \"material\": \"#crate\"}"),
+            "'mesh': 'material': '#crate' is no material",
+            false,
+        ),
+        (
+            mesh(
+                "{\"type\": \"BoxMesh\", \"material\": {\"type\": \"StandardMaterial3D\", \"albedo_color\": \"red\"}}",
+            ),
+            "'mesh': 'material': 'albedo_color' takes a color such as",
+            false,
+        ),
+        (
+            mesh(
+                "{\"type\": \"BoxMesh\", \"material\": {\"type\": \"StandardMaterial3D\", \"albedo_texture\": 3}}",
+            ),
+            "'mesh': 'material': 'albedo_texture': write the path",
+            false,
+        ),
+        (
+            mesh("\"#odd\""),
+            "'mesh': '#odd': a BoxMesh has no property 'colour'",
+            true,
+        ),
+        (
+            "\"position\": {\"type\": \"BoxMesh\"}".into(),
+            "'position' does not take a map",
+            false,
+        ),
+        (
+            "\"meshes\": {\"type\": \"BoxMesh\"}".into(),
+            "no property 'meshes'",
+            true,
+        ),
+    ];
+    let resources = r#""wood": {"type": "StandardMaterial3D"}, "crate": {"type": "BoxMesh"},
+        "odd": {"type": "BoxMesh", "colour": 3}"#;
+    for (property, says, may_be_newer) in cases {
+        for format in ["", "format: 3, "] {
+            let text = format!(
+                "({format}name: \"Top\", resources: {{{resources}}}, children: [
+                    (name: \"Odd\", type: \"MeshInstance3D\", properties: {{{property}, \"scale\": (1, 1, 2)}})])"
+            );
+            let message = error(&text);
+            assert!(message.starts_with("Odd: "), "{message}");
+            assert!(message.contains(says), "{message}");
+            let is_newer = may_be_newer && !format.is_empty();
+            assert_eq!(message.contains(hint), is_newer, "{message}");
+            // The node stays, with all else that it has.
+            let scene = parse_there(&text).unwrap();
+            let mut tree = SceneTree::new();
+            let (node, problems) = scene.instantiate_lenient(&mut tree);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert_eq!(problems[0].path, [0]);
+            tree.add_child(tree.root(), node);
+            let odd = tree.get_node("Top/Odd").unwrap();
+            assert_eq!(tree.transform_3d(odd).unwrap().scale.z, 2.0);
+            assert_eq!(override_of(&tree, "Top/Odd"), Material3DId::NONE);
+        }
+    }
+
+    // A picture that is not there, told once for all who use it.
+    let user = |i| {
+        format!(
+            "(name: \"N{i}\", type: \"MeshInstance3D\", properties: {{\"material_override\": \"#wood\"}})"
+        )
+    };
+    let scene = parse(&format!(
+        "(name: \"Top\", resources: {{\"wood\": {{\"type\": \"StandardMaterial3D\", \"albedo_texture\": \"gone.png\", \"albedo_color\": \"#ff0000\"}}}},
+          children: [{}, {}])",
+        user(0),
+        user(1)
+    ));
+    let strict = scene.instantiate(&mut SceneTree::new()).err().unwrap();
+    assert!(matches!(strict, SceneError::Asset { .. }), "{strict}");
+    let mut tree = SceneTree::new();
+    let (node, problems) = scene.instantiate_lenient(&mut tree);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    tree.add_child(tree.root(), node);
+    let wood = override_of(&tree, "Top/N1");
+    assert_eq!(wood, override_of(&tree, "Top/N0"));
+    let wood = tree.materials_3d.get(wood).unwrap();
+    assert_eq!(wood.albedo_color, Color::RED);
+
+    for (text, says) in [
+        (
+            "(name: \"Odd\", resources: {\"a/b\": {\"type\": \"BoxMesh\"}})",
+            "'a/b' cannot be a name",
+        ),
+        (
+            "(name: \"Odd\", resources: {\"\": {\"type\": \"BoxMesh\"}})",
+            "'' cannot be a name",
+        ),
+        (
+            "(name: \"Top\", children: [(name: \"Odd\", resources: {\"a\": {\"type\": \"BoxMesh\"}})])",
+            "'resources' belong into the root",
+        ),
+        (
+            "(name: \"Odd\", type: \"WorldEnvironment\", position: (1, 2))",
+            "a WorldEnvironment cannot use 'position': it has no place",
+        ),
+        (
+            "(name: \"Odd\", type: \"WorldEnvironment\", properties: {\"position\": (1, 2, 3)})",
+            "a WorldEnvironment has no property 'position'",
+        ),
+        (
+            "(name: \"Odd\", type: \"Node2D\", properties: {\"mesh\": \"#a\"})",
+            "'properties' are for 3D nodes",
+        ),
+    ] {
+        let message = error(text);
+        assert!(message.starts_with("Odd: "), "{message}");
+        assert!(message.contains(says), "{message}");
+    }
+}
+
+#[test]
+fn scenes_with_meshes_need_format_3() {
+    let format = |text: &str| parse(&parse(text).to_ron().unwrap()).root.format;
+    for (text, expected) in [
+        ("(type: \"MeshInstance3D\")", Some(3)),
+        ("(children: [(type: \"DirectionalLight3D\")])", Some(3)),
+        ("(type: \"WorldEnvironment\")", Some(3)),
+        ("(resources: {\"a\": {\"type\": \"BoxMesh\"}})", Some(3)),
+        ("(resources: {\"a\": {}})", Some(3)),
+        (
+            "(instance: \"b.ron\", properties: {\"mesh\": \"#a\"})",
+            Some(3),
+        ),
+        (
+            "(instance: \"b.ron\", properties: {\"scale\": (1, 1, 2)})",
+            Some(2),
+        ),
+        ("(type: \"Camera3D\")", Some(2)),
+        ("(type: \"Label\", text: \"a\")", None),
+    ] {
+        assert_eq!(format(text), expected, "{text}");
+    }
+    // What needs no more is written as it always was.
+    let (tree, id) = load(&mixed());
+    let text = PackedScene::pack(&tree, id, scenes()).unwrap().to_ron();
+    let text = text.unwrap();
+    assert!(text.starts_with("(\n    format: 2,\n    name:"), "{text}");
+    let same = PackedScene::parse(&text, scenes()).unwrap();
+    assert_eq!(same.to_ron().unwrap(), text);
+}
+
+#[test]
+fn dependencies_are_found_inside_resources() {
+    let text = r##"(name: "A", resources: {
+            "wood": {"type": "StandardMaterial3D", "albedo_texture": "wood.png"},
+            "crate": {"type": "BoxMesh", "material": {"type": "StandardMaterial3D", "albedo_texture": "in/crate.png"}},
+        }, children: [
+            (name: "B", type: "MeshInstance3D", properties: {
+                "mesh": {"type": "BoxMesh", "material": {"type": "StandardMaterial3D", "albedo_texture": "b.png"}},
+                "material_override": {"type": "StandardMaterial3D", "albedo_texture": "c.png", "shading_mode": "unshaded"},
+            }),
+            (name: "C", instance: "gone.ron", properties: {
+                "material_override": {"type": "StandardMaterial3D", "albedo_texture": "d.png"},
+            }),
+        ])"##;
+    let found = PackedScene::parse(text, "base").unwrap().dependencies();
+    let files = [
+        "b.png",
+        "c.png",
+        "d.png",
+        "gone.ron",
+        "in/crate.png",
+        "wood.png",
+    ];
+    assert_eq!(found, files.map(|f| Path::new("base").join(f)));
+}
+
+const ENEMY: &str = r##"(format: 3, name: "Enemy", type: "Node3D",
+    resources: {"red": {"type": "StandardMaterial3D", "albedo_color": "#ff0000"}},
+    children: [
+        (name: "Body", type: "MeshInstance3D", properties: {"mesh": {"type": "BoxMesh", "material": "#red"}}),
+        (name: "Head", type: "MeshInstance3D", properties: {"mesh": {"type": "BoxMesh", "material": "#red"}}),
+    ])"##;
+
+#[test]
+fn instances_of_a_file_share_their_resources() {
+    let folder = Folder::new("share");
+    folder.write("enemy.ron", ENEMY);
+    folder.write("copy.ron", ENEMY);
+    let mut tree = SceneTree::new();
+    let enemy = |tree: &mut SceneTree, file: &str, name: &str| {
+        let id = folder.load(file, tree);
+        tree.node_mut(id).unwrap().name = name.to_owned();
+        let path = |part: &str| format!("{name}/{part}");
+        let [body, head] = ["Body", "Head"].map(|p| mesh_of(tree, &path(p)));
+        // Two places of one file with the same text are two meshes, with one
+        // material.
+        assert_ne!(body, head);
+        assert_eq!(material_in(tree, body), material_in(tree, head));
+        (body, head)
+    };
+    let first = enemy(&mut tree, "enemy.ron", "A");
+    assert_eq!(enemy(&mut tree, "enemy.ron", "B"), first);
+    // The same file by another way.
+    std::fs::create_dir_all(folder.0.join("in")).unwrap();
+    assert_eq!(enemy(&mut tree, "in/../enemy.ron", "C"), first);
+    // Another file with the same text.
+    let copy = enemy(&mut tree, "copy.ron", "D");
+    assert!(copy.0 != first.0 && copy.1 != first.1);
+    assert_ne!(material_in(&tree, copy.0), material_in(&tree, first.0));
+
+    // A text that was parsed, and what was packed, shares with itself alone.
+    let [one, two] = [(); 2].map(|_| folder.parse(ENEMY));
+    let packed = PackedScene::pack(&tree, tree.get_node("A").unwrap(), &folder.0).unwrap();
+    let mut seen = vec![first.0, copy.0];
+    for scene in [&one, &two, &packed] {
+        let [a, b, c] = [scene, scene, &scene.clone()].map(|scene| {
+            let root = tree.root();
+            let id = tree.instantiate_scene(root, scene).unwrap();
+            let body = tree.get_node_from(id, "Body").unwrap();
+            tree.mesh_instance_3d(body).unwrap().mesh
+        });
+        assert!(a == b && b == c, "{a:?} {b:?} {c:?}");
+        assert!(!seen.contains(&a));
+        seen.push(a);
+    }
+
+    // An edited description is another mesh; older nodes keep theirs. What was
+    // not edited is still shared.
+    let edited = ENEMY.replacen("\"BoxMesh\"", "\"BoxMesh\", \"size\": (2, 2, 2)", 1);
+    folder.write("enemy.ron", &edited);
+    let new = enemy(&mut tree, "enemy.ron", "E");
+    assert!(new.0 != first.0 && new.1 == first.1);
+    assert_eq!(mesh_of(&tree, "A/Body"), first.0);
+
+    // One made in code shares in one build only.
+    let mut desc = one.root.clone();
+    desc.origin = Default::default();
+    let made = PackedScene {
+        root: desc,
+        base_dir: folder.0.clone(),
+    };
+    let [a, b] = [(); 2].map(|_| {
+        let root = tree.root();
+        let id = tree.instantiate_scene(root, &made).unwrap();
+        let get = |part| {
+            let id = tree.get_node_from(id, part).unwrap();
+            tree.mesh_instance_3d(id).unwrap().mesh
+        };
+        let (body, head) = (get("Body"), get("Head"));
+        assert_eq!(material_in(&tree, body), material_in(&tree, head));
+        body
+    });
+    assert_ne!(a, b);
+}
+
+/// Where a mesh is in its file counts, not where the file is used.
+#[test]
+fn places_are_those_in_the_file_itself() {
+    let folder = Folder::new("places");
+    folder.write("enemy.ron", ENEMY);
+    folder.write(
+        "level.ron",
+        r##"(format: 3, name: "Level", resources: {
+                "red": {"type": "StandardMaterial3D", "albedo_color": "#0000ff"},
+                "ball": {"type": "SphereMesh"},
+            }, children: [
+                (name: "A", instance: "enemy.ron"),
+                (name: "B", instance: "enemy.ron", children: [
+                    (name: "Hat", type: "MeshInstance3D", properties: {"material_override": "#red"}),
+                ]),
+                (name: "C", instance: "body.ron", properties: {"mesh": "#ball", "material_override": "#red"}),
+                (name: "D", instance: "body.ron"),
+            ])"##,
+    );
+    folder.write(
+        "body.ron",
+        r##"(format: 3, name: "Body", type: "MeshInstance3D",
+             resources: {"red": {"type": "StandardMaterial3D", "albedo_color": "#ff0000"}},
+             properties: {"mesh": {"type": "BoxMesh"}, "material_override": "#red"})"##,
+    );
+    let mut tree = SceneTree::new();
+    folder.load("level.ron", &mut tree);
+    let [a, a2] = ["Body", "Head"].map(|p| mesh_of(&tree, &format!("Level/A/{p}")));
+    let [b, b2] = ["Body", "Head"].map(|p| mesh_of(&tree, &format!("Level/B/{p}")));
+    assert!(a == b && a2 == b2 && a != a2);
+    // `#red` is that of the file in which it is written.
+    let color = |id| tree.materials_3d.get(id).unwrap().albedo_color;
+    assert_eq!(color(material_in(&tree, a)), Color::RED);
+    let blue = override_of(&tree, "Level/B/Hat");
+    assert_eq!(color(blue), Color::BLUE);
+    assert_eq!(override_of(&tree, "Level/C"), blue);
+    assert_eq!(color(override_of(&tree, "Level/D")), Color::RED);
+    let ball = tree.meshes.get(mesh_of(&tree, "Level/C"));
+    assert!(matches!(ball, Some(Mesh::Sphere(_))), "{ball:?}");
+}
+
+#[test]
+fn what_code_changed_is_shared_while_it_is_shown() {
+    let folder = Folder::new("changed");
+    folder.write("enemy.ron", ENEMY);
+    let mut tree = SceneTree::new();
+    let color = |tree: &SceneTree, id: NodeId| {
+        let body = tree.get_node_from(id, "Body").unwrap();
+        let mesh = tree.mesh_instance_3d(body).unwrap().mesh;
+        let Some(Mesh::Box(b)) = tree.meshes.get(mesh) else {
+            panic!("no box");
+        };
+        let material = tree.materials_3d.get(b.material).unwrap();
+        (b.size.x, material.albedo_color)
+    };
+    let first = folder.load("enemy.ron", &mut tree);
+    let mesh = mesh_of(&tree, "Enemy/Body");
+    let red = material_in(&tree, mesh);
+    tree.materials_3d.get_mut(red).unwrap().albedo_color = Color::GREEN;
+    let second = folder.load("enemy.ron", &mut tree);
+    assert_eq!(color(&tree, second), (1.0, Color::GREEN));
+    if let Some(Mesh::Box(b)) = tree.meshes.get_mut(mesh) {
+        b.size = vec3(5.0, 5.0, 5.0);
+    }
+    let third = folder.load("enemy.ron", &mut tree);
+    assert_eq!(color(&tree, third), (5.0, Color::GREEN));
+
+    // All gone, or about to go: as in the file again.
+    for id in [first, second, third] {
+        tree.queue_free(id);
+    }
+    let fourth = folder.load("enemy.ron", &mut tree);
+    assert_eq!(color(&tree, fourth), (1.0, Color::RED));
+    assert_eq!(color(&tree, first), (5.0, Color::GREEN));
+    let fifth = folder.load("enemy.ron", &mut tree);
+    assert_eq!(color(&tree, fifth), (1.0, Color::RED));
+    let mesh_in = |tree: &SceneTree, id| {
+        let body = tree.get_node_from(id, "Body").unwrap();
+        tree.mesh_instance_3d(body).unwrap().mesh
+    };
+    assert_eq!(mesh_in(&tree, fourth), mesh_in(&tree, fifth));
+
+    // What was removed is made again.
+    tree.process_step(0.1);
+    tree.meshes.remove(mesh_in(&tree, fourth));
+    let sixth = folder.load("enemy.ron", &mut tree);
+    assert_eq!(color(&tree, sixth), (1.0, Color::RED));
+
+    // Only what is inside of the mesh was changed.
+    let red = material_in(&tree, mesh_in(&tree, sixth));
+    tree.materials_3d.get_mut(red).unwrap().albedo_color = Color::BLUE;
+    for id in [fourth, fifth, sixth] {
+        tree.queue_free(id);
+    }
+    let seventh = folder.load("enemy.ron", &mut tree);
+    assert_eq!(color(&tree, seventh), (1.0, Color::RED));
+}
+
+#[test]
+fn unused_resources_of_files_are_removed() {
+    let folder = Folder::new("unused");
+    folder.write("enemy.ron", ENEMY);
+    let mut tree = SceneTree::new();
+    let by_code = tree.meshes.add(BoxMesh::default());
+    let first = folder.load("enemy.ron", &mut tree);
+    let (body, head) = (mesh_of(&tree, "Enemy/Body"), mesh_of(&tree, "Enemy/Head"));
+    let red = material_in(&tree, body);
+    assert_eq!(tree.remove_unused_resources_3d(), 0);
+    let node = tree.get_node_from(first, "Head").unwrap();
+    tree.queue_free(node);
+    assert_eq!(tree.remove_unused_resources_3d(), 1);
+    assert!(tree.meshes.get(head).is_none() && tree.meshes.get(body).is_some());
+    tree.queue_free(first);
+    assert_eq!(tree.remove_unused_resources_3d(), 2);
+    assert!(tree.materials_3d.get(red).is_none() && tree.meshes.get(by_code).is_some());
+    tree.process_step(0.1);
+    folder.load("enemy.ron", &mut tree);
+    assert_ne!(mesh_of(&tree, "Enemy/Body"), body);
+    let red = material_in(&tree, mesh_of(&tree, "Enemy/Body"));
+    assert!(tree.materials_3d.get(red).is_some());
+}
+
+/// What is shared stays shared, under a name of its own.
+#[test]
+fn saved_resources_have_names_of_their_own() {
+    let mut tree = SceneTree::new();
+    let folder = Folder::new("names");
+    // Two files with the same names, and one of them has a name that would be
+    // the first choice for another.
+    let file = |color: &str, name: &str| {
+        format!(
+            r##"(format: 3, name: "File", type: "MeshInstance3D", resources: {{
+                "red": {{"type": "StandardMaterial3D", "albedo_color": "{color}"}},
+                "{name}": {{"type": "BoxMesh", "material": "#red"}},
+            }}, properties: {{"mesh": "#{name}"}})"##
+        )
+    };
+    folder.write("a.ron", &file("#ff0000", "BoxMesh"));
+    folder.write("b.ron", &file("#00ff00", "box"));
+    let level = tree.add_child(tree.root(), Node::node3d("Level"));
+    // In code: a material for two meshes, and a mesh for two nodes.
+    let glass = tree.materials_3d.add(StandardMaterial3D {
+        transparency: rge_core::Transparency::Alpha,
+        ..Default::default()
+    });
+    let small = tree.meshes.add(BoxMesh {
+        size: Vec3::splat(0.5),
+        material: glass,
+        ..Default::default()
+    });
+    let ball = tree.meshes.add(SphereMesh {
+        material: glass,
+        ..Default::default()
+    });
+    let once = tree.meshes.add(CapsuleMesh::default());
+    for (name, mesh) in [("S1", small), ("S2", small), ("Ball", ball), ("Once", once)] {
+        tree.add_child(level, Node::mesh_instance_3d(name, mesh));
+    }
+    for (file, name) in [("a.ron", "A"), ("b.ron", "B")] {
+        let scene = PackedScene::load(folder.0.join(file)).unwrap();
+        let id = tree.instantiate_scene(level, &scene).unwrap();
+        tree.node_mut(id).unwrap().name = name.to_owned();
+    }
+    let packed = PackedScene::pack(&tree, level, &folder.0).unwrap();
+    let names: Vec<&String> = packed.root.resources.keys().collect();
+    assert_eq!(
+        names,
+        [
+            "BoxMesh",
+            "BoxMesh2",
+            "StandardMaterial3D",
+            "box",
+            "red",
+            "red2"
+        ]
+    );
+    let of = |i: usize| match &packed.root.children[i].properties["mesh"] {
+        PropertyValue::Str(name) => name.clone(),
+        PropertyValue::Map(map) => format!("{:?}", map["type"]),
+        other => panic!("{other:?}"),
+    };
+    let shown_as: Vec<String> = (0..6).map(of).collect();
+    assert_eq!(
+        shown_as,
+        [
+            "#BoxMesh2",
+            "#BoxMesh2",
+            "Str(\"SphereMesh\")",
+            "Str(\"CapsuleMesh\")",
+            "#BoxMesh",
+            "#box"
+        ]
+    );
+    let text = packed.to_ron().unwrap();
+    let (again, id) = load(&folder.parse(&text));
+    assert_eq!(shown(&tree, level), shown(&again, id));
+    let text_again = PackedScene::pack(&again, id, &folder.0).unwrap().to_ron();
+    assert_eq!(text_again.unwrap(), text);
+}
+
+/// What cannot be saved is left out, and the rest stays.
+#[test]
+fn meshes_from_code_are_left_out() {
+    let mut tree = SceneTree::new();
+    let picture = tree.textures.create_rgba(1, 1, vec![255; 4], true);
+    let painted = tree.materials_3d.add(StandardMaterial3D {
+        albedo_texture: picture,
+        albedo_color: Color::rgb(0.45, 0.1, 0.9),
+        ..Default::default()
+    });
+    let sail = tree.meshes.add(ArrayMesh::default());
+    let removed = tree.meshes.add(BoxMesh::default());
+    tree.meshes.remove(removed);
+    let top = tree.add_child(tree.root(), Node::node3d("Top"));
+    let sail = Node::mesh_instance_3d("Sail", sail).with_material_override(painted);
+    tree.add_child(top, sail);
+    tree.add_child(top, Node::mesh_instance_3d("Gone", removed));
+    let packed = PackedScene::pack(&tree, top, "").unwrap();
+    assert!(packed.root.resources.is_empty());
+    let [sail, gone] = &packed.root.children[..] else {
+        panic!("two children");
+    };
+    assert!(gone.properties.is_empty());
+    let PropertyValue::Map(map) = &sail.properties["material_override"] else {
+        panic!("no map");
+    };
+    assert_eq!(sail.properties.len(), 1);
+    assert_eq!(
+        map["albedo_color"],
+        PropertyValue::Quat((0.45, 0.1, 0.9, 1.0))
+    );
+    assert_eq!(map.len(), 2);
+    load(&parse(&packed.to_ron().unwrap()));
+}
+
+/// A color that no text can have goes through files, tracks and tweens.
+#[test]
+fn colors_stay_colors() {
+    let purple = Color::rgb(0.45, 0.1, 0.9);
+    let text = r##"(name: "Top", type: "Node3D", children: [
+        (name: "Sun", type: "DirectionalLight3D", properties: {"light_color": (0.45, 0.1, 0.9)}),
+        (name: "Shape", type: "MeshInstance3D", properties: {"material_override":
+            {"type": "StandardMaterial3D", "albedo_color": (0.45, 0.1, 0.9, 0.25)}}),
+        (name: "World", type: "WorldEnvironment"),
+        (name: "Player", type: "AnimationPlayer", root_node: "..", autoplay: "a", library: {"a": (length: 1, tracks: [
+            (path: "Sun:light_color", keys: [(0, (0.45, 0.1, 0.9)), (1, (0, 0.5, 1, 0.5))]),
+            (path: "World:background_color", keys: [(0, "#000000"), (1, "#ffffff")]),
+            (path: "World:ambient_light_energy", keys: [(0, 1), (1, 3)]),
+        ])}),
+    ])"##;
+    let again = saved(&parse(text));
+    assert!(
+        again.contains("\"light_color\": (0.45, 0.1, 0.9, 1.0)"),
+        "{again}"
+    );
+    for text in [text, &again] {
+        let (mut tree, id) = load(&parse(text));
+        let get = |path: &str| tree.get_node_from(id, path).unwrap();
+        let (sun, world) = (get("Sun"), get("World"));
+        let color = |tree: &SceneTree| tree.directional_light_3d(sun).unwrap().light_color;
+        assert_eq!(color(&tree), purple);
+        let shape = override_of(&tree, "Top/Shape");
+        let shape = tree.materials_3d.get(shape).unwrap().albedo_color;
+        assert_eq!(shape, Color::rgba(0.45, 0.1, 0.9, 0.25));
+        tree.directional_light_3d_mut(sun).unwrap().light_color = Color::WHITE;
+        tree.process_step(0.0);
+        assert_eq!(color(&tree), purple, "the first key");
+        tree.process_step(0.5);
+        let half = color(&tree);
+        let expected = purple.lerp(Color::rgba(0.0, 0.5, 1.0, 0.5), 0.5);
+        for (a, b) in [
+            (half.r, expected.r),
+            (half.g, expected.g),
+            (half.b, expected.b),
+            (half.a, expected.a),
+        ] {
+            assert!((a - b).abs() < 1e-5, "{half:?} {expected:?}");
+        }
+        let environment = tree.environment(world).unwrap();
+        assert!((environment.ambient_light_energy - 2.0).abs() < 1e-5);
+        assert!((environment.background_color.g - 0.5).abs() < 1e-5);
+    }
+
+    let mut tree = SceneTree::new();
+    let sun = Node::directional_light_3d("Sun", DirectionalLight3D::default());
+    let sun = tree.add_child(tree.root(), sun);
+    let world = tree.add_child(
+        tree.root(),
+        Node::world_environment("World", Environment::default()),
+    );
+    tree.create_tween(sun)
+        .tween_property(sun, "light_color", purple, 1.0)
+        .parallel()
+        .tween_property(sun, "light_energy", 3.0, 1.0)
+        .parallel()
+        .tween_property(world, "ambient_light_color", Color::RED, 1.0);
+    tree.process_step(0.5);
+    let light = *tree.directional_light_3d(sun).unwrap();
+    assert!((light.light_color.g - 0.55).abs() < 1e-5, "{light:?}");
+    assert!((light.light_energy - 2.0).abs() < 1e-5, "{light:?}");
+    tree.process_step(0.5);
+    let light = *tree.directional_light_3d(sun).unwrap();
+    assert!((light.light_color.r - 0.45).abs() < 1e-6, "{light:?}");
+    let environment = tree.environment(world).unwrap();
+    assert_eq!(environment.ambient_light_color, Color::RED);
+    // Of the wrong kind: nothing starts.
+    let tweens = |tree: &mut SceneTree, property: &str, to: TweenValue| {
+        tree.create_tween(sun)
+            .tween_property(sun, property, to, 1.0);
+        tree.process_step(0.5);
+        *tree.directional_light_3d(sun).unwrap()
+    };
+    assert_eq!(tweens(&mut tree, "light_color", Vec3::ONE.into()), light);
+    assert_eq!(tweens(&mut tree, "light_energy", Color::RED.into()), light);
+}
+
+/// A material and a sprite with the same picture: it is loaded once, and looks
+/// the same in 2D whoever came first.
+#[test]
+fn pictures_are_shared_with_2d() {
+    let folder = Folder::new("picture");
+    let sprite = r#"(name: "S", type: "Sprite2D", texture: "wood.png")"#;
+    let shape = r#"(name: "M", type: "MeshInstance3D", properties: {"material_override": {"type": "StandardMaterial3D", "albedo_texture": "wood.png"}})"#;
+    let uploads = [[sprite, shape], [shape, sprite]].map(|children| {
+        let text = format!("(name: \"Top\", children: [{}])", children.join(", "));
+        let (mut tree, _) = load(&folder.parse(&text));
+        let material = tree.materials_3d.get(override_of(&tree, "Top/M")).unwrap();
+        let picture = material.albedo_texture;
+        let sprite = tree.get_node("Top/S").unwrap();
+        let NodeKind::Sprite2D { texture, .. } = tree.node(sprite).unwrap().kind else {
+            panic!("no sprite");
+        };
+        assert_eq!(texture, picture);
+        let uploads = tree.textures.take_pending();
+        let of_picture: Vec<_> = uploads.into_iter().filter(|u| u.id == picture).collect();
+        assert_eq!(of_picture.len(), 1);
+        of_picture.into_iter().map(|u| (u.pixelated, u.rgba)).next()
+    });
+    assert_eq!(uploads[0], uploads[1]);
 }

@@ -192,11 +192,18 @@ impl Instances {
         Some(root.type_name.clone())
     }
 
-    /// Whether a node is a 3D node. `None`: nobody knows its type.
+    /// Whether a node has the `properties` of a 3D node. `None`: nobody knows its
+    /// type.
     pub(crate) fn is_3d(&self, node: &NodeText) -> Option<bool> {
         let name = self.type_of(node)?;
         node_type(&name)?;
         Some(node_type_3d(&name).is_some())
+    }
+
+    /// Whether a node has a place in the 3D world. A `WorldEnvironment` has none.
+    pub(crate) fn has_place_3d(&self, node: &NodeText) -> bool {
+        let info = self.type_of(node).and_then(|t| node_type_3d(&t));
+        info.is_some_and(|t| t.property("position").is_some())
     }
 
     /// Whether a node is laid out by containers.

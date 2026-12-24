@@ -21,6 +21,9 @@ pub(crate) struct Entry<T> {
     pub version: u64,
     /// It was made for a node from a scene file, not by code.
     pub from_file: bool,
+    /// The name in the `resources` of that file. Empty without one.
+    #[cfg(feature = "scene")]
+    pub name: String,
 }
 
 #[derive(Debug)]
@@ -53,6 +56,8 @@ impl<T> Registry<T> {
             value,
             version: self.change(),
             from_file: false,
+            #[cfg(feature = "scene")]
+            name: String::new(),
         };
         self.last += 1;
         self.entries.insert(self.last, entry);
@@ -124,7 +129,10 @@ impl SceneTree {
         for mesh in self.meshes.all.entries.values() {
             materials.extend(mesh.value.mesh.materials().iter().map(|m| m.0));
         }
-        removed + self.materials_3d.all.remove_unused(&materials)
+        let removed = removed + self.materials_3d.all.remove_unused(&materials);
+        #[cfg(feature = "scene")]
+        self.forget_removed_resources();
+        removed
     }
 }
 
