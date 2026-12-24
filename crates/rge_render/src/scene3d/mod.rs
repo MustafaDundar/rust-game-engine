@@ -321,6 +321,11 @@ impl Renderer {
             }
             pipelines.meshes.push((look, made));
         }
+        if has_changed {
+            // Before anything is uploaded: wgpu compares each buffer that goes
+            // with all new ones, which takes long after a change of level.
+            canvas.forget(world);
+        }
         let mut errors = Vec::new();
         // There may also be another texture behind a known id.
         if has_changed || canvas.generation != self.last_generation {
@@ -334,7 +339,6 @@ impl Renderer {
             canvas.generation = self.last_generation;
         }
         if has_changed {
-            canvas.forget(world);
             canvas.write_places(&self.device, &self.queue, world);
         }
         canvas.ensure_depth(&self.device, size);
