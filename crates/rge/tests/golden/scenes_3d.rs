@@ -4,8 +4,8 @@
 //!
 //! Two drivers have to agree on them, so textures have soft contrast (where a
 //! hard edge falls is decided by the last bits), and what the nearest sampler
-//! scales up has a whole number as its scale. Mipmaps have a scene of their own to
-//! come, so none are asked for here.
+//! scales up has a whole number as its scale. Mipmaps have a scene of their own;
+//! the others ask for none.
 
 use rge::AppConfig;
 use rge::prelude::*;
@@ -23,7 +23,7 @@ pub struct Scene3D {
 }
 
 /// All of them. `tools/web_golden.mjs` finds their names here.
-pub const SCENES: [Scene3D; 4] = [
+pub const SCENES: [Scene3D; 5] = [
     Scene3D {
         name: "solids_3d",
         config: plain,
@@ -47,6 +47,12 @@ pub const SCENES: [Scene3D; 4] = [
         config: plain,
         setup: picture,
         size: (400, 240),
+    },
+    Scene3D {
+        name: "mipmaps_3d",
+        config: plain,
+        setup: mipmaps,
+        size: (480, 320),
     },
 ];
 
@@ -129,11 +135,21 @@ fn glass(color: Color) -> StandardMaterial3D {
 /// first one (upper left) in a third color, so that a turned or mirrored picture
 /// is another one.
 fn checkers(tree: &mut SceneTree, colors: [u32; 3]) -> TextureId {
-    const FIELD: u32 = 8;
+    fields(tree, 8, (8, 8), colors)
+}
+
+/// The same with so many columns and rows of fields of `field` pixels.
+fn fields(
+    tree: &mut SceneTree,
+    field: u32,
+    (columns, rows): (u32, u32),
+    colors: [u32; 3],
+) -> TextureId {
+    let (width, height) = (columns * field, rows * field);
     let mut rgba = Vec::new();
-    for y in 0..8 * FIELD {
-        for x in 0..8 * FIELD {
-            let (column, row) = (x / FIELD, y / FIELD);
+    for y in 0..height {
+        for x in 0..width {
+            let (column, row) = (x / field, y / field);
             let color = match (column < 3 && row < 2, (column + row).is_multiple_of(2)) {
                 (true, _) => colors[2],
                 (_, true) => colors[0],
@@ -142,7 +158,7 @@ fn checkers(tree: &mut SceneTree, colors: [u32; 3]) -> TextureId {
             rgba.extend_from_slice(&[(color >> 16) as u8, (color >> 8) as u8, color as u8, 255]);
         }
     }
-    tree.textures.create_rgba(8 * FIELD, 8 * FIELD, rgba, false)
+    tree.textures.create_rgba(width, height, rgba, false)
 }
 
 /// Four sides and a bottom, each corner with a color. Its top is not over the
@@ -477,5 +493,84 @@ fn picture(tree: &mut SceneTree) {
         Node::label("Caption", "The same", 16.0, Color::WHITE).with_position(vec2(33.0, 24.0)),
     ] {
         tree.add_child(root, node);
+    }
+}
+
+/// Two floors that reach to the horizon, the left one with crisp pixels, and
+/// pictures behind each other. The sides of all textures are no powers of two.
+///
+/// How blurred a texture is on a floor differs from driver to driver, so those
+/// there have very soft contrast. The pictures face the camera and are exactly a
+/// half, a quarter and an eighth as large as their texture: there all agree. So
+/// they do on the one that is twice as large.
+fn mipmaps(tree: &mut SceneTree) {
+    const FOV: f32 = 60.0;
+    let eye = vec3(0.0, 1.7, 5.0);
+    tree.clear_color = Color::hex(0x8fa8c0);
+    camera(tree, FOV, eye, eye - Vec3::Z);
+    let root = tree.root();
+    let tiles = fields(tree, 20, (10, 6), [0xa29a86, 0x9a927e, 0xa29482]);
+    // Its fields are not whole pixels in any of the smaller copies.
+    let fine = fields(tree, 5, (40, 24), [0xe0d0a0, 0x705840, 0x4070b0]);
+    let mut textured = |albedo_texture, texture_filter, uv: Vec2| {
+        tree.materials_3d.add(StandardMaterial3D {
+            albedo_texture,
+            texture_filter,
+            uv1_scale: uv.extend(1.0),
+            ..unshaded(Color::WHITE)
+        })
+    };
+    use TextureFilter3D::{LinearWithMipmaps, Nearest, NearestWithMipmaps};
+    let crisp = textured(tiles, NearestWithMipmaps, vec2(100.0, 200.0));
+    let smooth = textured(tiles, LinearWithMipmaps, vec2(100.0, 200.0));
+    let picture = textured(fine, LinearWithMipmaps, Vec2::ONE);
+    let crisp_picture = textured(fine, NearestWithMipmaps, Vec2::ONE);
+    let near_picture = textured(fine, NearestWithMipmaps, Vec2::splat(0.5));
+    let side = textured(tiles, Nearest, vec2(3.0, 2.0));
+    if let Some(m) = tree.materials_3d.get_mut(side) {
+        m.albedo_color = Color::hex(0xb0d8ff);
+    }
+
+    let half = tree.meshes.add(PlaneMesh {
+        size: vec2(200.0, 400.0),
+        ..Default::default()
+    });
+    let square = tree.meshes.add(PlaneMesh {
+        size: Vec2::ONE,
+        orientation: PlaneOrientation::FaceZ,
+        ..Default::default()
+    });
+    let cube = tree.meshes.add(BoxMesh::default());
+    // From the pixels that it covers to where it is, `depth` metres away.
+    let place = |x: f32, y: f32, size: Vec2, depth: f32| {
+        let pixel = depth * (FOV / 2.0).to_radians().tan() / 160.0;
+        let middle = vec2(x, y) + size / 2.0 - vec2(240.0, 160.0);
+        let at = eye + vec3(middle.x, -middle.y, 0.0) * pixel - Vec3::Z * depth;
+        (at, (size * pixel).extend(1.0))
+    };
+    let show = |name: &str, mesh, material| {
+        Node::mesh_instance_3d(name, mesh).with_material_override(material)
+    };
+    for node in [
+        show("Left", half, crisp).with_position_3d(vec3(-100.0, 0.0, 0.0)),
+        show("Right", half, smooth).with_position_3d(vec3(100.0, 0.0, 0.0)),
+        show("Near", cube, side)
+            .with_position_3d(vec3(-1.4, 0.5, 1.6))
+            .with_rotation_degrees_3d(vec3(0.0, 25.0, 0.0)),
+        // The same texture in 2D.
+        Node::sprite("Fine", fine, vec2(200.0, 120.0)).with_position(vec2(360.0, 80.0)),
+    ] {
+        tree.add_child(root, node);
+    }
+    let mut hang = |material, x, y, size, depth| {
+        let (at, size) = place(x, y, size, depth);
+        let node = show("Picture", square, material).with_position_3d(at);
+        tree.add_child(root, node.with_scale_3d(size));
+    };
+    hang(near_picture, 20.0, 20.0, vec2(200.0, 120.0), 3.0);
+    for (material, x) in [(crisp_picture, 20.0), (picture, 260.0)] {
+        hang(material, x, 160.0, vec2(100.0, 60.0), 4.0);
+        hang(material, x + 110.0, 150.0, vec2(50.0, 30.0), 7.0);
+        hang(material, x + 170.0, 145.0, vec2(25.0, 15.0), 12.0);
     }
 }

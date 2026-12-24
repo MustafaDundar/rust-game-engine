@@ -52,8 +52,9 @@ pub enum CullMode3D {
 /// How a texture looks in 3D when its pixels are larger or smaller than those of
 /// the screen. Names as in Godot.
 ///
-/// There are no mipmaps yet: `NearestWithMipmaps` looks like `Nearest`, and
-/// `LinearWithMipmaps` like `Linear`.
+/// Mipmaps are smaller copies of a texture. From afar they look calm where the
+/// others flicker. Pictures of other scenes ([`crate::SceneTree::draw_scene`])
+/// have none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TextureFilter3D {

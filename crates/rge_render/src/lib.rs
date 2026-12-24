@@ -266,6 +266,9 @@ struct GpuTexture {
     /// Another number for each texture that was ever made: what is bound to one
     /// can tell when there is another behind the same id.
     generation: u64,
+    /// Whether it is drawn with crisp pixels in 2D.
+    pixelated: bool,
+    /// For 2D: only of the first level, if 3D made more.
     bind_group: wgpu::BindGroup,
 }
 
@@ -887,6 +890,7 @@ impl Renderer {
             GpuTexture {
                 texture: texture.clone(),
                 generation,
+                pixelated: true,
                 bind_group: target.bind_group,
             },
         );
@@ -1416,7 +1420,10 @@ impl Renderer {
             } else {
                 wgpu::TextureFormat::Rgba8UnormSrgb
             },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            // The source of one with mipmaps, should 3D want some.
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         self.queue.write_texture(
@@ -1442,6 +1449,7 @@ impl Renderer {
             GpuTexture {
                 texture,
                 generation,
+                pixelated: upload.pixelated,
                 bind_group,
             },
         );

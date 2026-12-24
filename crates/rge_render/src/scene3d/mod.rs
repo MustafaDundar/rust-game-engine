@@ -12,8 +12,10 @@ use rge_core::{
 
 use crate::{PipelineParts, Renderer};
 
+mod mips;
 mod resources;
 
+use mips::{MipPipelines, Samplers3D};
 pub(crate) use resources::Canvas3D;
 use resources::{DEPTH_FORMAT, MaterialParts, Place, Vertex};
 
@@ -87,6 +89,8 @@ pub(crate) struct Pipelines3D {
     background: wgpu::RenderPipeline,
     /// Made when they are first needed. There are at most six.
     meshes: Vec<(Look, wgpu::RenderPipeline)>,
+    samplers: Samplers3D,
+    mips: MipPipelines,
 }
 
 /// Whether 3D can be drawn.
@@ -174,6 +178,8 @@ impl Pipelines3D {
             mesh_layout,
             background,
             meshes: Vec::new(),
+            samplers: Samplers3D::new(device),
+            mips: Vec::new(),
         }
     }
 
@@ -318,10 +324,10 @@ impl Renderer {
         let mut errors = Vec::new();
         // There may also be another texture behind a known id.
         if has_changed || canvas.generation != self.last_generation {
+            self.ensure_mipmaps(&mut pipelines.mips, world, &canvas.batches);
             let parts = MaterialParts {
                 layout: &pipelines.material_layout,
-                linear: &self.linear_sampler,
-                nearest: &self.nearest_sampler,
+                samplers: &pipelines.samplers,
                 textures: &self.canvas.textures,
             };
             errors = canvas.upload(&self.device, &self.queue, world, &parts);
@@ -496,6 +502,23 @@ mod tests {
         assert_eq!(draw(&mut tree), Some((0, 1)));
         tree.materials_3d.remove(material);
         assert_eq!(draw(&mut tree), Some((0, 0)));
+    }
+
+    /// Then a texture stays as it is, and 3D goes on.
+    #[test]
+    fn a_gpu_may_refuse_mipmaps() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut make = |source: &str| {
+            let made = renderer.make_mip_pipeline(format, source).is_some();
+            (made, renderer.take_errors())
+        };
+        assert_eq!(make(mips::MIPS_WGSL), (true, Vec::new()));
+        let (made, errors) = make(&mips::MIPS_WGSL.replace("fs_level", "other"));
+        assert!(!made && errors.len() == 1, "{errors:?}");
+        assert!(errors[0].contains("no mipmaps"), "{errors:?}");
     }
 
     /// A GPU that refuses the shader still draws the background and what is 2D.

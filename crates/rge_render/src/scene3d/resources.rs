@@ -11,6 +11,7 @@ use rge_core::{
 };
 use wgpu::util::DeviceExt;
 
+use super::mips::Samplers3D;
 use crate::{GpuTexture, uniform_block};
 
 /// A corner of a triangle. Layout must match `mesh.wgsl`.
@@ -146,15 +147,14 @@ struct GpuMaterial {
     block: wgpu::Buffer,
     /// The texture and the filter that `group` is made of. Whoever puts another
     /// texture behind the same id gives it another generation.
-    look: (u64, bool),
+    look: (u64, TextureFilter3D),
     group: wgpu::BindGroup,
 }
 
 /// What the renderer has for materials of any scene.
 pub(crate) struct MaterialParts<'a> {
     pub layout: &'a wgpu::BindGroupLayout,
-    pub linear: &'a wgpu::Sampler,
-    pub nearest: &'a wgpu::Sampler,
+    pub samplers: &'a Samplers3D,
     pub textures: &'a HashMap<TextureId, GpuTexture>,
 }
 
@@ -322,11 +322,7 @@ impl Canvas3D {
         let texture = parts.textures.get(&material.albedo_texture);
         // One that is not there yet is white, as in 2D.
         let texture = texture.unwrap_or_else(|| &parts.textures[&TextureId::WHITE]);
-        let is_nearest = matches!(
-            material.texture_filter,
-            TextureFilter3D::Nearest | TextureFilter3D::NearestWithMipmaps
-        );
-        let look = (texture.generation, is_nearest);
+        let look = (texture.generation, material.texture_filter);
         let known = self.materials.get(&id);
         if known.is_some_and(|m| m.version == *version && m.look == look) {
             return;
@@ -346,11 +342,7 @@ impl Canvas3D {
             }),
         };
         let view = texture.texture.create_view(&Default::default());
-        let sampler = if is_nearest {
-            parts.nearest
-        } else {
-            parts.linear
-        };
+        let sampler = parts.samplers.get(material.texture_filter);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rge 3D material"),
             layout: parts.layout,
