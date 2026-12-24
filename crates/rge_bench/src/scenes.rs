@@ -2,7 +2,7 @@
 //! ones. `tools/godot_bench/scenes.gd` mirrors every number in here.
 
 use rge_core::prelude::*;
-use rge_core::{RayQuery, TileCollision, TileMapLayer, TileSet};
+use rge_core::{AmbientLightSource, RayQuery, TileCollision, TileMapLayer, TileSet};
 
 /// The window all scenes are drawn in.
 pub const WINDOW: Vec2 = vec2(1280.0, 720.0);
@@ -127,6 +127,82 @@ pub fn moving_parent_3d(count: usize) -> SceneTree {
     let root = tree.root();
     tree.add_child(root, parent);
     tree
+}
+
+/// `count` boxes in rows of 100, 2 metres apart around the middle, with one mesh
+/// and four materials, below a sun. `camera` looks at them.
+fn meshes(count: usize, camera: Node, node: impl Fn(usize, Vec3, Node) -> Node) -> SceneTree {
+    let mut tree = empty();
+    let root = tree.root();
+    let environment = Environment {
+        ambient_light_source: AmbientLightSource::Color,
+        ambient_light_color: Color::rgb(0.3, 0.35, 0.4),
+        ..Default::default()
+    };
+    let sun = Node::directional_light_3d("Sun", DirectionalLight3D::default());
+    for node in [
+        camera,
+        sun.with_rotation_degrees_3d(vec3(-50.0, 30.0, 0.0)),
+        Node::world_environment("World", environment),
+    ] {
+        tree.add_child(root, node);
+    }
+    let cube = tree.meshes.add(BoxMesh::default());
+    let materials = [0xd06050, 0x60b070, 0x5080d0, 0xd0b050].map(|color| {
+        tree.materials_3d.add(StandardMaterial3D {
+            albedo_color: Color::hex(color),
+            ..Default::default()
+        })
+    });
+    let rows = count.div_ceil(100);
+    add_grouped_3d(&mut tree, count, |i| {
+        let place = vec3((i % 100) as f32, 0.0, (i / 100) as f32);
+        let at = (place - vec3(99.0, 0.0, rows as f32 - 1.0) / 2.0) * 2.0;
+        let mesh = Node::mesh_instance_3d(format!("M{i}"), cube)
+            .with_material_override(materials[i % 4])
+            .with_position_3d(at);
+        node(i, at, mesh)
+    });
+    tree
+}
+
+/// Sees all of them, from above.
+fn resting_camera() -> Node {
+    Node::camera_3d("Camera", Camera3D::default())
+        .with_position_3d(vec3(0.0, 150.0, 130.0))
+        .with_rotation_degrees_3d(vec3(-55.0, 0.0, 0.0))
+}
+
+/// `count` boxes that do nothing, all seen.
+pub fn meshes_3d(count: usize) -> SceneTree {
+    meshes(count, resting_camera(), |_, _, node| node)
+}
+
+/// Turns by one degree per frame.
+struct Turn;
+
+impl Script for Turn {
+    fn process(&mut self, ctx: &mut Ctx, _delta: f32) {
+        let turn = Quat::from_rotation_y(1f32.to_radians());
+        let rotation = &mut ctx.transform_3d_mut().rotation;
+        *rotation = (turn * *rotation).normalize();
+    }
+}
+
+/// The boxes of [`meshes_3d`], around a camera that turns.
+pub fn meshes_3d_around(count: usize) -> SceneTree {
+    let camera = Node::camera_3d("Camera", Camera3D::default())
+        .with_position_3d(vec3(0.0, 5.0, 0.0))
+        .with_script(Turn);
+    meshes(count, camera, |_, _, node| node)
+}
+
+/// The boxes of [`meshes_3d`], each moved by a script of its own every frame.
+pub fn moving_meshes_3d(count: usize) -> SceneTree {
+    meshes(count, resting_camera(), |i, center, node| {
+        let angle = i as f32;
+        node.with_script(Orbit3D { center, angle })
+    })
 }
 
 /// An empty node that takes a crowd of children.

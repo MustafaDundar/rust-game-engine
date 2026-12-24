@@ -4,6 +4,7 @@
 use rge_bench::scenes;
 use rge_core::prelude::*;
 use rge_core::{Counters, DrawList};
+use rge_render::Renderer;
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -87,6 +88,53 @@ fn nodes_in_3d_idle_or_move() {
     let after = places(&tree, &nodes);
     assert!(after.iter().zip(&before).all(|(a, b)| a != b));
     assert_eq!((c.transforms_updated, c.transforms_walked), (251, 0));
+}
+
+/// At full size, since this is about how many are drawn at once.
+#[test]
+fn meshes_are_drawn_together() {
+    let window = scenes::WINDOW.as_uvec2();
+    let renderer = pollster::block_on(Renderer::new_headless(window.x, window.y, true));
+    let mut renderer = match renderer {
+        Ok(renderer) => renderer,
+        Err(e) => {
+            let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false");
+            assert!(!ci, "no software graphics driver: {e}");
+            eprintln!("SKIPPED, nothing was drawn: {e}");
+            return;
+        }
+    };
+    let mut draw = |tree: &mut SceneTree| {
+        let (counters, list) = play(tree, 1);
+        renderer.render(&list, tree.textures.take_pending());
+        assert!(renderer.take_errors().is_empty());
+        let drawn = (renderer.draw_calls(), renderer.meshes_drawn());
+        (drawn, counters)
+    };
+    let mut tree = scenes::meshes_3d(10_000);
+    let (drawn, _) = draw(&mut tree);
+    assert_eq!(drawn, (4, 10_000));
+    // The second frame has nothing left to do but to walk over the nodes.
+    let (drawn, second) = draw(&mut tree);
+    assert_eq!(drawn, (4, 10_000));
+    assert_eq!(second.transforms_updated, 0);
+    let (drawn, third) = draw(&mut tree);
+    assert_eq!((drawn, third), ((4, 10_000), second));
+
+    let mut tree = scenes::meshes_3d_around(10_000);
+    for _ in 0..3 {
+        let ((draw_calls, meshes), _) = draw(&mut tree);
+        assert!(
+            draw_calls <= 4 && (500..5_000).contains(&meshes),
+            "{meshes}"
+        );
+    }
+
+    let mut tree = scenes::moving_meshes_3d(10_000);
+    // The first frame also places them.
+    assert_eq!(draw(&mut tree).0, (4, 10_000));
+    let (drawn, counters) = draw(&mut tree);
+    assert_eq!((drawn, counters.transforms_updated), ((4, 10_000), 10_000));
 }
 
 #[test]
