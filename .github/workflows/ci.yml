@@ -74,6 +74,24 @@ jobs:
         with:
           name: web-demos
           path: dist/web
+      # What WebGL2 draws must look like the golden images, which Vulkan made.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Draw the 3D golden images in Chrome
+        run: |
+          cargo build -p rge --example web_golden --target wasm32-unknown-unknown
+          wasm-bindgen --target web --no-typescript --out-dir target/web_golden \
+            target/wasm32-unknown-unknown/debug/examples/web_golden.wasm
+          node tools/web_golden.mjs --self-test
+          node tools/web_golden.mjs target/web_golden
+      - name: Upload the pictures of Chrome that differ
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-golden-differences
+          path: target/tmp/web_golden
+          if-no-files-found: ignore
       # Pushes to main publish the demos to GitHub Pages (the gh-pages branch).
       - name: Publish to GitHub Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
