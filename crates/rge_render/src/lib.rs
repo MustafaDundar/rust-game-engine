@@ -9,6 +9,7 @@
 //! image without one (for tests, benchmarks and tools).
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
@@ -20,7 +21,9 @@ use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 mod scene3d;
 mod surface;
 
-use scene3d::{Canvas3D, Support3D, Target3D};
+#[doc(hidden)]
+pub use scene3d::Way3D;
+use scene3d::{Abilities, Canvas3D, LaterError, Support3D, Target3D, Ways3D, plain_background};
 use surface::{NoFrame, SurfaceMaker};
 
 /// Maps the world rectangle `min..max` (y pointing down) to clip space.
@@ -335,6 +338,8 @@ struct PipelineParts<'a> {
     buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
     primitive: wgpu::PrimitiveState,
     depth_stencil: Option<wgpu::DepthStencilState>,
+    /// For each pixel.
+    samples: u32,
     target: wgpu::ColorTargetState,
 }
 
@@ -352,7 +357,10 @@ impl PipelineParts<'_> {
             },
             primitive: self.primitive,
             depth_stencil: self.depth_stencil,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: self.samples,
+                ..Default::default()
+            },
             fragment: Some(wgpu::FragmentState {
                 module: self.module,
                 entry_point: Some(fragment),
@@ -480,6 +488,7 @@ pub struct Renderer {
     linear_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
     support_3d: Support3D,
+    ways_3d: Ways3D,
     /// Of the last texture (see [`GpuTexture::generation`]).
     last_generation: u64,
     /// What the list being drawn uses.
@@ -541,11 +550,10 @@ impl Renderer {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         surface.configure(&device, &config);
-        let info = adapter.get_info();
         let mut renderer = Self::with_device(
             instance,
             Some(surface),
-            info,
+            &adapter,
             device,
             queue,
             config,
@@ -596,8 +604,8 @@ impl Renderer {
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: Vec::new(),
         };
-        let info = adapter.get_info();
-        let mut renderer = Self::with_device(instance, None, info, device, queue, config, format);
+        let mut renderer =
+            Self::with_device(instance, None, &adapter, device, queue, config, format);
         renderer.headless = Some(renderer.create_headless_target());
         Ok(renderer)
     }
@@ -641,12 +649,14 @@ impl Renderer {
     fn with_device(
         instance: wgpu::Instance,
         surface: Option<wgpu::Surface<'static>>,
-        adapter_info: wgpu::AdapterInfo,
+        adapter: &wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
         config: wgpu::SurfaceConfiguration,
         target_format: wgpu::TextureFormat,
     ) -> Self {
+        let adapter_info = adapter.get_info();
+        let ways_3d = Ways3D::new(Abilities::of(adapter, target_format), adapter_info.backend);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rge sprite shader"),
             source: wgpu::ShaderSource::Wgsl(SPRITE_WGSL.into()),
@@ -727,6 +737,7 @@ impl Renderer {
                 buffers: &[Some(Instance::layout())],
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
+                samples: 1,
                 target,
             }
             .make(&device)
@@ -815,6 +826,7 @@ impl Renderer {
             linear_sampler,
             nearest_sampler,
             support_3d: Support3D::default(),
+            ways_3d,
             last_generation: 0,
             canvas,
             views: HashMap::new(),
@@ -861,7 +873,7 @@ impl Renderer {
         }
         let capture = std::mem::take(&mut self.capture);
         let texture = view.texture.clone();
-        self.draw_frame(&v.list, &texture, true);
+        self.draw_frame(&v.list, &texture, Some(v.texture));
         self.capture = capture;
         std::mem::swap(&mut self.canvas, &mut view.canvas);
         self.views.insert(v.texture, view);
@@ -916,6 +928,28 @@ impl Renderer {
         self.meshes_drawn
     }
 
+    /// For tests: draws 3D from now on as if the ways before `first` were not
+    /// there and the GPU refused those in `failing`. Forgets all that was made
+    /// and all that failed.
+    #[doc(hidden)]
+    pub fn test_3d(&mut self, first: Way3D, failing: &[Way3D]) {
+        self.support_3d = Support3D::default();
+        self.ways_3d = self
+            .ways_3d
+            .for_test(self.adapter_info.backend, first, failing);
+        self.canvas.scene_3d = None;
+        for view in self.views.values_mut() {
+            view.canvas.scene_3d = None;
+        }
+    }
+
+    /// For tests: how the last frame of the window (or the image) got its 3D
+    /// scene, if it has one.
+    #[doc(hidden)]
+    pub fn way_3d(&self) -> Option<Way3D> {
+        self.ways_3d.last
+    }
+
     fn next_generation(&mut self) -> u64 {
         self.last_generation += 1;
         self.last_generation
@@ -958,22 +992,37 @@ impl Renderer {
         }
     }
 
-    /// Makes something out of a material's shader, and tells what the GPU has
-    /// against it, which would otherwise stop the program: mistakes only its
-    /// rules know, such as a binding that is not there, and what the compiler of
-    /// its driver refuses. Browsers with WebGPU report them later, in their
+    /// Makes something out of a material's shader, or a large texture, and tells
+    /// what the GPU has against it, which would otherwise stop the program:
+    /// mistakes only its rules know, such as a binding that is not there, what
+    /// the compiler of its driver refuses, and memory that it does not have.
+    /// Browsers with WebGPU report them later, in their
     /// console, and draw nothing.
     fn catching<T>(&self, make: impl FnOnce(&wgpu::Device) -> T) -> (T, Option<wgpu::Error>) {
         if self.adapter_info.backend == wgpu::Backend::BrowserWebGpu {
             return (make(&self.device), None);
         }
+        let (made, later) = self.catching_later(make);
+        (made, ready(later).flatten())
+    }
+
+    /// The same for something that can do without: what is wrong is known at once,
+    /// or in browsers with WebGPU a few frames later.
+    fn catching_later<T>(
+        &self,
+        make: impl FnOnce(&wgpu::Device) -> T,
+    ) -> (T, Pin<Box<dyn LaterError>>) {
         let rules = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let driver = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let made = make(&self.device);
         // The last one goes first.
-        let driver = ready(driver.pop()).flatten();
-        let rules = ready(rules.pop()).flatten();
-        (made, rules.or(driver))
+        let (memory, driver, rules) = (memory.pop(), driver.pop(), rules.pop());
+        let later = async move {
+            let (rules, driver, memory) = (rules.await, driver.await, memory.await);
+            rules.or(driver).or(memory)
+        };
+        (made, Box::pin(later))
     }
 
     /// The module of a material's shader, or what is wrong with it.
@@ -1045,6 +1094,7 @@ impl Renderer {
                 buffers: &[Some(Instance::layout())],
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
+                samples: 1,
                 target: wgpu::ColorTargetState {
                     format: self.target_format,
                     blend: Some(Self::blend_state(blend)),
@@ -1312,8 +1362,11 @@ impl Renderer {
     }
 
     /// Drops the window surface. Call when the app is suspended: Android
-    /// destroys the native window then. GPU resources (textures) are kept.
+    /// destroys the native window then. GPU resources (textures) are kept, but
+    /// not the large ones that only drawing 3D needs: the next frame makes them
+    /// again.
     pub fn suspend(&mut self) {
+        self.ways_3d.drop_targets();
         self.surface = None;
         self.surface_maker = SurfaceMaker::new(None);
     }
@@ -1445,6 +1498,7 @@ impl Renderer {
     pub fn render(&mut self, list: &DrawList, textures: Vec<TextureUpload>) {
         for upload in &textures {
             self.views.remove(&upload.id);
+            self.ways_3d.want(Some(upload.id), None);
             self.upload_texture(upload);
         }
         // Before looking for a frame: there is none while the window is
@@ -1455,26 +1509,28 @@ impl Renderer {
             view_draw_calls += self.draw_calls;
             view_meshes += self.meshes_drawn;
         }
-        self.draw_window(list);
+        let is_drawn = self.draw_window(list);
         self.draw_calls += view_draw_calls;
         self.meshes_drawn += view_meshes;
+        self.ways_3d.end_frame(!is_drawn && !self.is_suspended());
     }
 
-    /// Draws `list` into the window or the headless texture.
-    fn draw_window(&mut self, list: &DrawList) {
+    /// Draws `list` into the window or the headless texture. Returns whether
+    /// there is one to draw into.
+    fn draw_window(&mut self, list: &DrawList) -> bool {
         (self.draw_calls, self.meshes_drawn) = (0, 0);
 
         if let Some(texture) = self.headless.clone() {
-            if let Some(readback) = self.draw_frame(list, &texture, false) {
+            if let Some(readback) = self.draw_frame(list, &texture, None) {
                 self.captured = self.read_frame(readback);
             }
-            return;
+            return true;
         }
         let Some(surface) = &self.surface else {
             if self.surface_maker.is_due(surface::now()) {
                 self.try_surface();
             }
-            return;
+            return false;
         };
         let status = surface.get_current_texture();
         match NoFrame::of(&status) {
@@ -1491,9 +1547,9 @@ impl Renderer {
         let (frame, suboptimal) = match status {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            _ => return,
+            _ => return false,
         };
-        let readback = self.draw_frame(list, &frame.texture, false);
+        let readback = self.draw_frame(list, &frame.texture, None);
         self.queue.present(frame);
         self.surface_maker.drawn();
         // Not before: a frame that is still being drawn would be lost.
@@ -1503,6 +1559,7 @@ impl Renderer {
         if let Some(readback) = readback {
             self.captured = self.read_frame(readback);
         }
+        true
     }
 
     /// Draws one frame like [`Renderer::render`] and returns it as an image.
@@ -1521,14 +1578,16 @@ impl Renderer {
 
     /// Records and submits the passes that draw `list` into `target`: the
     /// window's next frame, the headless texture or, for a scene shown by
-    /// others, its texture. That one has to be `opaque` afterwards: some blend
-    /// modes leave holes in its alpha, which a window ignores.
+    /// others, its texture, which is that of `picture`. That one has to be opaque
+    /// afterwards: some blend modes leave holes in its alpha, which a window
+    /// ignores.
     fn draw_frame(
         &mut self,
         list: &DrawList,
         target: &wgpu::Texture,
-        opaque: bool,
+        picture: Option<TextureId>,
     ) -> Option<Readback> {
+        let opaque = picture.is_some();
         let (mut draw_calls, mut meshes_drawn) = (0, 0);
         let view = target.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.target_format),
@@ -1905,23 +1964,37 @@ impl Renderer {
         // The 3D scene, behind everything 2D and with the background.
         let target_size = render_size.unwrap_or((target.width(), target.height()));
         let scene_3d = list.scene_3d.as_ref();
-        let scene_3d = scene_3d.filter(|s| self.prepare_3d(s, list.time, target_size));
+        self.ways_3d
+            .want(picture, scene_3d.map(|s| (target_size, s.msaa)));
+        let way = scene_3d.and_then(|s| self.prepare_3d(s, list.time, target_size));
+        let scene_3d = scene_3d.filter(|_| way.is_some());
+        if self.canvas.source == 0 {
+            self.ways_3d.last = way;
+            self.ways_3d.log();
+        }
+        let offscreen = self.canvas.offscreen.as_ref();
+        let target_3d = Target3D {
+            view: match render_size {
+                Some(_) => &offscreen.expect("created above").target.view,
+                None => &view,
+            },
+            size: target_size,
+            area: screen_rect,
+            // Without bars.
+            background: scene_3d
+                .filter(|_| render_size.is_some() || !bars)
+                .and_then(plain_background),
+        };
         if let Some(scene) = scene_3d {
-            let offscreen = self.canvas.offscreen.as_ref();
-            let target = Target3D {
-                view: match render_size {
-                    Some(_) => &offscreen.expect("created above").target.view,
-                    None => &view,
-                },
-                size: target_size,
-                area: screen_rect,
-                has_bars: bars && render_size.is_none(),
-            };
-            let drawn = self.draw_3d(&mut encoder, &target, scene);
+            let drawn = self.draw_3d(&mut encoder, &target_3d, scene);
             draw_calls += drawn.draw_calls;
             meshes_drawn = drawn.meshes;
         }
-        let load = |color| match scene_3d {
+        let load = |color| match way {
+            // The game area gets its colors as the first thing of the pass.
+            Some(way) if way.is_float() => {
+                wgpu::LoadOp::Clear(target_3d.background.unwrap_or(black))
+            }
             Some(_) => wgpu::LoadOp::Load,
             None => wgpu::LoadOp::Clear(color),
         };
@@ -1941,6 +2014,9 @@ impl Renderer {
                 &offscreen.target.view,
                 load(clear(background)),
             );
+            if let Some(scene) = scene_3d {
+                self.tonemap_3d(&mut pass, &target_3d, scene);
+            }
             draw_calls += draw_all(&mut pass, full_game, [0, 0]);
             drop(pass);
 
@@ -1956,6 +2032,9 @@ impl Renderer {
         } else {
             let around = if bars { black } else { clear(background) };
             let mut pass = Self::begin_pass_with(&mut encoder, &view, load(around));
+            if let Some(scene) = scene_3d {
+                self.tonemap_3d(&mut pass, &target_3d, scene);
+            }
             pass.set_viewport(rect_min.x, rect_min.y, rect_size.x, rect_size.y, 0.0, 1.0);
             if bars && scene_3d.is_none() {
                 pass.set_pipeline(&self.pipeline);

@@ -12,7 +12,7 @@ use rge_core::{
 };
 use wgpu::util::DeviceExt;
 
-use super::mips::Samplers3D;
+use super::{Way3D, mips::Samplers3D};
 use crate::{GpuTexture, uniform_block};
 
 /// A corner of a triangle. Layout must match `mesh.wgsl`.
@@ -106,16 +106,35 @@ struct MaterialBlock {
 }
 
 impl MaterialBlock {
+    /// Colors that make no sense are black, and other numbers their default.
     fn new(m: &StandardMaterial3D) -> Self {
         let is_unshaded = m.shading_mode == ShadingMode::Unshaded;
         let is_transparent = m.transparency == Transparency::Alpha;
+        let is_crisp = matches!(
+            m.texture_filter,
+            TextureFilter3D::Nearest | TextureFilter3D::NearestWithMipmaps
+        );
         let flags = u32::from(is_unshaded)
             | u32::from(m.vertex_color_use_as_albedo) << 1
-            | u32::from(is_transparent) << 2;
+            | u32::from(is_transparent) << 2
+            | u32::from(is_crisp) << 3;
+        // What is multiplied with it stays finite, and so do linear numbers.
+        let color = |v: f32| match v.is_finite() {
+            true => v.clamp(0.0, 1e4),
+            false => 0.0,
+        };
+        let Color { r, g, b, a } = m.albedo_color;
+        let [r, g, b, a] = [r, g, b, a].map(color);
+        let finite = |v: f32, default| if v.is_finite() { v } else { default };
         let (scale, offset) = (m.uv1_scale, m.uv1_offset);
         Self {
-            albedo: m.albedo_color.to_linear(),
-            uv_scale_offset: [scale.x, scale.y, offset.x, offset.y],
+            albedo: Color::rgba(r, g, b, a).to_linear(),
+            uv_scale_offset: [
+                finite(scale.x, 1.0),
+                finite(scale.y, 1.0),
+                finite(offset.x, 0.0),
+                finite(offset.y, 0.0),
+            ],
             flags: [flags, 0, 0, 0],
         }
     }
@@ -176,8 +195,8 @@ pub(crate) struct Canvas3D {
     places_written: (u32, bool),
     /// How many different instances `batches` draws.
     pub(super) meshes_drawn: u32,
-    /// As large as what is drawn into.
-    depth: Option<((u32, u32), wgpu::TextureView)>,
+    /// The way that `batches` have all their pipelines for.
+    pub(super) way: Option<Way3D>,
 }
 
 pub(super) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -197,7 +216,7 @@ impl Canvas3D {
             places_capacity,
             places_written: (0, true),
             meshes_drawn: 0,
-            depth: None,
+            way: None,
         }
     }
 
@@ -410,33 +429,6 @@ impl Canvas3D {
     pub(super) fn material(&self, id: Material3DId) -> Option<&wgpu::BindGroup> {
         self.materials.get(&id).map(|m| &m.group)
     }
-
-    /// The depth of what is drawn, for a target of this size.
-    pub fn ensure_depth(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        if self.depth.as_ref().is_some_and(|(s, _)| *s == size) {
-            return;
-        }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rge depth"),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        self.depth = Some((size, texture.create_view(&Default::default())));
-    }
-
-    pub(super) fn depth(&self) -> Option<&wgpu::TextureView> {
-        self.depth.as_ref().map(|(_, view)| view)
-    }
 }
 
 #[cfg(test)]
@@ -458,5 +450,6 @@ mod tests {
     fn what_the_gpu_gets_has_no_gaps() {
         assert_eq!((size_of::<Vertex>(), size_of::<Place>()), (32, 48));
         assert_eq!(size_of::<MaterialBlock>(), 48);
+        assert_eq!(size_of::<super::super::Frame3D>(), 256);
     }
 }

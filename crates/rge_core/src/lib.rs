@@ -127,10 +127,13 @@ pub use counters::Counters;
 pub use curve::{Curve2D, CurvePoint, PathFollow};
 pub use debug::DebugOverlay;
 pub use draw2d::{Line2D, LineCap, LineJoint, Polygon2D};
-pub use environment::{AmbientLightSource, BackgroundMode, DirectionalLight3D, Environment};
+pub use environment::{
+    AmbientLightSource, BackgroundMode, DirectionalLight3D, Environment, ToneMapper,
+};
 pub use geometry::{area_centroid_inertia, convex_decompose, is_convex, signed_area2, triangulate};
 pub use glam::{
-    Affine2, Affine3, Affine3A, EulerRot, IVec2, Mat4, Quat, Vec2, Vec3, ivec2, vec2, vec3,
+    Affine2, Affine3, Affine3A, EulerRot, IVec2, Mat4, Quat, Vec2, Vec3, Vec4, ivec2, vec2, vec3,
+    vec4,
 };
 pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
@@ -172,8 +175,8 @@ pub use properties_3d::{
 };
 pub use raycast::{RayCast, RayHit, RayQuery};
 pub use render_3d::{
-    Batch3D, Batches3D, Frustum3D, RenderInstance3D, RenderMesh3D, RenderScene3D, RenderSun3D,
-    RenderWorld3D,
+    Batch3D, Batches3D, Frustum3D, Msaa, RenderInstance3D, RenderMesh3D, RenderScene3D,
+    RenderSun3D, RenderTonemap, RenderWorld3D,
 };
 pub use render_list::{
     CanvasView, DrawItem, DrawList, DrawShape, LightNormal, LightShadow, Lighting, SceneTexture,
@@ -212,11 +215,12 @@ pub mod prelude {
         Camera3D, CameraView3D, CapsuleMesh, Color, ConfigFile, ContentScale, Ctx, CullMode,
         CullMode3D, Curve2D, CylinderMesh, DirectionalLight3D, Ease, Environment, EulerRot, FontId,
         GamepadAxis, GamepadButton, HAlign, IVec2, Input, KeepAspect, Key, LineCap, LineJoint,
-        LoopMode, Mat4, Material3DId, Mesh, MeshId, MeshInstance3D, MeshSurface, MouseButton, Node,
-        NodeId, NodeKind, OneShot, OneShotRequest, PlaneMesh, PlaneOrientation, Projection, Quat,
-        RayHit, RayQuery, Rect2, ScaleMode, SceneTree, Script, ShadingMode, Shape2D, SoundId,
+        LoopMode, Mat4, Material3DId, Mesh, MeshId, MeshInstance3D, MeshSurface, MouseButton, Msaa,
+        Node, NodeId, NodeKind, OneShot, OneShotRequest, PlaneMesh, PlaneOrientation, Projection,
+        Quat, RayHit, RayQuery, Rect2, ScaleMode, SceneTree, Script, ShadingMode, Shape2D, SoundId,
         SphereMesh, StandardMaterial3D, StateMachine, StateMachineTransition, StretchAspect,
-        StretchMode, TextureFilter3D, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D,
-        Transform3D, Transparency, Variant, Vec2, Vec3, ivec2, synth, vec2, vec3,
+        StretchMode, TextureFilter3D, TextureId, ToneMapper, TouchPhase, TouchVisibility, Trans,
+        Transform2D, Transform3D, Transparency, Variant, Vec2, Vec3, Vec4, ivec2, synth, vec2,
+        vec3, vec4,
     };
 }

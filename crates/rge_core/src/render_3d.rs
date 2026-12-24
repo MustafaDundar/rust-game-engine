@@ -14,8 +14,9 @@ use glam::{Affine3A, Mat4, Vec3, Vec3A, Vec4, Vec4Swizzles, vec4};
 use crate::resources_3d::next_version;
 use crate::transforms::Role;
 use crate::{
-    Aabb, AmbientLightSource, BackgroundMode, CameraView3D, Color, Material3DId, MeshData, MeshId,
-    MeshInstance3D, NodeId, SceneTree, StandardMaterial3D, Transparency,
+    Aabb, AmbientLightSource, BackgroundMode, CameraView3D, Color, Environment, Material3DId,
+    MeshData, MeshId, MeshInstance3D, NodeId, SceneTree, StandardMaterial3D, ToneMapper,
+    Transparency,
 };
 
 /// The 3D part of a [`crate::DrawList`]: what the current `Camera3D` sees,
@@ -31,7 +32,79 @@ pub struct RenderScene3D {
     pub sun: Option<RenderSun3D>,
     /// All is drawn as if its material were unshaded.
     pub unshaded: bool,
+    pub msaa: Msaa,
+    pub tonemap: RenderTonemap,
     pub world: Arc<RenderWorld3D>,
+}
+
+/// How smooth the edges of what is 3D are, see [`SceneTree::msaa_3d`] (Godot's
+/// `Viewport.MSAA`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Msaa {
+    /// A pixel shows what is in its middle: edges have steps.
+    Disabled,
+    /// It shows what is at four places in it.
+    #[default]
+    X4,
+}
+
+/// From light to the colors of the screen, as an [`Environment`] wants it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RenderTonemap {
+    pub mode: ToneMapper,
+    pub exposure: f32,
+    /// What the curve needs that is the same for all pixels, for each mode
+    /// something else: see `tonemap.wgsl` in `rge_render`.
+    pub params: [f32; 4],
+}
+
+impl RenderTonemap {
+    /// Numbers outside of their range are moved into it, and those that are not
+    /// finite are the default.
+    pub fn new(e: &Environment) -> Self {
+        let default = Environment::default();
+        let within = |value: f32, default: f32, min: f32, max: f32| match value.is_finite() {
+            true => value.clamp(min, max),
+            false => default,
+        };
+        let white = within(e.tonemap_white, default.tonemap_white, 1.0, 1000.0);
+        let params = match e.tonemap_mode {
+            ToneMapper::Linear => [0.0; 4],
+            ToneMapper::Reinhardt => [white * white, 0.0, 0.0, 0.0],
+            ToneMapper::Filmic => {
+                let x = white;
+                let above = x * (0.88 * x + 0.06) + 0.002;
+                let below = x * (0.88 * x + 0.6) + 0.06;
+                [above / below - 0.01 / 0.3, 0.0, 0.0, 0.0]
+            }
+            ToneMapper::Aces => {
+                let x = 1.8 * white;
+                let above = x * (x + 0.0245786) - 0.000090537;
+                let below = x * (0.983729 * x + 0.432951) + 0.238081;
+                [above / below, 0.0, 0.0, 0.0]
+            }
+            ToneMapper::Agx => {
+                // A curve through middle grey, which stays as it is: one power
+                // below it and a shoulder above, with the same slope there.
+                const GREY: f32 = 0.18;
+                let white = within(e.tonemap_agx_white, default.tonemap_agx_white, 2.0, 1000.0);
+                let contrast = default.tonemap_agx_contrast;
+                let contrast = within(e.tonemap_agx_contrast, contrast, 0.1, 10.0);
+                let power = GREY.powf(contrast);
+                let toe = (1.0 / GREY - 1.0) * power;
+                let slope = contrast * GREY.powf(contrast - 1.0) * toe / (power + toe).powi(2);
+                let shoulder = (white - GREY).powi(2) / (1.0 - GREY) * slope;
+                [contrast, toe, slope, shoulder]
+            }
+        };
+        Self {
+            mode: e.tonemap_mode,
+            exposure: within(e.tonemap_exposure, default.tonemap_exposure, 0.0, 1000.0),
+            params,
+        }
+    }
 }
 
 /// The light of a `DirectionalLight3D`.
@@ -512,15 +585,19 @@ struct Warned {
     camera: bool,
 }
 
-/// Linear. Energies that make no sense are none.
+/// Linear. Energies and colors that make no sense are none.
 fn light(color: Color, energy: f32) -> Vec3 {
-    let energy = if energy.is_finite() {
-        energy.max(0.0)
-    } else {
-        0.0
+    let sane = |v: f32| match v.is_finite() {
+        true => v.max(0.0),
+        false => 0.0,
     };
-    let [r, g, b, _] = color.to_linear();
-    Vec3::new(r, g, b) * energy
+    // Linear numbers of huge ones would be too large for an `f32`.
+    let sane_color = |v: f32| sane(v).min(1e4);
+    let [r, g, b] = [color.r, color.g, color.b].map(sane_color);
+    let [r, g, b, _] = Color::rgb(r, g, b).to_linear();
+    let light = Vec3::new(r, g, b) * sane(energy);
+    // So that sums and products of it stay finite.
+    light.min(Vec3::splat(1e9))
 }
 
 impl SceneTree {
@@ -583,6 +660,10 @@ impl SceneTree {
                 );
             }
         }
+        let tonemap = match environment {
+            Some(e) => RenderTonemap::new(e),
+            None => RenderTonemap::new(&Environment::default()),
+        };
         let world = world.clone();
         self.drawn_3d = drawn;
         Some(RenderScene3D {
@@ -591,6 +672,8 @@ impl SceneTree {
             ambient,
             sun,
             unshaded: self.debug.unshaded,
+            msaa: self.msaa_3d,
+            tonemap,
             world,
         })
     }
