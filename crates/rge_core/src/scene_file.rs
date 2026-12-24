@@ -337,6 +337,10 @@ fn is_no_loop(l: &crate::LoopMode) -> bool {
     *l == crate::LoopMode::None
 }
 
+/// What can be animated, for messages.
+const ANIMATED_2D: &str = "position, position:x, position:y, rotation, scale, modulate, \
+                           modulate:a, progress or progress_ratio";
+
 impl KeyframeAnimationDesc {
     fn to_animation(&self, node: &str) -> Result<crate::Animation, SceneError> {
         let mut anim = crate::Animation::new(self.length).with_loop(self.loop_mode);
@@ -362,9 +366,8 @@ impl KeyframeAnimationDesc {
                 return Err(SceneError::Parse {
                     path: PathBuf::from(node),
                     message: format!(
-                        "track '{}': not an animatable property (use position, position:x, \
-                         position:y, rotation, scale, modulate, modulate:a, progress or progress_ratio, \
-                         or a number or rotation of a 3D node such as position:z, \
+                        "track '{}': not an animatable property (use {ANIMATED_2D}, or a \
+                         number or rotation of a 3D node such as position:z, \
                          rotation_degrees, quaternion or fov)",
                         t.path
                     ),
@@ -1939,7 +1942,9 @@ impl PackedScene {
             has_format: self.root.format.is_some(),
             ..Building::default()
         };
-        build(&self.root, tree, &self.base_dir, &mut state)
+        let node = build(&self.root, tree, &self.base_dir, &mut state)?;
+        check_tracks(&self.root, &node, &mut state)?;
+        Ok(node)
     }
 
     /// Like [`Self::instantiate`], but builds what it can and returns the
@@ -1955,6 +1960,7 @@ impl PackedScene {
         };
         let node = build(&self.root, tree, &self.base_dir, &mut state)
             .expect("problems are noted, not returned");
+        check_tracks(&self.root, &node, &mut state).expect("problems are noted, not returned");
         (node, state.problems.unwrap_or_default())
     }
 
@@ -2034,6 +2040,10 @@ struct Building {
     /// Whether the file being built says which format it has. Then it may be
     /// from an engine that knows more.
     has_format: bool,
+    /// Whether an animation has a track that only a 3D node can have.
+    has_3d_tracks: bool,
+    /// The paths of nodes that stand in for others, as in [`SceneProblem`].
+    stand_ins: Vec<Vec<usize>>,
 }
 
 impl Building {
@@ -2079,6 +2089,9 @@ fn build(
         },
         None => own_node(name, desc, tree, base, state, &mut is_stand_in)?,
     };
+    if is_stand_in {
+        state.stand_ins.push(state.path.clone());
+    }
     let is_3d = node.kind.is_3d();
     if is_3d || !desc.properties.is_empty() {
         apply_properties(desc, &mut node, state, is_stand_in)?;
@@ -2193,7 +2206,10 @@ fn own_node(
     is_stand_in: &mut bool,
 ) -> Result<Node, SceneError> {
     let e = match kind(desc, tree, base) {
-        Ok(kind) => return Ok(Node::new(name, kind)),
+        Ok(kind) => {
+            state.has_3d_tracks |= tracks_in_3d(&kind).next().is_some();
+            return Ok(Node::new(name, kind));
+        }
         Err(e) => e,
     };
     state.report(match e {
@@ -2262,6 +2278,115 @@ fn apply_properties(
         state.report(bad(format!(
             "a {type_name} cannot use '{field}': {instead}"
         )))?;
+    }
+    Ok(())
+}
+
+/// The tracks of a node with animations that only a 3D node can have.
+fn tracks_in_3d(kind: &NodeKind) -> impl Iterator<Item = (&crate::Track, crate::TweenProperty)> {
+    let animations = match kind {
+        NodeKind::AnimationPlayer(p) => Some(&p.animations),
+        NodeKind::AnimationTree(t) => Some(&t.animations),
+        _ => None,
+    };
+    let animations = animations.into_iter().flat_map(|a| a.values());
+    let tracks = animations.flat_map(|a| &a.tracks);
+    tracks.filter_map(|t| match t.kind {
+        crate::TrackKind::Value { property, .. } => {
+            matches!(property, crate::TweenProperty::In3D(_)).then_some((t, property))
+        }
+        _ => None,
+    })
+}
+
+/// Says which tracks lead to a node that does not have what they animate. When
+/// a track is read, its node is not known yet. One that is not in the scene is
+/// for the game to know.
+fn check_tracks(desc: &NodeDesc, root: &Node, state: &mut Building) -> Result<(), SceneError> {
+    if !state.has_3d_tracks {
+        return Ok(());
+    }
+    /// A node with its parent and its first child, as places in the list.
+    struct Listed<'a> {
+        node: &'a Node,
+        parent: Option<usize>,
+        children: usize,
+    }
+    let listed = |node, parent| Listed {
+        node,
+        parent,
+        children: 0,
+    };
+    // One level after the other, so that children follow each other.
+    let mut all = vec![listed(root, None)];
+    let mut i = 0;
+    while i < all.len() {
+        all[i].children = all.len();
+        let node = all[i].node;
+        all.extend(node.children.iter().map(|c| listed(c, Some(i))));
+        i += 1;
+    }
+    let find = |from: usize, path: &str| {
+        let mut at = from;
+        for part in path.split('/') {
+            let children = &all[at].node.children;
+            at = match part {
+                "" | "." => at,
+                ".." => all[at].parent?,
+                name => all[at].children + children.iter().position(|c| c.name == name)?,
+            };
+        }
+        (!path.starts_with('/')).then_some(at)
+    };
+    // Where a node is in the file; for one inside an instance, that of the
+    // instance.
+    let place = |i: usize| {
+        let parents = std::iter::successors(Some(i), |&i| all[i].parent);
+        let mut way: Vec<usize> = parents.collect();
+        let mut at = way.pop();
+        let (mut desc, mut path) = (desc, Vec::new());
+        while let (Some(parent), Some(child)) = (at, way.pop()) {
+            // Those of the instance come first.
+            let inner = all[parent].node.children.len() - desc.children.len();
+            let Some(i) = (child - all[parent].children).checked_sub(inner) else {
+                break;
+            };
+            path.push(i);
+            desc = &desc.children[i];
+            at = Some(child);
+        }
+        path
+    };
+    for (i, listed) in all.iter().enumerate() {
+        let root = match &listed.node.kind {
+            NodeKind::AnimationPlayer(p) => &p.root_node,
+            NodeKind::AnimationTree(t) => &t.root_node,
+            _ => continue,
+        };
+        let Some(root) = find(i, root) else { continue };
+        for (track, property) in tracks_in_3d(&listed.node.kind) {
+            let crate::TweenProperty::In3D(path) = property else {
+                continue;
+            };
+            let Some(target) = find(root, &track.node_path) else {
+                continue;
+            };
+            let kind = &all[target].node.kind;
+            let Err(e) = path.of(kind) else { continue };
+            // Of what is only a stand-in, the properties are not known.
+            if state.stand_ins.contains(&place(target)) {
+                continue;
+            }
+            let instead = match kind.is_3d() {
+                true => String::new(),
+                false => format!(" to animate (use {ANIMATED_2D})"),
+            };
+            state.path = place(i);
+            state.report(SceneError::Parse {
+                path: PathBuf::from(&listed.node.name),
+                message: format!("track '{}:{path}': {e}{instead}", track.node_path),
+            })?;
+        }
     }
     Ok(())
 }

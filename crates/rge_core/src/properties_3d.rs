@@ -340,7 +340,7 @@ impl PropertyPath3D {
     }
 
     /// The property of a node of this kind.
-    fn of(self, kind: &NodeKind) -> Result<&'static Property3D, String> {
+    pub(crate) fn of(self, kind: &NodeKind) -> Result<&'static Property3D, String> {
         let type_name = kind.class_name();
         let property = node_type_3d(type_name).and_then(|t| t.property(self.name));
         property

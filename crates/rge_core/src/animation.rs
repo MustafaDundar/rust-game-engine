@@ -150,6 +150,9 @@ impl Animation {
     /// `"Body:position"`, `"Body:position:y"`, `"Body:rotation"`, `"Body:scale"`,
     /// `"Body:modulate"` or `"Body:modulate:a"` (the same properties tweens animate,
     /// also those of 3D nodes, see [`TweenProperty::In3D`]).
+    ///
+    /// Which node it is is not known here: if it does not have the property, a
+    /// warning says so when the animation plays.
     pub fn value_track<V: Into<TweenValue>>(
         self,
         path: &str,

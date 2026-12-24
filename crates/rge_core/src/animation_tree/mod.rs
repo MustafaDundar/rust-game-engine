@@ -1121,7 +1121,7 @@ struct Contribution {
 pub struct AnimationTree {
     /// The root node, usually a [`StateMachine`] (Godot's `tree_root`).
     pub tree_root: AnimationNode,
-    animations: BTreeMap<String, Animation>,
+    pub(crate) animations: BTreeMap<String, Animation>,
     /// Path (from this node) of an `AnimationPlayer` whose animations and
     /// `root_node` to use instead of this tree's own.
     pub anim_player: Option<String>,
@@ -2483,6 +2483,9 @@ impl SceneTree {
                 });
                 let init = from_reset.or_else(|| self.animated(target, *property));
                 let Some(init) = init else {
+                    if let Err(e) = self.has_animated(target, *property) {
+                        self.warn_not_animated(target, *property, &e);
+                    }
                     map.push(None);
                     continue;
                 };

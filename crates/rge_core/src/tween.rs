@@ -837,19 +837,37 @@ impl SceneTree {
 
     pub(crate) fn set_animated(&mut self, id: NodeId, property: TweenProperty, value: TweenValue) {
         let Some(node) = self.node(id) else { return };
-        let type_name = node.kind.class_name();
-        let result = if self.is_3d(id) {
+        let is_3d = node.kind.is_3d();
+        if !is_3d && !matches!(property, TweenProperty::In3D(_)) {
+            if let Some(n) = self.node_mut(id) {
+                property.set(n, value);
+            }
+            return;
+        }
+        let result = if is_3d {
             let checked = self.check_animated_3d(id, property, value);
             checked.and_then(|(path, value)| self.write_3d(id, path, &value))
-        } else if let TweenProperty::In3D(path) = property {
-            Err(format!("a {type_name} has no property '{path}'"))
         } else {
-            return self.node_mut(id).map_or((), |n| property.set(n, value));
+            self.has_animated(id, property)
         };
-        // Not again in every frame.
-        if let Err(e) = result
-            && self.not_animated.insert((type_name, property))
-        {
+        if let Err(e) = result {
+            self.warn_not_animated(id, property, &e);
+        }
+    }
+
+    /// An error if the node has no such property, for those that only 3D nodes
+    /// can have.
+    pub(crate) fn has_animated(&self, id: NodeId, property: TweenProperty) -> Result<(), String> {
+        match (property, self.node(id)) {
+            (TweenProperty::In3D(path), Some(n)) => path.of(&n.kind).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Not again in every frame: once for each type and property.
+    pub(crate) fn warn_not_animated(&mut self, id: NodeId, property: TweenProperty, e: &str) {
+        let type_name = self.node(id).map_or("", |n| n.kind.class_name());
+        if self.not_animated.insert((type_name, property)) {
             log::warn!("animation: '{}': {e}", self.path_of(id));
         }
     }
@@ -937,9 +955,6 @@ impl SceneTree {
                 relative,
                 start,
             } => {
-                if !self.is_alive(*node) {
-                    return;
-                }
                 if first {
                     *start = from.or_else(|| self.animated(*node, *property));
                 }

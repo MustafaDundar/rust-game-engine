@@ -26,7 +26,7 @@ pub(crate) enum Role {
 }
 
 impl Role {
-    fn of(kind: &NodeKind) -> Self {
+    pub fn of(kind: &NodeKind) -> Self {
         match kind {
             NodeKind::CanvasLayer {
                 follow_safe_area: true,
@@ -162,14 +162,20 @@ pub(crate) struct Transforms {
 impl Transforms {
     /// Whether the stored global transform is not the one for the node as it is.
     pub fn is_pending(&self, slot: u32, node: &NodeData) -> bool {
-        node.role != Role::of(&node.kind)
-            || self.inputs.get(slot as usize) != Some(&Inputs::of(node))
+        self.is_pending_as(Role::of(&node.kind), slot, node)
+    }
+
+    /// The same for a node whose kind has this role.
+    pub fn is_pending_as(&self, role: Role, slot: u32, node: &NodeData) -> bool {
+        node.role != role || self.inputs.get(slot as usize) != Some(&Inputs::of(node))
     }
 
     /// Computes and stores the node's global transform, from the parent's
-    /// (`above`) and the area that the parent has for its children.
+    /// (`above`) and the area that the parent has for its children. `role` is that
+    /// of its kind.
     pub fn place(
         &mut self,
+        role: Role,
         slot: u32,
         node: &mut NodeData,
         above: Affine2,
@@ -185,7 +191,7 @@ impl Transforms {
             self.inputs.resize(i + 1, none);
         }
         self.inputs[i] = Inputs::of(node);
-        node.role = Role::of(&node.kind);
+        node.role = role;
         node.below = node.role.below(area);
         node.global = match node.role {
             Role::Layer | Role::SafeLayer => node.local_affine(areas.whole),

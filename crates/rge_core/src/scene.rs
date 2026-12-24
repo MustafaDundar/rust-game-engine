@@ -948,7 +948,7 @@ impl SceneTree {
     /// at them again.
     fn place_branch(&mut self, top: NodeId, area: Area, areas: Areas, is_update: bool) {
         let place = |tree: &mut Self, id, above, area| {
-            let Some(has_children) = tree.store_place(id, above, area, &areas) else {
+            let Some(has_children) = tree.store_place(id, above, area, &areas, false) else {
                 return 0;
             };
             if has_children {
@@ -981,23 +981,29 @@ impl SceneTree {
         self.totals.add_transforms(placed);
     }
 
-    /// Returns whether the node has children, `None` if it is gone.
+    /// Stores the place of one node. `is_moved`: it is known to be pending.
+    /// Returns whether it has children, `None` if it is gone.
+    ///
+    /// Inline because this is most of what an update does for each node.
+    #[inline(always)]
     fn store_place(
         &mut self,
         id: NodeId,
         above: Affine2,
         area: Area,
         areas: &Areas,
+        is_moved: bool,
     ) -> Option<bool> {
         let slot = self.slots.get_mut(id.index as usize);
         let slot = slot.filter(|s| s.generation == id.generation)?;
         let node = slot.node.as_mut()?;
-        if self.transforms.is_pending(id.index, node) {
+        let (before, after) = (node.role, Role::of(&node.kind));
+        if is_moved || self.transforms.is_pending_as(after, id.index, node) {
             self.touched.add(id.index, MOVED);
         }
-        let before = node.role;
-        self.transforms.place(id.index, node, above, area, areas);
-        let (after, has_children) = (node.role, !node.children.is_empty());
+        self.transforms
+            .place(after, id.index, node, above, area, areas);
+        let has_children = !node.children.is_empty();
         // From `Unknown` to 2D there is nothing to say: such a node was just added
         // or moved, and all 3D nodes below it were noted then.
         if before != after && (before == Role::Spatial3D || after == Role::Spatial3D) {
@@ -1132,7 +1138,7 @@ impl SceneTree {
             let (above, area) =
                 parent.map_or((Affine2::IDENTITY, Area::Whole), |p| (p.global, p.below));
             if n.children.is_empty() {
-                self.store_place(id, above, area, &areas);
+                self.store_place(id, above, area, &areas, true);
                 placed += 1;
             } else {
                 // Not a leaf after all. That may cost time, but must not leave
