@@ -25,7 +25,8 @@ struct Material {
     albedo: vec4<f32>,
     // uv1_scale (xy) and uv1_offset (zw).
     uv_scale_offset: vec4<f32>,
-    // x: bit 0: unshaded; bit 1: vertex colors count; bit 2: alpha counts.
+    // x: bit 0: unshaded; bit 1: vertex colors count; bit 2: alpha counts;
+    // bit 3: crisp pixels.
     flags: vec4<u32>,
 };
 
@@ -46,13 +47,18 @@ struct Vertex {
     @location(6) row_z: vec4<f32>,
 };
 
+// A pixel with several samples is drawn even where a triangle covers only its
+// corner. In its middle there would be numbers from beyond the triangle, such as
+// colors that no vertex has: `centroid` is a place that is covered.
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) normal: vec3<f32>,
+    @location(0) @interpolate(perspective, centroid) normal: vec3<f32>,
+    // In the middle of the pixel.
     @location(1) uv: vec2<f32>,
-    @location(2) color: vec4<f32>,
-    // -1 for an instance that is turned inside out, else 1.
-    @location(3) @interpolate(flat, either) side: f32,
+    @location(2) @interpolate(perspective, centroid) color: vec4<f32>,
+    // uv (xy). z: -1 for an instance that is turned inside out, else 1. One more
+    // location for it made meshes of many triangles slower.
+    @location(3) @interpolate(perspective, centroid) inside: vec3<f32>,
 };
 
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -89,14 +95,18 @@ fn vs_mesh(v: Vertex) -> VsOut {
     out.normal = normal * side;
     out.uv = v.uv * material.uv_scale_offset.xy + material.uv_scale_offset.zw;
     out.color = vec4(to_linear(v.color.rgb), v.color.a);
-    out.side = side;
+    out.inside = vec3(out.uv, side);
     return out;
 }
 
 @fragment
 fn fs_mesh(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    var albedo = textureSample(albedo_tex, albedo_samp, in.uv) * material.albedo;
     let flags = material.flags.x;
+    // With crisp pixels the one beside the picture, or beside its part of it,
+    // would be a line along the edge. Smooth ones mix a bit of it in anyway. They
+    // stay in the middle, or a floor would show where its two triangles meet.
+    let uv = select(in.uv, in.inside.xy, (flags & 8u) != 0u);
+    var albedo = textureSample(albedo_tex, albedo_samp, uv) * material.albedo;
     if (flags & 2u) != 0u {
         albedo *= in.color;
     }
@@ -107,7 +117,7 @@ fn fs_mesh(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     // The length is 0 only where the scale leaves no surface.
     var normal = in.normal * inverseSqrt(max(dot(in.normal, in.normal), 1e-37));
     // The back of a triangle, seen where it is not culled.
-    if is_front != (in.side > 0.0) {
+    if is_front != (in.inside.z > 0.0) {
         normal = -normal;
     }
     let sun = frame.sun_light.rgb * max(dot(normal, frame.sun_toward.xyz), 0.0);

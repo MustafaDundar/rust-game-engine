@@ -57,6 +57,8 @@ both_ways! {
     bars_stay_black_and_everything_is_where_the_camera_says,
     smooth_edges_end_at_the_bars,
     edges_are_smooth,
+    nothing_comes_from_beyond_a_triangle,
+    the_triangles_of_a_floor_do_not_show,
     a_camera_alone_changes_nothing_in_2d,
     a_new_texture_shows_at_once,
     smaller_copies_have_the_mean_color,
@@ -1152,6 +1154,157 @@ fn smooth_edges_end_at_the_bars() {
                 mixed > 5,
                 "{what}: only {mixed} pixels at the edge are mixed"
             );
+        }
+    }
+}
+
+/// A pixel is drawn even if a triangle covers only its corner. Colors, normals
+/// and places in textures must be those of the triangle there.
+fn nothing_comes_from_beyond_a_triangle() {
+    let Some((_guard, mut renderer)) = renderer(200, 200) else {
+        return;
+    };
+    let brightest = |image: &Image, channel: usize| {
+        let pixels = image.rgba.as_chunks::<4>().0.iter();
+        pixels.map(|p| p[channel]).max().unwrap_or(0)
+    };
+    let turn = Quat::from_euler(EulerRot::YXZ, 0.6, 0.1, 0.0);
+    // Small triangles, of which some are seen from the side.
+    let grid = |tree: &mut SceneTree, material, colors: &[Color], normals: &[Vec3]| {
+        let count = 60;
+        let corner = |x: usize, y: usize| {
+            let (u, v) = (x as f32 / count as f32 - 0.5, y as f32 / count as f32 - 0.5);
+            vec3(u, 0.15 * (u * 9.0).sin() * (v * 7.0).cos(), v)
+        };
+        let mut surface = MeshSurface {
+            material: tree.materials_3d.add(StandardMaterial3D {
+                cull_mode: CullMode3D::Disabled,
+                ..material
+            }),
+            ..Default::default()
+        };
+        for i in 0..count * count {
+            for (x, y) in [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)] {
+                let (x, y) = (i % count + x, i / count + y);
+                let which = x * 7 + y * 5 + x * y;
+                surface.vertices.push(corner(x, y));
+                let of = |all: &[Color]| all.get(which % all.len().max(1)).copied();
+                surface.colors.extend(of(colors));
+                let normal = normals.get(which % normals.len().max(1));
+                surface.normals.extend(normal);
+            }
+        }
+        let mesh = tree.meshes.add(ArrayMesh {
+            surfaces: vec![surface],
+        });
+        let node = Node::mesh_instance_3d("Grid", mesh);
+        node.with_transform_3d(Transform3D {
+            scale: Vec3::splat(2.0),
+            ..turned(turn)
+        })
+    };
+    for msaa in [Msaa::Disabled, Msaa::X4] {
+        let mut tree = scene();
+        tree.msaa_3d = msaa;
+        tree.set_window_size(vec2(200.0, 200.0), 1.0);
+        let material = StandardMaterial3D {
+            vertex_color_use_as_albedo: true,
+            ..unshaded(Color::WHITE)
+        };
+        let colors = [Color::hex(0x808080), Color::BLACK, Color::hex(0x804000)];
+        let node = grid(&mut tree, material, &colors, &[]);
+        add(&mut tree, node);
+        let image = draw(&mut renderer, &mut tree);
+        let most = brightest(&image, 0);
+        assert!((100..=129).contains(&most), "{msaa:?}: a color of {most}");
+
+        // All look away from the sun by 60 degrees or more.
+        let mut tree = scene();
+        tree.msaa_3d = msaa;
+        tree.set_window_size(vec2(200.0, 200.0), 1.0);
+        let normals = [60.0_f32, 85.0, 70.0].map(|angle| {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            turn.inverse() * vec3(sin, 0.0, cos)
+        });
+        let node = grid(&mut tree, StandardMaterial3D::default(), &[], &normals);
+        add(&mut tree, node);
+        add(&mut tree, sun(1.0));
+        let most = brightest(&draw(&mut renderer, &mut tree), 0);
+        assert!((170..=189).contains(&most), "{msaa:?}: a light of {most}");
+
+        // Red to the left, blue to the right. Repeated, blue is left of the red.
+        let mut tree = scene();
+        tree.msaa_3d = msaa;
+        tree.set_window_size(vec2(200.0, 200.0), 1.0);
+        let row = [[255, 0, 0, 255], [0, 0, 255, 255]];
+        let texture = tree.textures.create_rgba(2, 1, row.concat(), false);
+        let material = StandardMaterial3D {
+            albedo_texture: texture,
+            texture_filter: TextureFilter3D::Nearest,
+            ..unshaded(Color::WHITE)
+        };
+        let node = square(&mut tree, material).with_rotation_degrees_3d(vec3(0.0, 0.0, 6.0));
+        add(&mut tree, node.with_scale_3d(vec3(1.5, 1.5, 1.0)));
+        let image = draw(&mut renderer, &mut tree);
+        let colors = |from: u32, to: u32, channel: usize| {
+            let all = (0..200 * 200).filter(|i| (from..to).contains(&(i % 200)));
+            let all = all.map(|i| pixel(&image, i % 200, i / 200)[channel]);
+            all.max().unwrap_or(0)
+        };
+        assert_eq!((colors(0, 85, 0), colors(0, 85, 2)), (255, 0), "{msaa:?}");
+        assert_eq!((colors(115, 200, 0), colors(115, 200, 2)), (0, 255));
+    }
+}
+
+/// The same floor, cut from one corner to the other, and the other way.
+fn the_triangles_of_a_floor_do_not_show() {
+    let Some((_guard, mut renderer)) = renderer(200, 100) else {
+        return;
+    };
+    for filter in [TextureFilter3D::Linear, TextureFilter3D::LinearWithMipmaps] {
+        let mut draw_with = |corners: [usize; 6]| {
+            let mut tree = SceneTree::new();
+            tree.set_window_size(vec2(200.0, 100.0), 1.0);
+            let eye = Node::camera_3d("Camera", Camera3D::default());
+            add(&mut tree, eye.with_position_3d(vec3(0.0, 1.0, 3.0)));
+            let size = 32;
+            let texture = (0..size * size).flat_map(|i| match (i / 4 + i / size / 4) % 2 {
+                0 => [230, 200, 150, 255],
+                _ => [90, 60, 40, 255],
+            });
+            let texture = texture.collect();
+            let texture = tree.textures.create_rgba(size, size, texture, false);
+            let material = tree.materials_3d.add(StandardMaterial3D {
+                albedo_texture: texture,
+                texture_filter: filter,
+                uv1_scale: Vec3::splat(16.0),
+                ..unshaded(Color::WHITE)
+            });
+            // Clockwise, seen from above.
+            let uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let uvs = corners.map(|i| vec2(uvs[i].0, uvs[i].1));
+            let vertices = uvs.map(|uv| vec3(uv.x - 0.5, 0.0, uv.y - 0.5) * 40.0);
+            let mesh = tree.meshes.add(ArrayMesh {
+                surfaces: vec![MeshSurface {
+                    vertices: vertices.to_vec(),
+                    uvs: uvs.to_vec(),
+                    material,
+                    ..Default::default()
+                }],
+            });
+            let floor = Node::mesh_instance_3d("Floor", mesh);
+            add(
+                &mut tree,
+                floor.with_rotation_degrees_3d(vec3(0.0, 20.0, 0.0)),
+            );
+            draw(&mut renderer, &mut tree)
+        };
+        let one = draw_with([0, 1, 2, 0, 2, 3]);
+        let other = draw_with([0, 1, 3, 1, 2, 3]);
+        assert_ne!(pixel(&one, 100, 90), pixel(&one, 100, 10), "a floor");
+        for (i, (a, b)) in one.rgba.iter().zip(&other.rgba).enumerate() {
+            let at = (i / 4 % 200, i / 800);
+            assert!(a.abs_diff(*b) <= 2, "{filter:?}: {a} and {b} at {at:?}");
         }
     }
 }

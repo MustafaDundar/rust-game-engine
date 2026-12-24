@@ -110,9 +110,14 @@ impl MaterialBlock {
     fn new(m: &StandardMaterial3D) -> Self {
         let is_unshaded = m.shading_mode == ShadingMode::Unshaded;
         let is_transparent = m.transparency == Transparency::Alpha;
+        let is_crisp = matches!(
+            m.texture_filter,
+            TextureFilter3D::Nearest | TextureFilter3D::NearestWithMipmaps
+        );
         let flags = u32::from(is_unshaded)
             | u32::from(m.vertex_color_use_as_albedo) << 1
-            | u32::from(is_transparent) << 2;
+            | u32::from(is_transparent) << 2
+            | u32::from(is_crisp) << 3;
         // What is multiplied with it stays finite.
         let color = |v: f32| {
             if v.is_finite() {
