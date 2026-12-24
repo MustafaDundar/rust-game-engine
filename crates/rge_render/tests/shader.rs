@@ -1,14 +1,42 @@
 //! Validates the WGSL shader at test time instead of at first launch.
 
+/// As the renderer puts them together.
+const MESH: &str = concat!(
+    include_str!("../src/scene3d/tonemap.wgsl"),
+    include_str!("../src/scene3d/mesh.wgsl")
+);
+
 #[test]
 fn own_shaders_are_valid() {
     for source in [
         include_str!("../src/sprite.wgsl"),
-        include_str!("../src/scene3d/mesh.wgsl"),
+        MESH,
         include_str!("../src/scene3d/mips.wgsl"),
     ] {
         rge_render::validate_wgsl(source).unwrap_or_else(|e| panic!("{e}"));
     }
+}
+
+/// WebGL2 promises no more than 16 textures for each stage and 15 numbers between
+/// them.
+#[test]
+fn the_mesh_shader_leaves_room() {
+    let module = naga::front::wgsl::parse_str(MESH).expect("valid");
+    let globals = module.global_variables.iter();
+    let of = |(_, v): &(_, &naga::GlobalVariable)| {
+        matches!(module.types[v.ty].inner, naga::TypeInner::Image { .. })
+    };
+    assert!((1..=16).contains(&globals.filter(of).count()));
+    let out = module.types.iter().find_map(|(_, t)| match &t.inner {
+        naga::TypeInner::Struct { members, .. } if t.name.as_deref() == Some("VsOut") => {
+            Some(members.iter())
+        }
+        _ => None,
+    });
+    let is_location =
+        |m: &&naga::StructMember| matches!(m.binding, Some(naga::Binding::Location { .. }));
+    let locations = out.expect("it is there").filter(is_location).count();
+    assert!((1..=15).contains(&locations), "{locations}");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 // Meshes in 3D: a StandardMaterial3D lit by one sun and by light from all
 // sides, and the background behind them. All colors are linear here; the target
-// makes them sRGB.
+// makes them sRGB. `tonemap.wgsl` stands in front of this.
 
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -15,6 +15,10 @@ struct Frame {
     background: vec4<f32>,
     // x: seconds since the game started; y: 1 if everything is unshaded.
     params: vec4<f32>,
+    // x: the number of the ToneMapper; y: exposure; z: 1 if colors are drawn
+    // here, 0 if it is light, which becomes colors later.
+    tonemap: vec4<f32>,
+    tonemap_params: vec4<f32>,
 };
 
 struct Material {
@@ -55,6 +59,17 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));
 }
 
+// All that is seen goes through here. The target may keep any number, so light is
+// never more than it can hold, and a surface never more than opaque.
+fn finish(light: vec3<f32>, alpha: f32) -> vec4<f32> {
+    let seen = clamp(light * frame.tonemap.y, vec3(0.0), vec3(4096.0));
+    let a = clamp(alpha, 0.0, 1.0);
+    if frame.tonemap.z > 0.5 {
+        return vec4(tonemap(seen, frame.tonemap.x, frame.tonemap_params), a);
+    }
+    return vec4(seen, a);
+}
+
 @vertex
 fn vs_mesh(v: Vertex) -> VsOut {
     let p = vec4(v.position, 1.0);
@@ -87,7 +102,7 @@ fn fs_mesh(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     }
     let alpha = select(1.0, albedo.a, (flags & 4u) != 0u);
     if (flags & 1u) != 0u || frame.params.y > 0.5 {
-        return vec4(albedo.rgb, alpha);
+        return finish(albedo.rgb, alpha);
     }
     // The length is 0 only where the scale leaves no surface.
     var normal = in.normal * inverseSqrt(max(dot(in.normal, in.normal), 1e-37));
@@ -96,7 +111,7 @@ fn fs_mesh(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         normal = -normal;
     }
     let sun = frame.sun_light.rgb * max(dot(normal, frame.sun_toward.xyz), 0.0);
-    return vec4(albedo.rgb * (frame.ambient.rgb + sun), alpha);
+    return finish(albedo.rgb * (frame.ambient.rgb + sun), alpha);
 }
 
 // One triangle that covers everything, as far away as can be.
@@ -108,5 +123,5 @@ fn vs_background(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> 
 
 @fragment
 fn fs_background() -> @location(0) vec4<f32> {
-    return vec4(frame.background.rgb, 1.0);
+    return finish(frame.background.rgb, 1.0);
 }

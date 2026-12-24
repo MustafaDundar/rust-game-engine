@@ -106,16 +106,31 @@ struct MaterialBlock {
 }
 
 impl MaterialBlock {
+    /// Colors that make no sense are black, and other numbers their default.
     fn new(m: &StandardMaterial3D) -> Self {
         let is_unshaded = m.shading_mode == ShadingMode::Unshaded;
         let is_transparent = m.transparency == Transparency::Alpha;
         let flags = u32::from(is_unshaded)
             | u32::from(m.vertex_color_use_as_albedo) << 1
             | u32::from(is_transparent) << 2;
+        // What is multiplied with it stays finite.
+        let color = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1e9)
+            } else {
+                0.0
+            }
+        };
+        let finite = |v: f32, default| if v.is_finite() { v } else { default };
         let (scale, offset) = (m.uv1_scale, m.uv1_offset);
         Self {
-            albedo: m.albedo_color.to_linear(),
-            uv_scale_offset: [scale.x, scale.y, offset.x, offset.y],
+            albedo: m.albedo_color.to_linear().map(color),
+            uv_scale_offset: [
+                finite(scale.x, 1.0),
+                finite(scale.y, 1.0),
+                finite(offset.x, 0.0),
+                finite(offset.y, 0.0),
+            ],
             flags: [flags, 0, 0, 0],
         }
     }
@@ -431,5 +446,6 @@ mod tests {
     fn what_the_gpu_gets_has_no_gaps() {
         assert_eq!((size_of::<Vertex>(), size_of::<Place>()), (32, 48));
         assert_eq!(size_of::<MaterialBlock>(), 48);
+        assert_eq!(size_of::<super::super::Frame3D>(), 256);
     }
 }

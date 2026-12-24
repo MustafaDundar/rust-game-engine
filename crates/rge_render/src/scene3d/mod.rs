@@ -6,7 +6,8 @@
 
 use bytemuck::{Pod, Zeroable};
 use rge_core::{
-    Batch3D, Batches3D, BlendMode, CullMode3D, RenderScene3D, RenderWorld3D, Transparency,
+    Batch3D, Batches3D, BlendMode, CullMode3D, RenderScene3D, RenderWorld3D, ToneMapper,
+    Transparency,
 };
 
 use crate::{PipelineParts, Renderer};
@@ -21,7 +22,7 @@ use resources::{DEPTH_FORMAT, MaterialParts, Place, Vertex};
 pub use ways::Way3D;
 pub(crate) use ways::{Abilities, Ways3D};
 
-const MESH_WGSL: &str = include_str!("mesh.wgsl");
+const MESH_WGSL: &str = concat!(include_str!("tonemap.wgsl"), include_str!("mesh.wgsl"));
 
 /// The uniform block of a frame. Layout must match `mesh.wgsl`.
 #[repr(C)]
@@ -37,12 +38,25 @@ struct Frame3D {
     background: [f32; 4],
     /// Seconds since the game started, and 1 if all is unshaded.
     params: [f32; 4],
+    /// The number of the mode, the exposure, and 1 if meshes are drawn in the
+    /// colors of the screen.
+    tonemap: [f32; 4],
+    tonemap_params: [f32; 4],
 }
 
 impl Frame3D {
-    fn new(scene: &RenderScene3D, time: f32) -> Self {
+    fn new(scene: &RenderScene3D, time: f32, way: Way3D) -> Self {
         let view = scene.camera.view_matrix();
         let sun = scene.sun.as_ref();
+        // As `tonemap` in `tonemap.wgsl` has them.
+        let mode = match scene.tonemap.mode {
+            ToneMapper::Reinhardt => 1.0,
+            ToneMapper::Filmic => 2.0,
+            ToneMapper::Aces => 3.0,
+            ToneMapper::Agx => 4.0,
+            _ => 0.0,
+        };
+        let at_once = f32::from(u8::from(!way.is_float()));
         Self {
             view_proj: (scene.camera.projection_matrix() * view).to_cols_array_2d(),
             view: view.to_cols_array_2d(),
@@ -52,6 +66,8 @@ impl Frame3D {
             ambient: scene.ambient.extend(0.0).to_array(),
             background: scene.background.extend(1.0).to_array(),
             params: [time, f32::from(u8::from(scene.unshaded)), 0.0, 0.0],
+            tonemap: [mode, scene.tonemap.exposure, at_once, 0.0],
+            tonemap_params: scene.tonemap.params,
         }
     }
 }
@@ -415,7 +431,7 @@ impl Renderer {
             let most = self.device.limits().max_buffer_size;
             errors.extend(canvas.write_places(&self.device, &self.queue, world, most));
         }
-        let frame = Frame3D::new(scene, time);
+        let frame = Frame3D::new(scene, time, way);
         self.queue
             .write_buffer(&canvas.frame.0, 0, bytemuck::bytes_of(&frame));
         self.canvas.scene_3d = Some(canvas);

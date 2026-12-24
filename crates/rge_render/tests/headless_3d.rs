@@ -241,6 +241,259 @@ fn linear(value: u8) -> f32 {
     Color::rgb(f32::from(value) / 255.0, 0.0, 0.0).to_linear()[0]
 }
 
+/// What a mode makes of light, from the formulas of Godot and not from the
+/// shader. Before anything is cut off.
+fn tonemapped(mode: ToneMapper, white: f64, light: [f64; 3]) -> [f64; 3] {
+    let rows = |m: [[f64; 3]; 3], v: [f64; 3]| {
+        m.map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum::<f64>())
+    };
+    match mode {
+        ToneMapper::Reinhardt => light.map(|c| c * (1.0 + c / (white * white)) / (1.0 + c)),
+        ToneMapper::Filmic => {
+            let f = |x: f64| {
+                (x * (0.88 * x + 0.06) + 0.002) / (x * (0.88 * x + 0.6) + 0.06) - 0.01 / 0.3
+            };
+            light.map(|c| f(c) / f(white))
+        }
+        ToneMapper::Aces => {
+            let q = |x: f64| {
+                let below = x * (0.983729 * x + 0.432951) + 0.238081;
+                (x * (x + 0.0245786) - 0.000090537) / below
+            };
+            let into = [
+                [0.59719, 0.35458, 0.04823],
+                [0.07600, 0.90834, 0.01566],
+                [0.02840, 0.13383, 0.83777],
+            ];
+            let out = [
+                [1.60475, -0.53108, -0.07367],
+                [-0.10208, 1.10813, -0.00605],
+                [-0.00327, -0.07276, 1.07602],
+            ];
+            let seen = rows(into, light).map(|x| q(1.8 * x));
+            rows(out, seen).map(|c| c / q(1.8 * white))
+        }
+        ToneMapper::Agx => {
+            // White 16.29 and contrast 1.25, the defaults.
+            let curve = |x: f64| {
+                if x < 0.18 {
+                    return x.powf(1.25) / (x.powf(1.25) + 0.534112);
+                }
+                let s = x - 0.18;
+                0.18 + 1.025 * s * (1.0 + s / 324.415) / (1.0 + 1.025 * s / 0.82)
+            };
+            let into = [
+                [0.544814746, 0.373787398, 0.081397855],
+                [0.140416948, 0.754137555, 0.105445497],
+                [0.088810420, 0.178871756, 0.732317824],
+            ];
+            let out = [
+                [1.964887412, -0.855988496, -0.108898916],
+                [-0.299313365, 1.326397965, -0.027084600],
+                [-0.164352743, -0.238183969, 1.402536712],
+            ];
+            rows(out, rows(into, light).map(|x| curve(x).min(1.0)))
+        }
+        _ => light,
+    }
+}
+
+/// As a picture has it.
+fn byte(linear: f64) -> u8 {
+    let c = linear.clamp(0.0, 1.0);
+    let c = match c <= 0.0031308 {
+        true => 12.92 * c,
+        false => 1.055 * c.powf(1.0 / 2.4) - 0.055,
+    };
+    (c * 255.0).round() as u8
+}
+
+/// On blue, with this mode, and a white of 4 for Reinhardt and 6 for others.
+fn tonemap(mode: ToneMapper, exposure: f32) -> (Environment, f64) {
+    let white = if mode == ToneMapper::Reinhardt {
+        4.0
+    } else {
+        6.0
+    };
+    let environment = Environment {
+        background_mode: BackgroundMode::Color,
+        background_color: Color::rgb(0.0, 0.0, 1.0),
+        ambient_light_source: AmbientLightSource::Color,
+        ambient_light_color: Color::BLACK,
+        tonemap_mode: mode,
+        tonemap_exposure: exposure,
+        tonemap_white: white as f32,
+        ..Default::default()
+    };
+    (environment, white)
+}
+
+#[test]
+fn light_becomes_colors() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    use ToneMapper::{Aces, Agx, Filmic, Linear, Reinhardt};
+    // Unshaded white, or white in a sun of `energy` with this much of red, green
+    // and blue. The numbers were worked out apart from this test too.
+    let pale = [1.0, 0.05, 0.025];
+    for (mode, exposure, sunny, expected) in [
+        (Linear, 1.0, None, [255; 3]),
+        (Reinhardt, 1.0, None, [193; 3]),
+        (Filmic, 1.0, None, [213; 3]),
+        (Aces, 1.0, None, [231; 3]),
+        (Agx, 1.0, None, [203; 3]),
+        // Exposure comes before the curve.
+        (Linear, 0.5, None, [188; 3]),
+        (Filmic, 0.5, None, [181; 3]),
+        (Agx, 0.5, None, [172; 3]),
+        (Linear, 1.0, Some((4.0, [1.0; 3])), [255; 3]),
+        (Reinhardt, 1.0, Some((4.0, [1.0; 3])), [255; 3]),
+        (Filmic, 1.0, Some((4.0, [1.0; 3])), [250; 3]),
+        (Aces, 1.0, Some((4.0, [1.0; 3])), [253; 3]),
+        (Agx, 1.0, Some((4.0, [1.0; 3])), [239; 3]),
+        (Filmic, 1.0, Some((4.0, pale)), [250, 130, 94]),
+        (Aces, 1.0, Some((4.0, pale)), [255, 196, 146]),
+        (Agx, 1.0, Some((4.0, pale)), [255, 176, 150]),
+        // And before light is limited to what the target can hold.
+        (Linear, 0.0001, Some((8000.0, [1.0; 3])), [231; 3]),
+    ] {
+        let what = format!("{mode:?}, exposure {exposure}, {sunny:?}");
+        let (environment, white) = tonemap(mode, exposure);
+        let colors = |light: [f32; 3]| {
+            let light = light.map(|c| f64::from(c) * f64::from(exposure));
+            tonemapped(mode, white, light).map(byte)
+        };
+        let mut tree = scene();
+        let light = sunny.map_or([1.0; 3], |(energy, light)| light.map(|c| c * energy));
+        let worked_out = colors(light);
+        assert_near(worked_out, expected, &format!("{what}: the test itself"));
+        let material = match sunny {
+            None => unshaded(Color::WHITE),
+            Some(_) => StandardMaterial3D::default(),
+        };
+        let node = cube(&mut tree, material);
+        add(&mut tree, node);
+        if let Some((light_energy, [r, g, b])) = sunny {
+            let light = DirectionalLight3D {
+                light_energy,
+                light_color: Color::rgb(srgb(r), srgb(g), srgb(b)),
+            };
+            add(&mut tree, Node::directional_light_3d("Sun", light));
+        }
+        add(&mut tree, Node::world_environment("World", environment));
+        // What is 2D stays as it is, on the box and beside it.
+        for x in [0.0, 45.0] {
+            let rect = Node::rect("Rect", vec2(10.0, 10.0), Color::WHITE);
+            add(&mut tree, rect.with_position(vec2(x, 30.0)));
+        }
+        let image = draw(&mut renderer, &mut tree);
+        assert_near(pixel(&image, 50, 60), expected, &what);
+        let behind = format!("{what}: the background");
+        assert_near(pixel(&image, 10, 80), colors([0.0, 0.0, 1.0]), &behind);
+        assert_eq!(pixel(&image, 5, 35), [255; 3], "{what}: beside it");
+        assert_eq!(pixel(&image, 50, 35), [255; 3], "{what}: on it");
+    }
+}
+
+/// A target that keeps every number would subtract what is behind.
+#[test]
+fn alpha_and_colors_have_limits() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut with = |color: Color| {
+        let mut tree = scene();
+        let behind = cube(&mut tree, unshaded(Color::hex(0x808080)));
+        add(&mut tree, behind);
+        let glass = StandardMaterial3D {
+            transparency: Transparency::Alpha,
+            ..unshaded(color)
+        };
+        let glass = square(&mut tree, glass).with_position_3d(vec3(0.0, 0.0, 1.0));
+        add(&mut tree, glass);
+        middle(&mut renderer, &mut tree)
+    };
+    let red = Color::hex(0xc04020);
+    assert_near(with(red), [0xc0, 0x40, 0x20], "opaque");
+    assert_near(with(red.with_alpha(2.0)), [0xc0, 0x40, 0x20], "alpha 2");
+    assert_near(with(red.with_alpha(-1.0)), [128; 3], "alpha -1");
+    assert_near(with(Color::rgb(-1.0, 1.0, -9.0)), [0, 255, 0], "negative");
+    // Half of 0.2159 and nothing.
+    let half = Color::rgb(-1.0, 0.0, 0.0).with_alpha(0.5);
+    assert_near(with(half), [93; 3], "negative glass");
+}
+
+/// They are as if they had not been set, or black, and nothing else changes.
+#[test]
+fn numbers_that_are_none() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    type Change<'a> =
+        &'a dyn Fn(&mut StandardMaterial3D, &mut DirectionalLight3D, &mut Environment);
+    // The box and what is behind it.
+    let mut with = |change: Change<'_>| {
+        let mut tree = scene();
+        let mut material = StandardMaterial3D {
+            albedo_color: Color::hex(0x808080),
+            albedo_texture: four_pixels(&mut tree),
+            ..Default::default()
+        };
+        let mut light = DirectionalLight3D {
+            light_energy: 0.5,
+            ..Default::default()
+        };
+        let mut environment = tonemap(ToneMapper::Agx, 1.0).0;
+        environment.ambient_light_color = Color::WHITE;
+        environment.ambient_light_energy = 0.5;
+        change(&mut material, &mut light, &mut environment);
+        let node = cube(&mut tree, material);
+        add(&mut tree, node);
+        add(&mut tree, Node::directional_light_3d("Sun", light));
+        add(&mut tree, Node::world_environment("World", environment));
+        let image = draw(&mut renderer, &mut tree);
+        [pixel(&image, 30, 30), pixel(&image, 10, 10)]
+    };
+    let usual = with(&|_, _, _| {});
+    let no_sun = with(&|_, l, _| l.light_energy = 0.0);
+    let no_ambient = with(&|_, _, e| e.ambient_light_energy = 0.0);
+    let black = [0; 3];
+    assert!(![usual[1], no_sun[0], no_ambient[0]].contains(&black));
+    assert!(usual[0] != no_sun[0] && usual[0] != no_ambient[0]);
+    for none in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let color = Color::rgb(none, none, none);
+        let changes: [(&str, [[u8; 3]; 2], Change<'_>); 13] = [
+            ("albedo", [black, usual[1]], &|m, _, _| {
+                m.albedo_color = color
+            }),
+            ("alpha", usual, &|m, _, _| m.albedo_color.a = none),
+            ("scale", usual, &|m, _, _| m.uv1_scale = Vec3::splat(none)),
+            ("offset", usual, &|m, _, _| m.uv1_offset = Vec3::splat(none)),
+            ("sun", no_sun, &|_, l, _| l.light_energy = none),
+            ("its color", no_sun, &|_, l, _| l.light_color = color),
+            ("ambient", no_ambient, &|_, _, e| {
+                e.ambient_light_energy = none
+            }),
+            ("its color", no_ambient, &|_, _, e| {
+                e.ambient_light_color = color
+            }),
+            ("background", [usual[0], black], &|_, _, e| {
+                e.background_color = color
+            }),
+            ("exposure", usual, &|_, _, e| e.tonemap_exposure = none),
+            ("white", usual, &|_, _, e| e.tonemap_white = none),
+            ("white of AgX", usual, &|_, _, e| e.tonemap_agx_white = none),
+            ("contrast", usual, &|_, _, e| e.tonemap_agx_contrast = none),
+        ];
+        for (what, expected, change) in changes {
+            for (seen, expected) in with(change).into_iter().zip(expected) {
+                assert_near(seen, expected, &format!("{what} is {none}"));
+            }
+        }
+    }
+}
+
 #[test]
 fn light_from_all_sides() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
