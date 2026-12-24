@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use rge::prelude::*;
 use rge::rge_core::{
-    Affine3A, BlendMode, DrawList, DrawShape, Image, LightMode, Material, RenderInstance3D,
-    RenderSun3D, RenderWorld3D, TextureUpload, Textures, Transparency,
+    Affine3A, AmbientLightSource, BlendMode, DrawList, DrawShape, Image, LightMode, Material,
+    PackedScene, RenderInstance3D, RenderSun3D, RenderWorld3D, TextureUpload, Textures,
+    Transparency,
 };
 use rge::{AppConfig, Renderer};
 
@@ -328,6 +329,137 @@ fn showcase_example() {
 #[test]
 fn scene_file_example() {
     check(&SCENE_FILE);
+}
+
+/// The room of the README, as a file. (Its `Eyes` see all of it.)
+const ROOM: &str = r##"(
+    format: 3,
+    name: "Room", type: "Node3D",
+    resources: {
+        "wood": {"type": "StandardMaterial3D", "albedo_color": "#ddaa88", "albedo_texture": "wood.png"},
+        "crate": {"type": "BoxMesh", "size": (1, 1, 1), "material": "#wood"},
+    },
+    children: [
+        (name: "Crate", type: "MeshInstance3D", properties: {"mesh": "#crate", "position": (0, 0.5, 0)}),
+        (name: "Floor", type: "MeshInstance3D", properties: {
+            "mesh": {"type": "PlaneMesh", "size": (20, 20)},
+            "material_override": {"type": "StandardMaterial3D", "albedo_color": "#667755"},
+        }),
+        (name: "Sun", type: "DirectionalLight3D", properties: {"rotation_degrees": (-50, 30, 0)}),
+        (name: "World", type: "WorldEnvironment", properties: {
+            "ambient_light_source": "color", "ambient_light_color": "#404850"}),
+        (name: "Eyes", type: "Camera3D", properties: {
+            "position": (0, 2, 4), "rotation_degrees": (-22, 0, 0), "fov": 50}),
+    ],
+)"##;
+
+/// The same room in code.
+fn room(tree: &mut SceneTree, wood: &std::path::Path) {
+    let picture = tree.textures.load(wood, true).expect("a picture");
+    let wood = tree.materials_3d.add(StandardMaterial3D {
+        albedo_color: Color::hex(0xddaa88),
+        albedo_texture: picture,
+        ..Default::default()
+    });
+    let grass = tree.materials_3d.add(StandardMaterial3D {
+        albedo_color: Color::hex(0x667755),
+        ..Default::default()
+    });
+    let cube = tree.meshes.add(BoxMesh {
+        material: wood,
+        ..Default::default()
+    });
+    let ground = tree.meshes.add(PlaneMesh {
+        size: vec2(20.0, 20.0),
+        ..Default::default()
+    });
+    let environment = Environment {
+        ambient_light_source: AmbientLightSource::Color,
+        ambient_light_color: Color::hex(0x404850),
+        ..Default::default()
+    };
+    let eyes = Camera3D {
+        fov: 50.0,
+        ..Default::default()
+    };
+    let room = Node::node3d("Room").with_children([
+        Node::mesh_instance_3d("Crate", cube).with_position_3d(vec3(0.0, 0.5, 0.0)),
+        Node::mesh_instance_3d("Floor", ground).with_material_override(grass),
+        Node::directional_light_3d("Sun", DirectionalLight3D::default())
+            .with_rotation_degrees_3d(vec3(-50.0, 30.0, 0.0)),
+        Node::world_environment("World", environment),
+        Node::camera_3d("Eyes", eyes)
+            .with_position_3d(vec3(0.0, 2.0, 4.0))
+            .with_rotation_degrees_3d(vec3(-22.0, 0.0, 0.0)),
+    ]);
+    tree.add_child(tree.root(), room);
+}
+
+/// From a file, from code, and from a file that the engine saved: every pixel is
+/// the same.
+#[test]
+fn a_scene_file_is_drawn_like_the_same_scene_in_code() {
+    const SIZE: (u32, u32) = (240, 160);
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("room");
+    std::fs::create_dir_all(&folder).expect("a folder for the scene");
+    let wood = folder.join("wood.png");
+    // Four fields, none like another.
+    let picture = Image {
+        width: 2,
+        height: 2,
+        rgba: [0xffffff, 0xffc080, 0x80c0ff, 0x808080u32]
+            .iter()
+            .flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8, 255])
+            .collect(),
+    };
+    picture.save_png(&wood).expect("saves the picture");
+    let empty = || {
+        let mut tree = SceneTree::new();
+        tree.set_window_size(vec2(SIZE.0 as f32, SIZE.1 as f32), 1.0);
+        tree
+    };
+    let load = |path: &std::path::Path| {
+        let mut tree = empty();
+        let root = tree.root();
+        let id = tree
+            .load_scene(root, path)
+            .unwrap_or_else(|e| panic!("{e}"));
+        (tree, id)
+    };
+
+    let mut code = empty();
+    room(&mut code, &wood);
+    let mut bare = empty();
+    room(&mut bare, &wood);
+    let crate_id = bare.get_node("Room/Crate").expect("a crate");
+    bare.queue_free(crate_id);
+    let written = folder.join("room.ron");
+    std::fs::write(&written, ROOM).expect("writes the scene");
+    let (file, id) = load(&written);
+    let saved = folder.join("saved.ron");
+    let packed = PackedScene::pack(&file, id, &folder).expect("packs the scene");
+    packed.save(&saved).expect("saves the scene");
+    let (again, _) = load(&saved);
+
+    let Some((_guard, mut renderer)) = renderer(SIZE) else {
+        return;
+    };
+    let [code, bare, file, again] = [code, bare, file, again].map(|mut tree| {
+        let list = tree.draw_list();
+        let textures = tree.textures.take_pending();
+        renderer.render_to_image(&list, textures).expect("a frame")
+    });
+    // The crate is there, so equal pictures are not just empty ones.
+    let crate_share = compare(&bare, &code).share;
+    assert!((0.05..0.5).contains(&crate_share), "{crate_share}");
+    for (name, image) in [("file", file), ("saved", again)] {
+        if image.rgba != code.rgba {
+            let path = folder.join(format!("{name}.actual.png"));
+            image.save_png(&path).expect("saves the frame");
+            let difference = compare(&image, &code);
+            panic!("{name}: {difference}, see {}", path.display());
+        }
+    }
 }
 
 /// The limits above are only worth something if small mistakes exceed them.

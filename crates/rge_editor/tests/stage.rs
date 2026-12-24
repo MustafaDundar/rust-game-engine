@@ -62,10 +62,18 @@ fn drawn(stage: &mut Stage) -> String {
 /// It is a canvas: what a camera sees in 3D would only hide behind it.
 #[test]
 fn nothing_3d_is_drawn() {
-    let text = r#"(name: "World", type: "Node3D", children: [(name: "Eyes", type: "Camera3D")])"#;
+    let text = r#"(format: 3, name: "World", type: "Node3D", children: [
+        (name: "Eyes", type: "Camera3D"),
+        (name: "Crate", type: "MeshInstance3D", properties: {"mesh": {"type": "BoxMesh"}}),
+        (name: "Sun", type: "DirectionalLight3D"),
+        (name: "Sky", type: "WorldEnvironment", properties: {"background_mode": "color"}),
+    ])"#;
     let (_, mut stage) = show(text);
     let tree = stage.tree_mut();
     assert!(tree.current_camera_3d().is_some());
+    let shown = tree.get_node("World/Crate").expect("a crate");
+    let mesh = tree.mesh_instance_3d(shown).expect("shows a mesh").mesh;
+    assert!(tree.meshes.get(mesh).is_some());
     assert!(tree.draw_list_in(view()).scene_3d.is_none());
 }
 
