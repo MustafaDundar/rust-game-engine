@@ -54,7 +54,8 @@ pub enum CullMode3D {
 ///
 /// Mipmaps are smaller copies of a texture. From afar they look calm where the
 /// others flicker. Pictures of other scenes ([`crate::SceneTree::draw_scene`])
-/// have none.
+/// have none. The copies are made again whenever a texture changes, so for one
+/// that changes in each frame a filter without mipmaps is better.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TextureFilter3D {

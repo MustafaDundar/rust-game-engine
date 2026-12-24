@@ -183,6 +183,10 @@ impl Textures {
     /// Replaces the pixels of an existing texture (e.g. a font atlas that gained glyphs).
     /// It stays a texture of colors or of plain numbers, as it was created.
     ///
+    /// For one that a 3D material shows and that changes in each frame, choose
+    /// [`TextureFilter3D::Linear`](crate::TextureFilter3D::Linear) or `Nearest`
+    /// there: else its mipmaps are made again each time.
+    ///
     /// # Panics
     /// Panics if `rgba.len() != width * height * 4`.
     pub fn update_rgba(

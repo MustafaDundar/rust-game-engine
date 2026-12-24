@@ -1332,14 +1332,16 @@ Nothing counts who uses an id. Remove such a copy with `remove` when its node go
 in the tree uses any more.
 
 **Many meshes** are quick when they share: all nodes with the same mesh and the same material are drawn with one
-draw call, and meshes that the camera does not see are left out. So give 1,000 crates one mesh id and one material
-id, not a mesh each. Moving the nodes is cheap, but `meshes.get_mut` sends the whole mesh to the graphics card
-again. Transparent ones share a draw call only where nothing else lies between them. A change of color with
+draw call for each surface of the mesh, and meshes that the camera does not see are left out. So give 1,000 crates
+one mesh id and one material id, not a mesh each. Those that are mirrored by a negative scale need draw calls of
+their own, and transparent ones share a draw call only where nothing else lies between them. Moving the nodes is
+cheap, but `meshes.get_mut` sends the whole mesh to the graphics card again. A change of color with
 `materials_3d.get_mut` counts for all that use the material.
 
 **Textures** in 3D have mipmaps, smaller copies that keep them calm in the distance. They need a third more
 memory, and only textures of 3D materials have them. With `TextureFilter3D::Linear` or `Nearest` a material does
-without.
+without. Choose that for a texture that you replace in each frame with `update_rgba`, such as a video:
+its mipmaps would be made again each time.
 
 Nodes are moved with methods of their own:
 
@@ -1571,8 +1573,8 @@ Desteklenenler:
   - Işık yoksa ağlar (mesh) siyah görünür: bir güneş ya da ortam ışığı ekleyin
   - Kodla yapılan üçgenlerin ön yüzü, köşeleri **saat yönünde** görünen yüzdür (Godot'daki gibi, glTF'in tersi)
   - Ağlar ve materyaller **paylaşılır**: aynı sahne dosyasının kopyaları da aynı materyali kullanır, birinde yapılan değişiklik hepsinde görünür. Tek bir düğüm için `duplicate` ile kopya alın; bölüm değişince kullanılmayanları `remove_unused_resources_3d()` siler
-  - Aynı ağı ve aynı materyali kullanan bütün düğümler tek çizim çağrısıyla (draw call) çizilir, kameranın görmediği ağlar atlanır: 1.000 kasa için tek ağ ve tek materyal yeter
-  - 3B'deki resimlerin küçük kopyaları (mipmap) kendiliğinden hazırlanır, uzaktaki yüzeyler titreşmez; bunlar üçte bir oranında daha fazla bellek ister, 2B'yi etkilemez
+  - Aynı ağı ve aynı materyali kullanan bütün düğümler, ağın her yüzeyi (surface) için tek çizim çağrısıyla (draw call) çizilir (eksi ölçekle aynalananlar ayrı çizilir), kameranın görmediği ağlar atlanır: 1.000 kasa için tek ağ ve tek materyal yeter
+  - 3B'deki resimlerin küçük kopyaları (mipmap) kendiliğinden hazırlanır, uzaktaki yüzeyler titreşmez; bunlar üçte bir oranında daha fazla bellek ister, 2B'yi etkilemez. Her karede `update_rgba` ile değişen bir resim (örneğin video) için materyalde `TextureFilter3D::Linear` seçin, yoksa kopyalar her seferinde yeniden hazırlanır
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır

@@ -97,9 +97,10 @@ Graphics: llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan, software)
 
 ### Many meshes
 
-Surfaces with the same mesh and the same material share one draw call, meshes that the camera does not
-see are left out, and where nothing changed, nothing is sorted or sent again. "Before" is the first version
-that drew meshes, with one draw call for each. The median ms of five full runs of each, taking turns:
+The same surface of the same mesh, with the same material, takes one draw call for all nodes that show it, and
+another for those that are mirrored. Meshes that the camera does not see are left out, and where nothing changed,
+nothing is sorted or sent again. "Before" is the first version that drew meshes, with one draw call for each. The
+median ms of five full runs of each, taking turns:
 
 | Scenario | Size | Before | Now | Draw calls before | Now | Meshes drawn before | Now |
 |---|---|--:|--:|--:|--:|--:|--:|
@@ -138,7 +139,10 @@ more, since they differ by less than the runs do: the median ms of 14 short runs
 | Sprites: render | 20,000 | 1.409 | 1.401 |
 
 Mipmaps are made once for each texture that a 3D material shows, and again after it changed. They take a
-third more graphics memory. Textures that are only used in 2D have none.
+third more graphics memory. Textures that are only used in 2D have none. For one of 512 x 512 pixels that is
+replaced in each frame, `render` takes 5.1 ms here instead of 0.3 with `TextureFilter3D::Linear`, which has no
+mipmaps (100 boxes, median of 60 frames). The driver of this machine draws on the processor, so a graphics card
+will differ.
 
 ### With 3D nodes
 
