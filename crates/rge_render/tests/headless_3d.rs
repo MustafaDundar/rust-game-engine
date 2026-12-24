@@ -872,6 +872,71 @@ fn boxes() -> SceneTree {
     tree
 }
 
+/// Three materials, two meshes and mirrored ones, all mixed up, and others that
+/// are outside of the picture.
+#[test]
+fn each_one_of_a_batch_has_its_own_place_and_color() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let materials = [RED, GREEN, BLUE].map(|c| tree.materials_3d.add(unshaded(c)));
+    let meshes = [vec3(0.16, 0.08, 0.1), vec3(0.08, 0.16, 0.1)].map(|size| {
+        tree.meshes.add(BoxMesh {
+            size,
+            ..Default::default()
+        })
+    });
+    let look = |i: usize| (i * 7 % 3, i * 5 % 11 % 2, i.is_multiple_of(4));
+    // 20 x 10, of which the 10 columns in the middle are seen.
+    for i in 0..200 {
+        let (x, y) = (i % 20, i / 20);
+        let (material, mesh, is_mirrored) = look(i);
+        let node = Node::mesh_instance_3d(format!("Box{i}"), meshes[mesh])
+            .with_material_override(materials[material])
+            .with_position_3d(vec3(x as f32 * 0.2 - 1.9, 0.9 - y as f32 * 0.2, 0.0))
+            .with_scale_3d(vec3(if is_mirrored { -1.0 } else { 1.0 }, 1.0, 1.0));
+        add(&mut tree, node);
+    }
+    let image = draw(&mut renderer, &mut tree);
+    assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (12, 100));
+    for i in (0..200).filter(|i| (5..15).contains(&(i % 20))) {
+        let (x, y) = ((i % 20 - 5) as u32 * 10 + 5, (i / 20) as u32 * 10 + 5);
+        let (material, mesh, _) = look(i);
+        let mut color = [0; 3];
+        color[material] = 255;
+        assert_eq!(pixel(&image, x, y), color, "box {i}");
+        // Wide and low, or narrow and high.
+        let (beside, above) = match mesh {
+            0 => (color, [0; 3]),
+            _ => ([0; 3], color),
+        };
+        assert_eq!(pixel(&image, x + 3, y), beside, "beside box {i}");
+        assert_eq!(pixel(&image, x, y - 3), above, "above box {i}");
+    }
+}
+
+#[test]
+fn a_thousand_boxes_are_one_draw_call() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let material = tree.materials_3d.add(unshaded(RED));
+    let mesh = tree.meshes.add(BoxMesh {
+        size: Vec3::splat(0.04),
+        material,
+        ..Default::default()
+    });
+    for i in 0..1000 {
+        let at = vec3((i % 40) as f32, (i / 40) as f32, 0.0) * 0.05 - vec3(0.97, 0.6, 0.0);
+        let node = Node::mesh_instance_3d(format!("Box{i}"), mesh);
+        add(&mut tree, node.with_position_3d(at));
+    }
+    draw(&mut renderer, &mut tree);
+    assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (1, 1000));
+}
+
 /// Two large blue balls, whose mesh and material have the same ids.
 fn balls() -> SceneTree {
     let mut tree = scene();
@@ -909,9 +974,9 @@ fn two_trees_with_the_same_ids() {
     // One after the other in the window.
     for round in 0..2 {
         assert!(is_boxes(&draw(&mut renderer, &mut a)), "{round}");
-        assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (100, 100));
+        assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (1, 100));
         assert!(is_balls(&draw(&mut renderer, &mut b)), "{round}");
-        assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (2, 2));
+        assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (1, 2));
     }
     // One as a picture in the other, on the left half.
     let picture = a.textures.create_rgba(1, 1, vec![0; 4], true);

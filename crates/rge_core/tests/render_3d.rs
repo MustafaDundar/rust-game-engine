@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use rge_core::prelude::*;
 use rge_core::{
-    Affine3A, AmbientLightSource, BackgroundMode, Batches3D, CanvasView, Counters, Frustum3D,
-    Particles, RenderScene3D, ShadingMode, Transparency,
+    Aabb, Affine3A, AmbientLightSource, BackgroundMode, Batch3D, Batches3D, CameraView3D,
+    CanvasView, Counters, Frustum3D, Particles, RenderScene3D, ShadingMode, Transparency,
 };
 
 /// A camera at (0, 0, 10), and nothing to see.
@@ -498,13 +498,24 @@ fn a_place_that_is_no_number_is_not_drawn() {
 /// The instances of batches, in the order in which they are drawn.
 fn drawn(scene: &RenderScene3D, view: &Frustum3D, out: &mut Batches3D) -> [Vec<u32>; 2] {
     scene.world.batches(view, out);
-    let all = out.opaque.iter().chain(&out.transparent);
-    for (i, b) in all.enumerate() {
-        assert_eq!((b.first, b.count), (i as u32, 1));
-        let instance = scene.world.instances[out.instances[i] as usize];
-        assert_eq!((b.mesh, b.mirrored), (instance.mesh, instance.mirrored));
+    let mut next = 0;
+    for list in [&out.opaque, &out.transparent] {
+        let mut last = None;
+        for b in list {
+            assert!(b.first == next && b.count > 0, "one after the other");
+            next += b.count;
+            for &i in &out.instances[b.first as usize..next as usize] {
+                let instance = scene.world.instances[i as usize];
+                assert_eq!((b.mesh, b.mirrored), (instance.mesh, instance.mirrored));
+            }
+            let what = Some((b.mesh, b.surface, b.material, b.mirrored));
+            assert_ne!(what, last, "neighbours that are alike are one");
+            last = what;
+        }
     }
-    let (opaque, transparent) = out.instances.split_at(out.opaque.len());
+    assert_eq!(out.instances.len(), next as usize);
+    let opaque: u32 = out.opaque.iter().map(|b| b.count).sum();
+    let (opaque, transparent) = out.instances.split_at(opaque as usize);
     [opaque.to_vec(), transparent.to_vec()]
 }
 
@@ -579,6 +590,239 @@ fn opaque_ones_go_by_material_and_transparent_ones_by_depth() {
     let s = scene(&mut tree);
     let changed = [vec![6, 1, 5, 2], vec![0, 4, 8, 3, 7]];
     assert_eq!(drawn(&s, &s.camera.frustum(), &mut out), changed);
+}
+
+/// What needs the same things on the GPU is drawn at once.
+#[test]
+fn equal_ones_share_a_batch() {
+    let mut tree = empty();
+    let glass = StandardMaterial3D {
+        transparency: Transparency::Alpha,
+        ..Default::default()
+    };
+    let [red, blue] = [Color::RED, Color::BLUE].map(|c| colored(&mut tree, c));
+    let glass = tree.materials_3d.add(glass);
+    let mesh = cube(&mut tree);
+    for i in 0..100 {
+        let node = Node::mesh_instance_3d("Crate", mesh)
+            .with_material_override([red, blue][i % 2])
+            .with_position_3d(vec3((i % 10) as f32 - 5.0, (i / 10) as f32 - 5.0, -5.0));
+        add(&mut tree, node);
+    }
+    let mut out = Batches3D::default();
+    let batches = |tree: &mut SceneTree, out: &mut Batches3D| {
+        let s = scene(tree);
+        drawn(&s, &s.camera.frustum(), out);
+        let of = |list: &[Batch3D]| -> Vec<_> {
+            let all = list.iter();
+            all.map(|b| (b.material, b.mirrored, b.count)).collect()
+        };
+        (of(&out.opaque), of(&out.transparent))
+    };
+    let two = vec![(red, false, 50), (blue, false, 50)];
+    assert_eq!(batches(&mut tree, &mut out), (two.clone(), vec![]));
+    // In the order of the tree, and each only once.
+    let evens = (0..100).step_by(2);
+    let expected: Vec<u32> = evens.clone().chain(evens.map(|i| i + 1)).collect();
+    assert_eq!(out.instances, expected);
+
+    // Mirrored ones go around the other way.
+    let ids = tree.node(tree.root()).unwrap().children().to_vec();
+    for id in &ids[11..15] {
+        tree.transform_3d_mut(*id).unwrap().scale.x = -1.0;
+    }
+    let four = vec![
+        (red, false, 48),
+        (red, true, 2),
+        (blue, false, 48),
+        (blue, true, 2),
+    ];
+    assert_eq!(batches(&mut tree, &mut out), (four, vec![]));
+    for id in &ids[11..15] {
+        tree.transform_3d_mut(*id).unwrap().scale.x = 1.0;
+    }
+
+    // Transparent ones only when nothing else comes between them.
+    let at = |material, z: f32| {
+        let node = Node::mesh_instance_3d("Pane", mesh).with_material_override(material);
+        node.with_position_3d(vec3(0.0, 0.0, z))
+    };
+    tree.materials_3d.get_mut(blue).unwrap().transparency = Transparency::Alpha;
+    for (material, z) in [(glass, 1.0), (glass, -7.0), (glass, 2.0), (blue, 1.5)] {
+        add(&mut tree, at(material, z));
+    }
+    let transparent = vec![
+        (glass, false, 1),
+        (blue, false, 50),
+        (glass, false, 1),
+        (blue, false, 1),
+        (glass, false, 1),
+    ];
+    let expected = (vec![two[0]], transparent);
+    assert_eq!(batches(&mut tree, &mut out), expected);
+}
+
+/// Points that a view shows are in no box that it leaves out.
+#[test]
+fn what_can_be_seen_is_not_left_out() {
+    // Always the same numbers, from 0 to 1.
+    let mut state = 88172645463325252_u64;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 40) as f32 / (1 << 24) as f32
+    };
+    let mut near_zero = |most: f32| (random() * 2.0 - 1.0) * most;
+    let (mut seen, mut left_out, mut needless) = (0, 0, 0);
+    for i in 0..10_000 {
+        let mut vec = |most: f32| vec3(near_zero(most), near_zero(most), near_zero(most));
+        // Far from the origin rounding takes its part.
+        let around = vec([0.0, 100.0, 1e6][i % 3]);
+        let mut camera = Camera3D {
+            fov: 60.0 + vec(55.0).x,
+            size: 10.0 + vec(9.0).x,
+            near: [0.05, 0.5, 3.0][i / 3 % 3],
+            far: [4000.0, 30.0, 6.0][i / 9 % 3],
+            ..Default::default()
+        };
+        if i % 2 == 0 {
+            camera.projection = Projection::Orthogonal;
+        }
+        let turned = |v: Vec3| Transform3D::from_euler(Vec3::ZERO, v);
+        let place = Transform3D {
+            position: around,
+            ..turned(vec(3.0))
+        };
+        let window = [vec2(640.0, 360.0), vec2(90.0, 400.0)][i / 2 % 2];
+        let view = CameraView3D::new(&camera, place.to_affine(), window);
+        // Thin and flat ones too, and some around the camera.
+        let mut size = vec([1.0, 5.0, 40.0][i / 27 % 3]).abs();
+        if i % 7 == 0 {
+            size.y = 0.0;
+        }
+        let aabb = Aabb::new(vec(3.0) - size * 0.5, size);
+        // Also skewed: turned below a parent with an uneven scale.
+        let parent = Transform3D {
+            position: around + vec(12.0),
+            scale: vec(2.0),
+            ..turned(vec(3.0))
+        };
+        let transform = Affine3A::from(parent.to_affine() * turned(vec(3.0)).to_affine());
+
+        let frustum = view.frustum();
+        let clip = view.projection_matrix() * view.view_matrix();
+        let mut is_seen = false;
+        // All beyond one side of the view.
+        let mut beyond = [true; 6];
+        for n in 0..125 {
+            let part = vec3((n % 5) as f32, (n / 5 % 5) as f32, (n / 25) as f32) / 4.0;
+            let point = aabb.position + aabb.size * part;
+            let p = clip * transform.transform_point3(point).extend(1.0);
+            let inside = [p.w + p.x, p.w - p.x, p.w + p.y, p.w - p.y, p.z, p.w - p.z];
+            is_seen |= p.w > 0.0 && inside.iter().all(|d| *d >= 0.0);
+            for (all, d) in beyond.iter_mut().zip(inside) {
+                *all &= d < 0.0;
+            }
+        }
+        let is_visible = frustum.is_visible(&aabb, &transform);
+        assert!(is_visible || !is_seen, "{i}: {camera:?}, {transform:?}");
+        seen += u32::from(is_seen);
+        left_out += u32::from(!is_visible);
+        needless += u32::from(is_visible && beyond.contains(&true));
+    }
+    // Both happen, and it is worth it.
+    println!("{seen} seen, {left_out} left out, {needless} more could be");
+    assert!(seen > 1500 && left_out > 4000, "{seen}, {left_out}");
+    // Turned ones have a larger box around them.
+    assert!(needless * 5 < left_out, "{needless} of {left_out}");
+}
+
+/// Boxes just inside of each side of the view and just outside of it.
+#[test]
+fn a_view_ends_at_its_sides() {
+    let camera = |projection| Camera3D {
+        projection,
+        fov: 90.0,
+        size: 20.0,
+        near: 1.0,
+        far: 50.0,
+        ..Default::default()
+    };
+    let aabb = Aabb::new(Vec3::splat(-0.5), Vec3::ONE);
+    // At 10 metres both see 20 x 40 metres.
+    for projection in [Projection::Perspective, Projection::Orthogonal] {
+        let at = Transform3D::from_position(vec3(100.0, 0.0, 0.0));
+        let view = CameraView3D::new(&camera(projection), at.to_affine(), vec2(200.0, 100.0));
+        let is_visible = |x: f32, y: f32, z: f32, aabb: &Aabb| {
+            let at = Transform3D::from_position(vec3(100.0 + x, y, z));
+            view.frustum().is_visible(aabb, &at.to_affine().into())
+        };
+        // How much of the box the slope of the sides adds.
+        let more = match projection {
+            Projection::Perspective => 1.0,
+            _ => 0.5,
+        };
+        for (inside, outside) in [
+            (vec3(19.9 + more, 0.0, -10.0), vec3(20.6 + more, 0.0, -10.0)),
+            (vec3(0.0, 9.9 + more, -10.0), vec3(0.0, 10.1 + more, -10.0)),
+            (vec3(0.0, 0.0, -0.6), vec3(0.0, 0.0, -0.4)),
+            (vec3(0.0, 0.0, -50.4), vec3(0.0, 0.0, -50.6)),
+        ] {
+            for sign in [1.0, -1.0] {
+                let [a, b] = [inside, outside].map(|v| v * vec3(sign, sign, 1.0));
+                assert!(is_visible(a.x, a.y, a.z, &aabb), "{projection:?}, {a}");
+                assert!(!is_visible(b.x, b.y, b.z, &aabb), "{projection:?}, {b}");
+            }
+        }
+        assert!(!is_visible(0.0, 0.0, 10.0, &aabb), "behind the camera");
+        // One that is larger than the view, and one without a size.
+        let large = Aabb::new(Vec3::splat(-500.0), Vec3::splat(1000.0));
+        assert!(is_visible(3.0, 4.0, 5.0, &large));
+        assert!(is_visible(3.0, 4.0, -20.0, &Aabb::default()));
+        // What is no number is left to the GPU.
+        let endless = Aabb::new(Vec3::splat(f32::MIN), Vec3::splat(f32::INFINITY));
+        assert!(is_visible(0.0, 0.0, 0.0, &endless));
+    }
+}
+
+/// What lies outside takes part neither in the opaque nor in the transparent
+/// ones, and comes back.
+#[test]
+fn only_what_the_view_sees_is_in_batches() {
+    let mut tree = empty();
+    let mesh = cube(&mut tree);
+    let glass = tree.materials_3d.add(StandardMaterial3D {
+        transparency: Transparency::Alpha,
+        ..Default::default()
+    });
+    // By index: 0 to 5, on both sides of the camera at (0, 0, 10).
+    for z in [0.0, 20.0, 5.0] {
+        for material in [Material3DId::NONE, glass] {
+            let node = Node::mesh_instance_3d("Mesh", mesh).with_material_override(material);
+            add(&mut tree, node.with_position_3d(vec3(0.0, 0.0, z)));
+        }
+    }
+    let mut out = Batches3D::default();
+    let s = scene(&mut tree);
+    assert_eq!(
+        drawn(&s, &s.camera.frustum(), &mut out),
+        [vec![0, 4], vec![1, 5]]
+    );
+    let camera = tree.get_node("Camera").unwrap();
+    tree.set_rotation_degrees_3d(camera, vec3(0.0, 180.0, 0.0));
+    let s = scene(&mut tree);
+    assert_eq!(drawn(&s, &s.camera.frustum(), &mut out), [vec![2], vec![3]]);
+    tree.set_rotation_degrees_3d(camera, vec3(90.0, 0.0, 0.0));
+    let s = scene(&mut tree);
+    assert_eq!(drawn(&s, &s.camera.frustum(), &mut out), [vec![], vec![]]);
+    assert!(out.opaque.is_empty() && out.transparent.is_empty());
+    tree.set_rotation_degrees_3d(camera, Vec3::ZERO);
+    let s = scene(&mut tree);
+    assert_eq!(
+        drawn(&s, &s.camera.frustum(), &mut out),
+        [vec![0, 4], vec![1, 5]]
+    );
 }
 
 /// So each one is bound once.
