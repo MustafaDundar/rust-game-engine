@@ -250,6 +250,10 @@ Core Audio and save data goes to the app's `Library/Application Support`. Build 
 for now: apps built with the iOS 27 SDK must use UIKit's scene life cycle to launch, and winit
 0.30 does not yet (apps built with Xcode 26 run on iOS 27 too).
 
+Start games in the simulator with the script: wgpu 31.0.1 stops there right after the start, and
+the script builds the simulator app with a corrected copy of one wgpu crate. Devices use wgpu as
+it is.
+
 ### Screenshots
 
 `tree.save_screenshot("user://shot.png")` saves the next frame as a PNG, like Godot's
