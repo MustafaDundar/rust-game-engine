@@ -339,7 +339,8 @@ impl Renderer {
             canvas.generation = self.last_generation;
         }
         if has_changed {
-            canvas.write_places(&self.device, &self.queue, world);
+            let most = self.device.limits().max_buffer_size;
+            errors.extend(canvas.write_places(&self.device, &self.queue, world, most));
         }
         canvas.ensure_depth(&self.device, size);
         let frame = Frame3D::new(scene, time);
@@ -420,9 +421,10 @@ impl Renderer {
         drawn.meshes = canvas.meshes_drawn;
         let (mut look, mut material, mut surface) = (None, None, None);
         for batch in in_order(&canvas.batches) {
-            let (Some(triangles), Some(group)) = (
+            let (Some(triangles), Some(group), Some(places)) = (
                 canvas.surface(batch.mesh, batch.surface),
                 canvas.material(batch.material),
+                canvas.places_of(batch),
             ) else {
                 continue;
             };
@@ -446,8 +448,7 @@ impl Renderer {
                 pass.set_index_buffer(triangles.indices.slice(..), wgpu::IndexFormat::Uint32);
                 surface = new;
             }
-            let range = batch.first..batch.first + batch.count;
-            pass.draw_indexed(0..triangles.count, 0, range);
+            pass.draw_indexed(0..triangles.count, 0, places);
             drawn.draw_calls += 1;
         }
         drawn
@@ -506,6 +507,46 @@ mod tests {
         assert_eq!(draw(&mut tree), Some((0, 1)));
         tree.materials_3d.remove(material);
         assert_eq!(draw(&mut tree), Some((0, 0)));
+    }
+
+    /// What has no room is left out, and that is said once.
+    #[test]
+    fn there_may_be_too_many_instances() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let camera = Node::camera_3d("Camera", Camera3D::default());
+        tree.add_child(root, camera.with_position_3d(vec3(0.0, 0.0, 5.0)));
+        for _ in 0..2 {
+            let mesh = tree.meshes.add(BoxMesh::default());
+            for _ in 0..3 {
+                tree.add_child(root, Node::mesh_instance_3d("Box", mesh));
+            }
+        }
+        tree.refresh();
+        let list = tree.draw_list();
+        let world = &*list.scene_3d.as_ref().unwrap().world;
+        // Room for so many: how many errors, draw calls and meshes there are.
+        for (room, expected) in [
+            (6, (0, 2, 6)),
+            (4, (1, 2, 4)),
+            (3, (0, 1, 3)),
+            (0, (0, 0, 0)),
+            (6, (0, 2, 6)),
+            (5, (1, 2, 5)),
+        ] {
+            renderer.render(&list, Vec::new());
+            let canvas = renderer.canvas.scene_3d.as_mut().unwrap();
+            let most = room * size_of::<[f32; 12]>() as u64;
+            let error = canvas.write_places(&renderer.device, &renderer.queue, world, most);
+            // Nothing changed, so it draws what was just written.
+            renderer.render(&list, Vec::new());
+            let drawn = (renderer.draw_calls(), renderer.meshes_drawn());
+            assert_eq!((error.iter().count(), drawn.0, drawn.1), expected, "{room}");
+            assert_eq!(renderer.take_errors(), Vec::<String>::new());
+        }
     }
 
     /// Then a texture stays as it is, and 3D goes on.
