@@ -93,7 +93,8 @@ Graphics: llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan, software)
 
 ### With 3D nodes
 
-There are `Node3D` and `Camera3D` now, and nothing 3D is drawn yet. The transforms of 3D nodes are in a
+This was measured when there were `Node3D` and `Camera3D`, but nothing 3D was drawn; drawing meshes is not
+measured yet. The transforms of 3D nodes are in a
 table of their own, and only nodes that moved, and those below them, are looked at. This table shows the median
 of seven runs.
 
