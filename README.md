@@ -1328,8 +1328,8 @@ What differs from Godot:
   not clear it there, so to switch, call `make_camera_3d_current`.
 
 An animation can move all of this too, by the names that the scene file has (`"Eyes:fov"`,
-`"Eyes:position:z"`). A track for a node that does not have the property is an error when a scene file is
-loaded, and a warning when an animation made in code plays.
+`"Eyes:position:z"`). A track with a name that only 3D nodes have (`fov`, `scale:x`), for a
+node without it, is an error when a scene file is loaded, and a warning when an animation made in code plays.
 
 `NodeKind`, `Variant`, `TweenValue`, `TweenProperty`, `TrackKind`, `MetaValue` and `KeyValueDesc` will
 grow with 3D, so a `match` on one of them needs a `_` arm. The prelude has new names, such as `Vec3`,
