@@ -815,6 +815,19 @@ fn wrong_resources_are_refused() {
             "{\"a\": {\"type\": \"BoxMesh\", \"material\": \"#b\"}}",
             "\"b\"",
         ),
+        // Was a material, and is a mesh with this very change.
+        (
+            "Room",
+            "resources/wood",
+            "{\"type\": \"SphereMesh\", \"material\": \"#wood\"}",
+            "is no material",
+        ),
+        (
+            "Room",
+            "resources",
+            "{\"a\": {\"type\": \"BoxMesh\", \"material\": \"#a\"}}",
+            "is no material",
+        ),
         ("Room", "resources", "{\"a\": 5}", "a"),
         ("Room", "resources", "5", ""),
     ] {
@@ -836,6 +849,33 @@ fn wrong_resources_are_refused() {
         assert!(d.apply(edit, "Paste", None, 0.0).is_err(), "{text}");
     }
     assert_eq!(d.scene().print(), SHARED);
+}
+
+/// Written by hand: the scene opens, and says what is wrong.
+#[test]
+fn meshes_that_name_each_other_can_be_opened() {
+    let text = r##"(format: 3, name: "Room", type: "Node3D", resources: {
+        "a": {"type": "BoxMesh", "material": "#b"},
+        "b": {"type": "SphereMesh", "material": "#a"},
+        "c": {"type": "BoxMesh", "material": "#c"},
+    }, children: [
+        (name: "A", type: "MeshInstance3D", properties: {"mesh": "#a"}),
+        (name: "B", type: "MeshInstance3D", properties: {"mesh": "#c"}),
+    ])"##;
+    let d = from_text(text).expect("a scene");
+    let mut stage = Stage::new(Vec2::new(1280.0, 720.0));
+    stage.sync(d.scene(), d.base_dir());
+    let nodes = ["A", "B"].map(|name| find(&d, name));
+    assert_eq!(
+        stage.problems().iter().map(|p| p.0).collect::<Vec<_>>(),
+        nodes
+    );
+    for (uid, problem) in stage.problems() {
+        assert!(problem.contains("is no material"), "{problem}");
+        let node = stage.node(*uid).expect("shown");
+        let mesh = stage.tree().mesh_instance_3d(node).unwrap().mesh;
+        assert!(stage.tree().meshes.get(mesh).is_some());
+    }
 }
 
 /// What the stage has of a mesh or a material goes with the last edit of it, and
