@@ -1367,3 +1367,92 @@ fn output_can_be_read_while_it_comes() {
     assert!(text.starts_with("> sh -c"), "{text}");
     w.key(Key::F8);
 }
+
+#[test]
+fn numbers_of_3d_nodes_are_edited_at_the_right() {
+    let folder = Folder::new("three");
+    let scenes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rge_core/tests/scenes");
+    let text = read(&scenes.join("mixed_3d.ron"));
+    let path = folder.file("mixed_3d.ron", &text);
+    folder.file("crate_3d.ron", &read(&scenes.join("crate_3d.ron")));
+    folder.file("flat.ron", "(name: \"Flat\", type: \"Sprite2D\")");
+    let mut w = Window::open("three", Some(&path));
+    let entry = |w: &mut Window, path: &[usize], key: &str| {
+        let document = w.editor().document().unwrap();
+        let node = document.scene().at(path).unwrap();
+        node.entry("properties", key).map(str::to_owned)
+    };
+
+    // Every property has a row, and what is 2D has none.
+    let at = w.row(&[0]);
+    w.click(at);
+    assert_eq!(w.selected(), ["Player"]);
+    let inspector = w.editor().inspector();
+    let parts = |name: &str| inspector.field(name).map(<[NodeId]>::len);
+    assert_eq!(parts("properties/position"), Some(3));
+    assert_eq!(parts("properties/quaternion"), Some(4));
+    assert_eq!(parts("visible"), Some(1));
+    for name in [
+        "position",
+        "scale",
+        "properties",
+        "properties/fov",
+        "format",
+    ] {
+        assert_eq!(parts(name), None, "{name}");
+    }
+
+    let at = w.field("properties/position", 2);
+    w.click(at);
+    w.retype("-7,5");
+    w.key(Key::Enter);
+    assert_eq!(entry(&mut w, &[0], "position").unwrap(), "(0, 1, -7.5)");
+    w.undo();
+    assert_eq!(w.text(), text);
+
+    // What cannot be used stays in its field.
+    let at = w.field("properties/scale", 0);
+    w.click(at);
+    w.retype("big");
+    w.key(Key::Enter);
+    let error = w.editor().inspector().field_error("properties/scale");
+    assert_eq!(error, Some("\"big\" is not a number"));
+    assert_eq!(w.text(), text);
+    w.key(Key::Escape);
+
+    // A camera: a list, a check box and the button that resets.
+    let at = w.row(&[0, 0]);
+    w.click(at);
+    assert_eq!(w.selected(), ["Eyes"]);
+    let at = w.field("properties/current", 0);
+    w.click(at);
+    assert_eq!(
+        entry(&mut w, &[0, 0], "current"),
+        None,
+        "that is the default"
+    );
+    let reset = w.editor().inspector().reset_button("properties/fov");
+    let at = w.center(reset.unwrap());
+    w.click(at);
+    assert_eq!(entry(&mut w, &[0, 0], "fov"), None);
+    assert_eq!(entry(&mut w, &[0, 0], "near").unwrap(), "0.1");
+
+    // An instance has the properties of its root.
+    let at = w.row(&[2]);
+    w.click(at);
+    assert_eq!(w.selected(), ["Crate"]);
+    let inspector = w.editor().inspector();
+    assert!(inspector.field("properties/scale").is_some());
+    assert!(inspector.field("properties/fov").is_none());
+    assert!(inspector.field("position").is_none());
+    let at = w.field("properties/position", 0);
+    w.click(at);
+    w.retype("8");
+    w.key(Key::Enter);
+    assert_eq!(entry(&mut w, &[2], "position").unwrap(), "(8, 0, 0)");
+
+    w.save();
+    let saved = read(&path);
+    assert_eq!(saved, w.text());
+    assert!(saved.contains("// where it starts") && !w.modified());
+}

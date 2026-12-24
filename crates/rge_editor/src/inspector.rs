@@ -6,20 +6,25 @@
 //! was.
 
 use std::collections::HashSet;
+use std::path::Path;
 
-use rge::rge_core::{INSTANCE_OVERRIDES, PropertyInfo, PropertyKind, TextEvent, node_types};
+use rge::rge_core::{
+    INSTANCE_OVERRIDES, NodeType3D, Property3D, Property3DKind, PropertyInfo, PropertyKind,
+};
+use rge::rge_core::{TextEvent, node_type_3d, node_types};
 use rge::{Ctx, HAlign, Key, MouseButton, Node, NodeId, NodeKind, Rect2, SceneTree};
 use rge::{Variant, Vec2};
 
 use crate::dialogs::{Kind, Purpose, Typed};
-use crate::document::{Edit, FieldChange};
+use crate::document::{Edit, FieldChange, PROPERTIES};
 use crate::editor::{Command, Editor};
 use crate::layout::HEADER;
 use crate::literal::{indent, numbers, outdent, quote, to_color, unquote};
-use crate::refs::type_name;
+use crate::refs::{Instances, type_name};
 use crate::scene_panel::shown_name;
 use crate::text::{NodeText, NodeUid, SceneText};
 use crate::ui::{self, FIELD, button, label, place, set_text, show};
+use crate::view::has_field;
 
 const ROW: f32 = 30.0;
 /// Room for the button that resets a field.
@@ -142,6 +147,31 @@ fn widget(kind: PropertyKind, value: Option<&str>) -> Widget {
         PropertyKind::File(extensions) => Widget::File(extensions),
         PropertyKind::Ron => Widget::Ron,
     };
+    able(widget, value)
+}
+
+/// The same for a property of a 3D node.
+fn widget_3d(kind: Property3DKind, value: Option<&str>) -> Widget {
+    let numbered = |parts| Widget::Numbers {
+        parts,
+        whole: false,
+    };
+    let widget = match kind {
+        Property3DKind::Bool => Widget::Check,
+        Property3DKind::Float { .. } => numbered(&[""]),
+        Property3DKind::Vec3 { .. } => numbered(&["x", "y", "z"]),
+        Property3DKind::Quat => numbered(&["x", "y", "z", "w"]),
+        Property3DKind::Enum(names) => Widget::Options {
+            names,
+            quoted: true,
+        },
+        _ => Widget::Ron,
+    };
+    able(widget, value)
+}
+
+/// This widget if it can show the value, else its text.
+fn able(widget: Widget, value: Option<&str>) -> Widget {
     match value {
         Some(value) if texts(&widget, Some(value)).is_none() => Widget::Ron,
         _ => widget,
@@ -291,12 +321,47 @@ fn override_info(name: &str) -> Option<&'static PropertyInfo> {
 fn value(node: &NodeText, field: &str) -> Option<String> {
     match field {
         "name" => Some(shown_name(node)),
-        _ => node.field(field).map(str::to_owned),
+        _ => match field.strip_prefix(PROPERTIES) {
+            Some(name) => node.entry("properties", name),
+            None => node.field(field),
+        }
+        .map(str::to_owned),
     }
 }
 
+/// The rows for the `properties` of a 3D node.
+fn specs_3d(node: &NodeText, node_type: &NodeType3D, explicit: bool) -> Vec<Spec> {
+    let has = |name: &str| node.entry("properties", name).is_some();
+    let in_files = node_type.properties.iter().filter(|p| p.in_files);
+    let row = |p: &Property3D| {
+        let value = node.entry("properties", p.name).map(str::to_owned);
+        // The angles are not the default if there is a quaternion.
+        let turned = match p.name {
+            "quaternion" => has("rotation_degrees"),
+            "rotation_degrees" => has("quaternion"),
+            _ => false,
+        };
+        let flag = p.kind == Property3DKind::Bool;
+        Spec {
+            section: match explicit {
+                true => CHANGES.to_owned(),
+                false => p.section.to_owned(),
+            },
+            name: format!("{PROPERTIES}{}", p.name),
+            widget: widget_3d(p.kind, value.as_deref()),
+            value,
+            default: ((!explicit || flag) && !turned).then_some(p.default),
+            explicit,
+        }
+    };
+    in_files.map(row).collect()
+}
+
+/// The section for what an instance has in place of what its file says.
+const CHANGES: &str = "Changes to the instance";
+
 /// The rows for a node.
-fn specs(node: &NodeText) -> Vec<Spec> {
+fn specs(node: &NodeText, instances: &Instances) -> Vec<Spec> {
     let desc = node.desc();
     let own = |name: &str| node.field(name).map(str::to_owned);
     let mut out = vec![Spec {
@@ -308,10 +373,15 @@ fn specs(node: &NodeText) -> Vec<Spec> {
         explicit: true,
     }];
     let explicit = desc.instance.is_some();
-    let mut add = |section: &str, info: &PropertyInfo| {
+    let type_3d = instances.type_of(node).and_then(|t| node_type_3d(&t));
+    let mut rows_3d = type_3d.map_or(Vec::new(), |t| specs_3d(node, t, explicit));
+    if !explicit {
+        out.append(&mut rows_3d);
+    }
+    let row = |section: &str, info: &PropertyInfo| {
         let value = own(info.name);
         let flag = matches!(info.kind, PropertyKind::Bool);
-        out.push(Spec {
+        Spec {
             section: section.to_owned(),
             name: info.name.to_owned(),
             widget: widget(info.kind, value.as_deref()),
@@ -319,7 +389,7 @@ fn specs(node: &NodeText) -> Vec<Spec> {
             // What an instance has without the field is in its own file.
             default: info.default.filter(|_| !explicit || flag),
             explicit,
-        });
+        }
     };
     if explicit {
         let file = PropertyInfo {
@@ -327,32 +397,41 @@ fn specs(node: &NodeText) -> Vec<Spec> {
             kind: PropertyKind::File(&["ron"]),
             default: None,
         };
-        add("Instance", &file);
+        out.push(row("Instance", &file));
+        out.append(&mut rows_3d);
         for name in INSTANCE_OVERRIDES {
-            if let Some(info) = override_info(name) {
-                add("Changes to the instance", info);
+            if let Some(info) = override_info(name).filter(|_| has_field(node, name, instances)) {
+                out.push(row(CHANGES, info));
             }
         }
     } else if let Some(info) = rge::rge_core::node_type(type_name(node)) {
         for section in info.sections {
             for property in section.properties {
-                add(section.title, property);
+                out.push(row(section.title, property));
             }
         }
     }
     // Everything else in the file, so that nothing is hidden.
     let known: HashSet<String> = out.iter().map(|s| s.name.clone()).collect();
-    for name in node.field_names() {
-        if !known.contains(name) && !matches!(name, "type" | "children" | "instance") {
-            out.push(Spec {
-                section: "Other fields in the file".to_owned(),
-                name: name.to_owned(),
-                widget: Widget::Ron,
-                value: own(name),
-                default: None,
-                explicit: true,
-            });
-        }
+    let entries = node.entries("properties").into_iter();
+    let entries: Vec<String> = entries.map(|(k, _)| format!("{PROPERTIES}{k}")).collect();
+    let fields = node.field_names().map(str::to_owned);
+    let fields = fields.filter(|name| match &**name {
+        // The version comes by itself.
+        "type" | "children" | "instance" | "format" => false,
+        "properties" => entries.is_empty(),
+        _ => true,
+    });
+    let others: Vec<String> = fields.chain(entries.iter().cloned()).collect();
+    for name in others.into_iter().filter(|name| !known.contains(name)) {
+        out.push(Spec {
+            section: "Other fields in the file".to_owned(),
+            widget: Widget::Ron,
+            value: value(node, &name),
+            name,
+            default: None,
+            explicit: true,
+        });
     }
     out
 }
@@ -360,6 +439,13 @@ fn specs(node: &NodeText) -> Vec<Spec> {
 // ---------------------------------------------------------------------------
 // The panel
 // ---------------------------------------------------------------------------
+
+impl Spec {
+    /// What the row is called.
+    fn title(&self) -> &str {
+        self.name.strip_prefix(PROPERTIES).unwrap_or(&self.name)
+    }
+}
 
 impl Inspector {
     pub fn new(tree: &mut SceneTree, me: NodeId) -> Self {
@@ -526,7 +612,7 @@ impl Inspector {
                 self.sections.push((spec.section.clone(), head, text));
             }
             let mut add = |node: Node| tree.add_child(self.content, node);
-            let title = add(label("Property", &spec.name, "DimLabel"));
+            let title = add(label("Property", spec.title(), "DimLabel"));
             let size = Vec2::new(60.0, FIELD);
             let mut names = Vec::new();
             let mut extra = None;
@@ -690,7 +776,7 @@ impl Inspector {
                     Vec2::new(w.max(8.0).round(), FIELD),
                 )
             };
-            let name = ui::fit(tree, &row.spec.name, ui::FONT_SIZE, middle - left - 6.0);
+            let name = ui::fit(tree, row.spec.title(), ui::FONT_SIZE, middle - left - 6.0);
             set_text(tree, row.label, &name);
             place(tree, row.label, box_at(left, y, middle - left));
             place(tree, row.reset, box_at(end + 2.0, y, RESET - 6.0));
@@ -710,7 +796,7 @@ impl Inspector {
                         place(tree, row.names[i], box_at(x, y, title));
                         place(tree, id, box_at(x + title, y, part - title));
                     }
-                    y += (ROW - 2.0) * (parts.len() / 2 - 1) as f32;
+                    y += (ROW - 2.0) * (parts.len().div_ceil(2) - 1) as f32;
                 }
                 Widget::Color => {
                     if let Some(id) = row.extra {
@@ -851,7 +937,8 @@ impl Editor {
         let document = self.document.as_ref();
         let node = self.selected();
         let text = document.and_then(|d| d.scene().node(node?));
-        let specs = text.map(|t| specs(t)).unwrap_or_default();
+        let instances = Instances::new(document.map_or(Path::new(""), |d| d.base_dir()));
+        let specs = text.map(|t| specs(t, &instances)).unwrap_or_default();
         let panel = &mut self.inspector;
         panel.rect = self.rects.inspector;
         let shape = |s: &Spec| (s.section.clone(), s.name.clone(), s.widget);
@@ -1086,7 +1173,7 @@ impl Editor {
             row.restore(ctx.tree);
         }
         self.stale = true;
-        result.map_err(|e| format!("{}: {e}", self.inspector.rows[i].spec.name))
+        result.map_err(|e| format!("{}: {e}", self.inspector.rows[i].spec.title()))
     }
 
     /// Changes the field of a row to a value in RON, or takes it out.
@@ -1106,7 +1193,7 @@ impl Editor {
                     field: name.clone(),
                     value,
                 };
-                (Edit::Set(vec![change]), format!("Set {name}"))
+                (Edit::Set(vec![change]), format!("Set {}", row.spec.title()))
             }
         };
         let done = self.try_apply(ctx, edit, &label, None);
@@ -1114,7 +1201,8 @@ impl Editor {
         // The field shows what the scene has now: it may have been limited.
         let document = self.document.as_ref();
         let text = document.and_then(|d| d.scene().node(node));
-        let spec = text.and_then(|t| specs(t).into_iter().find(|s| s.name == name));
+        let instances = Instances::new(document.map_or(Path::new(""), |d| d.base_dir()));
+        let spec = text.and_then(|t| specs(t, &instances).into_iter().find(|s| s.name == name));
         if let Some(spec) = spec.filter(|s| s.widget == self.inspector.rows[i].spec.widget) {
             self.inspector.fill(ctx.tree, i, spec, true);
         }
@@ -1318,7 +1406,7 @@ mod tests {
         .expect("a scene");
         let root = document.scene().root();
         let names = |node: &NodeText| {
-            let specs = specs(node);
+            let specs = specs(node, &Instances::new(Path::new("")));
             let set = specs.into_iter().filter(|s| s.value.is_some());
             set.map(|s| (s.name, s.widget == Widget::Ron))
                 .collect::<Vec<_>>()

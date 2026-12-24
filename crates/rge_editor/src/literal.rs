@@ -1,7 +1,7 @@
 //! Single values as RON text: what property fields show and what they accept.
 
-use rge::rge_core::scene_file::ColorValue;
-use rge::rge_core::{PropertyInfo, PropertyKind};
+use rge::rge_core::scene_file::{ColorValue, PropertyValue};
+use rge::rge_core::{Property3D, Property3DKind, PropertyInfo, PropertyKind};
 use rge::{Color, Vec2};
 
 use crate::text::{Token, indent_lines, single_value, tokens};
@@ -146,8 +146,42 @@ pub(crate) fn check(property: &PropertyInfo, value: &str) -> Result<Option<Strin
     }
 }
 
+/// Checks a new value of a property of a 3D node. Returns another value to use
+/// if this one is out of range.
+pub(crate) fn check_3d(property: &Property3D, value: &str) -> Result<Option<String>, String> {
+    let read = ron::from_str::<PropertyValue>(value);
+    match (property.kind, read) {
+        (Property3DKind::Bool, Ok(PropertyValue::Bool(_)))
+        | (Property3DKind::Vec3 { .. }, Ok(PropertyValue::Vec3(_)))
+        | (Property3DKind::Quat, Ok(PropertyValue::Quat(_))) => Ok(None),
+        (
+            Property3DKind::Float { min, max, .. },
+            Ok(PropertyValue::Int(_) | PropertyValue::Float(_)),
+        ) => {
+            let n = numbers(value).and_then(|n| n.first().copied());
+            let n = n.ok_or("must be a number")? as f32;
+            Ok((n.clamp(min, max) != n).then(|| number(n.clamp(min, max))))
+        }
+        (Property3DKind::Enum(names), Ok(PropertyValue::Str(text)))
+            if names.contains(&text.as_str()) =>
+        {
+            Ok(None)
+        }
+        (kind, _) => Err(match kind {
+            Property3DKind::Bool => "must be true or false".to_owned(),
+            Property3DKind::Float { .. } => "must be a number".to_owned(),
+            Property3DKind::Vec3 { .. } => "must be three numbers: (x, y, z)".to_owned(),
+            Property3DKind::Quat => "must be a quaternion: (x, y, z, w)".to_owned(),
+            Property3DKind::Enum(names) => {
+                format!("must be one of \"{}\"", names.join("\", \""))
+            }
+            _ => "has another kind of value".to_owned(),
+        }),
+    }
+}
+
 /// The value in `Some(value)`, which scene files may leave out.
-fn without_some(value: &str) -> &str {
+pub(crate) fn without_some(value: &str) -> &str {
     let inner = value.strip_prefix("Some").map(|v| v.trim_start());
     inner
         .and_then(|v| v.strip_prefix('(')?.strip_suffix(')'))

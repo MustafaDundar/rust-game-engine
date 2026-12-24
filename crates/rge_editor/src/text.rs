@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rge::PackedScene;
 use rge::rge_core::scene_file::NodeDesc;
 
+use crate::literal::{quote, unquote, without_some};
+
 /// Names a node of the document for as long as the editor runs, through edits,
 /// moves and undo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -416,6 +418,28 @@ impl NodeText {
         })
     }
 
+    /// The entries of a field that is a map with texts as keys, such as
+    /// `properties`, as the file has them.
+    pub fn entries(&self, field: &str) -> Vec<(String, &str)> {
+        let text = self.field(field).unwrap_or_default();
+        let mut out = Vec::new();
+        // The engine has read it, so there are no errors.
+        let _ = each_value(text, &mut |way, range| {
+            if let [Key::Entry(key)] = way
+                && let Some(key) = unquote(key)
+            {
+                out.push((key, &text[range]));
+            }
+        });
+        out
+    }
+
+    /// The value of an entry of such a field. The last one counts.
+    pub fn entry(&self, field: &str, key: &str) -> Option<&str> {
+        let entries = self.entries(field).into_iter().rev();
+        entries.into_iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
     fn items(&self) -> &[Child] {
         self.fields
             .iter()
@@ -432,6 +456,10 @@ impl NodeText {
         text.push(enable);
         text.push(&self.open);
         for f in &self.fields {
+            // Only that of the root counts, and it was read with the whole file.
+            if *f.name == *"format" {
+                continue;
+            }
             if let Value::Raw(value) = &f.value {
                 for piece in [&f.lead, &f.name_text, &f.colon, value, &f.trail] {
                     text.push(piece);
@@ -440,8 +468,118 @@ impl NodeText {
         }
         text.push(&self.close);
         let scene = PackedScene::parse(&text.out, "").map_err(|e| message(&e))?;
-        self.desc = Rc::new(scene.root);
+        let mut desc = scene.root;
+        if let Some(format) = self.field("format").filter(|f| *f != "None") {
+            let format = ron::from_str(without_some(format));
+            desc.format = Some(format.map_err(|_| "format: must be a whole number")?);
+        }
+        self.desc = Rc::new(desc);
         Ok(())
+    }
+
+    /// Sets the value of field `i`, or makes a field with this name if there is
+    /// none. `new_line` is for one on a line of its own.
+    fn put(&mut self, i: Option<usize>, name: &str, name_text: &str, value: &str, new_line: &str) {
+        if let Some(i) = i {
+            let f = &mut self.fields[i];
+            if let Value::Raw(old) = &f.value {
+                // Comments in the old value, unless the new one has them.
+                let mut kept: Vec<&str> = comments(value).collect();
+                let lost = comments(old).filter(|c| {
+                    let kept_at = kept.iter().position(|k| k == c);
+                    kept_at.map(|i| kept.remove(i)).is_none()
+                });
+                let lost = comments_before(lost, line_start(&f.lead));
+                f.lead = format!("{}{lost}", f.lead).into();
+            }
+            f.value = Value::Raw(value.into());
+            return;
+        }
+        let mut field = Field {
+            lead: "".into(),
+            name: name.into(),
+            name_text: name_text.into(),
+            colon: ": ".into(),
+            value: Value::Raw(value.into()),
+            trail: ",".into(),
+        };
+        let last = self.fields.iter().rposition(|f| *f.name != *"children");
+        match last {
+            // The version and the name come first.
+            _ if matches!(name_text, "format" | "name") && !self.fields.is_empty() => {
+                let first = &mut self.fields[0];
+                match line_start(&first.lead) {
+                    Some(line) => field.lead = line.into(),
+                    None => first.lead = format!(" {}", first.lead.trim_start()).into(),
+                }
+                self.fields.insert(0, field);
+            }
+            Some(i) => {
+                let before = &mut self.fields[i];
+                let ends_line = comments(&before.trail).any(|c| c.starts_with("//"));
+                field.lead = match line_start(&before.lead) {
+                    Some(line) => line.into(),
+                    None if ends_line => new_line.into(),
+                    None => " ".into(),
+                };
+                if !has_comma(&before.trail) {
+                    before.trail = with_comma(&before.trail);
+                    field.trail = "".into();
+                }
+                self.fields.insert(i + 1, field);
+            }
+            None => {
+                match self.fields.first_mut() {
+                    Some(children) if line_start(&children.lead).is_none() => {
+                        children.lead = format!(" {}", children.lead.trim_start()).into();
+                    }
+                    Some(children) => {
+                        field.lead = line_start(&children.lead).unwrap_or_default().into();
+                    }
+                    None => field.trail = "".into(),
+                }
+                self.fields.insert(0, field);
+            }
+        }
+    }
+
+    /// Takes field `i` away. Its comments stay.
+    fn take_out(&mut self, i: usize) {
+        let old = self.fields.remove(i);
+        let line = line_start(&old.lead);
+        let mut stays = String::new();
+        if comments(&old.lead).next().is_some() {
+            stays.push_str(old.lead.trim_end());
+        }
+        let Value::Raw(value) = &old.value else {
+            unreachable!("children are no such field");
+        };
+        for c in comments(&old.colon)
+            .chain(comments(value))
+            .chain(comments(&old.trail))
+        {
+            match line {
+                Some(line) => stays.push_str(&format!("{line}{c}")),
+                None => stays.push_str(&format!(" {}", inline_comment(c))),
+            }
+        }
+        if i == self.fields.len() {
+            self.close = format!("{stays}{}", self.close).into();
+            if !has_comma(&old.trail)
+                && let Some(last) = self.fields.last_mut()
+            {
+                last.trail = without_comma(&last.trail);
+            }
+        } else {
+            let next = &mut self.fields[i];
+            // The first one starts right after the bracket.
+            next.lead = if i == 0 && line_start(&next.lead).is_none() {
+                let space = space_of(&old.lead);
+                format!("{stays}{space}{}", next.lead.trim_start()).into()
+            } else {
+                format!("{stays}{}", next.lead).into()
+            };
+        }
     }
 
     /// Changes every piece of the node and what is in it.
@@ -744,6 +882,51 @@ impl SceneText {
         // under the first one after a bracket.
         " ".repeat((indent.len() / 4 + 1) * 4)
     }
+}
+
+/// A map with texts as keys, taken apart as if it was a node with these fields.
+fn read_map(text: &str) -> Result<NodeText, String> {
+    let mut parser = Parser {
+        text,
+        at: skip_trivia(text, 0)?,
+        enable: "",
+        depth: 0,
+    };
+    if !parser.starts_with('{') {
+        return Err("a map must start with '{'".to_owned());
+    }
+    let open = parser.take(parser.at + 1);
+    let mut fields = Vec::new();
+    let close = loop {
+        let start = parser.at;
+        let lead = parser.trivia()?;
+        if parser.starts_with('}') {
+            parser.at = start;
+            break parser.take(start + lead.len() + 1);
+        }
+        let name_text = parser.take(value_end(text, parser.at)?);
+        let start = parser.at;
+        let colon = skip_trivia(text, start)?;
+        if !text[colon..].starts_with(':') {
+            return Err(format!("a ':' is missing after {name_text}"));
+        }
+        let colon = parser.take(skip_trivia(text, colon + 1)?);
+        fields.push(Field {
+            lead,
+            name: unquote(&name_text).ok_or("a key is no text")?.into(),
+            name_text,
+            colon,
+            value: Value::Raw(parser.take(value_end(text, parser.at)?)),
+            trail: parser.trail()?,
+        });
+    };
+    Ok(NodeText {
+        uid: NodeUid::new(),
+        open,
+        fields,
+        close,
+        desc: Rc::default(),
+    })
 }
 
 struct Parser<'a> {
@@ -1127,76 +1310,52 @@ impl SceneText {
         let enable = self.format.enable.clone();
         let there = self.node(node).ok_or("the node is not there any more")?;
         let found = there.fields.iter().position(|f| *f.name == *name);
-        if let Some(i) = found {
-            if there.field(name) == Some(&value) {
-                return Ok(());
-            }
-            return self.change(node, |n| {
-                let f = &mut n.fields[i];
-                if let Value::Raw(old) = &f.value {
-                    // Comments in the old value, unless the new one has them.
-                    let mut kept: Vec<&str> = comments(&value).collect();
-                    let lost = comments(old).filter(|c| {
-                        let kept_at = kept.iter().position(|k| k == c);
-                        kept_at.map(|i| kept.remove(i)).is_none()
-                    });
-                    let lost = comments_before(lost, line_start(&f.lead));
-                    f.lead = format!("{}{lost}", f.lead).into();
-                }
-                f.value = Value::Raw(value.into());
-                n.read(&enable)
-            })?;
+        if found.is_some() && there.field(name) == Some(&value) {
+            return Ok(());
         }
         let new_line = self.new_line(node);
         self.change(node, |n| {
-            let mut field = Field {
-                lead: "".into(),
-                name: name.into(),
-                name_text: name.into(),
-                colon: ": ".into(),
-                value: Value::Raw(value.into()),
-                trail: ",".into(),
-            };
-            let last = n.fields.iter().rposition(|f| *f.name != *"children");
-            match last {
-                // A name comes first.
-                _ if name == "name" && !n.fields.is_empty() => {
-                    let first = &mut n.fields[0];
-                    match line_start(&first.lead) {
-                        Some(line) => field.lead = line.into(),
-                        None => first.lead = format!(" {}", first.lead.trim_start()).into(),
-                    }
-                    n.fields.insert(0, field);
-                }
-                Some(i) => {
-                    let before = &mut n.fields[i];
-                    let ends_line = comments(&before.trail).any(|c| c.starts_with("//"));
-                    field.lead = match line_start(&before.lead) {
-                        Some(line) => line.into(),
-                        None if ends_line => new_line.into(),
-                        None => " ".into(),
-                    };
-                    if !has_comma(&before.trail) {
-                        before.trail = with_comma(&before.trail);
-                        field.trail = "".into();
-                    }
-                    n.fields.insert(i + 1, field);
-                }
-                None => {
-                    match n.fields.first_mut() {
-                        Some(children) if line_start(&children.lead).is_none() => {
-                            children.lead = format!(" {}", children.lead.trim_start()).into();
-                        }
-                        Some(children) => {
-                            field.lead = line_start(&children.lead).unwrap_or_default().into();
-                        }
-                        None => field.trail = "".into(),
-                    }
-                    n.fields.insert(0, field);
-                }
-            }
+            n.put(found, name, name, &value, &new_line);
             n.read(&enable)
         })?
+    }
+
+    /// Sets an entry of a field that is a map with texts as keys, or takes it
+    /// away, and the field with the last one. The other entries and all comments
+    /// stay.
+    pub fn set_entry(
+        &mut self,
+        node: NodeUid,
+        field: &str,
+        key: &str,
+        value: Option<&str>,
+    ) -> TextResult {
+        let there = self.node(node).ok_or("the node is not there any more")?;
+        let Some(old) = there.field(field) else {
+            let Some(value) = value else {
+                return Ok(());
+            };
+            let map = format!("{{{}: {}}}", quote(key), single_value(value)?);
+            return self.set_field(node, field, Some(&map));
+        };
+        let mut map = read_map(old)?;
+        let place = |map: &NodeText| map.fields.iter().rposition(|f| *f.name == *key);
+        if let Some(value) = value {
+            let value = convert_breaks(single_value(value)?, self.format.line_break);
+            let new_line = self.new_line(node) + if self.format.tabs { "\t" } else { "    " };
+            map.put(place(&map), key, &quote(key), &value, &new_line);
+        } else {
+            // It may be there twice.
+            while let Some(i) = place(&map) {
+                if map.fields.len() == 1 {
+                    return self.set_field(node, field, None);
+                }
+                map.take_out(i);
+            }
+        }
+        let mut p = Printer::new(self.format.line_break);
+        p.node(&map, &|_| false);
+        self.set_field(node, field, Some(&p.out))
     }
 
     /// A line break with the indentation for a field on a line of its own.
@@ -1219,41 +1378,7 @@ impl SceneText {
             return Ok(());
         };
         self.change(node, |n| {
-            let old = n.fields.remove(i);
-            let line = line_start(&old.lead);
-            let mut stays = String::new();
-            if comments(&old.lead).next().is_some() {
-                stays.push_str(old.lead.trim_end());
-            }
-            let Value::Raw(value) = &old.value else {
-                unreachable!("children are no such field");
-            };
-            for c in comments(&old.colon)
-                .chain(comments(value))
-                .chain(comments(&old.trail))
-            {
-                match line {
-                    Some(line) => stays.push_str(&format!("{line}{c}")),
-                    None => stays.push_str(&format!(" {}", inline_comment(c))),
-                }
-            }
-            if i == n.fields.len() {
-                n.close = format!("{stays}{}", n.close).into();
-                if !has_comma(&old.trail)
-                    && let Some(last) = n.fields.last_mut()
-                {
-                    last.trail = without_comma(&last.trail);
-                }
-            } else {
-                let next = &mut n.fields[i];
-                // The first one starts right after the bracket.
-                next.lead = if i == 0 && line_start(&next.lead).is_none() {
-                    let space = space_of(&old.lead);
-                    format!("{stays}{space}{}", next.lead.trim_start()).into()
-                } else {
-                    format!("{stays}{}", next.lead).into()
-                };
-            }
+            n.take_out(i);
             n.read(&enable)
         })?
     }

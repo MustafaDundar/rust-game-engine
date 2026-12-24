@@ -107,6 +107,16 @@ impl Stage {
         if self.root.is_none() {
             how = Sync::Fresh;
         }
+        // A 3D node does not take a 2D place: building says so.
+        let wrong = |n: &Rc<NodeText>| {
+            let live = self.node(n.uid()).and_then(|id| self.tree.node(id));
+            let d = n.desc();
+            live.is_some_and(|n| n.kind.is_3d())
+                && (d.position.is_some() || d.rotation_degrees.is_some() || d.scale.is_some())
+        };
+        if how == Sync::Patch && scene.nodes().any(wrong) {
+            how = Sync::Rebuild;
+        }
         if how == Sync::Rebuild && self.rebuilds >= MAX_REBUILDS {
             how = Sync::Fresh;
         }
@@ -535,6 +545,8 @@ impl Stage {
             Shape2D::Rect { size } => Extent::Rect(Rect2::new(*size * -0.5, *size)),
         };
         match &mut node.kind {
+            // Its place is not one on the canvas.
+            kind if kind.is_3d() => Extent::Nothing,
             NodeKind::Node
             | NodeKind::Timer { .. }
             | NodeKind::AudioStreamPlayer { spatial: None, .. }

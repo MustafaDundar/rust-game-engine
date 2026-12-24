@@ -9,7 +9,7 @@ use rge::{Color, Ctx, HAlign, MouseButton, Node, NodeId, Rect2, SceneTree, Varia
 use crate::dialogs::Typed;
 use crate::document::{Document, Edit, FieldChange};
 use crate::editor::{Command, Editor, Event, file_name};
-use crate::refs::type_name;
+use crate::refs::{Instances, type_name};
 use crate::text::{NodeText, NodeUid};
 use crate::ui;
 
@@ -352,6 +352,7 @@ fn rows(document: &Document, problems: &HashSet<NodeUid>) -> Vec<Row> {
         parent: Option<NodeUid>,
         depth: usize,
         problems: &HashSet<NodeUid>,
+        instances: &Instances,
         out: &mut Vec<Row>,
     ) {
         let desc = node.desc();
@@ -360,7 +361,7 @@ fn rows(document: &Document, problems: &HashSet<NodeUid>) -> Vec<Row> {
             marks.push(file_name(Path::new(instance)));
         }
         marks.extend(desc.script.iter().map(|s| format!("{s}()")));
-        let shown = crate::view::has_field(node, "visible");
+        let shown = crate::view::has_field(node, "visible", instances);
         let icon = match desc.instance {
             Some(_) => "scene",
             None => type_name(node),
@@ -376,11 +377,19 @@ fn rows(document: &Document, problems: &HashSet<NodeUid>) -> Vec<Row> {
             problem: problems.contains(&node.uid()),
         });
         for child in node.children() {
-            add(child, Some(node.uid()), depth + 1, problems, out);
+            add(child, Some(node.uid()), depth + 1, problems, instances, out);
         }
     }
     let mut out = Vec::new();
-    add(document.scene().root(), None, 0, problems, &mut out);
+    let instances = Instances::new(document.base_dir());
+    add(
+        document.scene().root(),
+        None,
+        0,
+        problems,
+        &instances,
+        &mut out,
+    );
     out
 }
 

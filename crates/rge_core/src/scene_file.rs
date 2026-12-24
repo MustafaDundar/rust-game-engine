@@ -21,7 +21,7 @@
 //! in [`SceneTree::scripts`].
 //!
 //! 3D nodes have their own transform and settings in `properties`, by the names
-//! in [`node_types_3d`](crate::node_types_3d). A scene with 3D nodes starts with
+//! in [`node_types_3d`]. A scene with 3D nodes starts with
 //! the version of the format that it needs:
 //!
 //! ```ron
@@ -1114,7 +1114,7 @@ pub struct NodeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
     /// The transform and the settings of a 3D node, or of an instanced scene
-    /// whose root is one: see [`node_types_3d`](crate::node_types_3d).
+    /// whose root is one: see [`node_types_3d`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, PropertyValue>,
 

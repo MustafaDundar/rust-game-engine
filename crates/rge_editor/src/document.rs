@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use rge::rge_core::{INSTANCE_OVERRIDES, PropertyKind, node_type};
+use rge::rge_core::{INSTANCE_OVERRIDES, PropertyKind, node_type, node_type_3d};
 
-use crate::literal::{check, check_finite, quote, without_position};
+use crate::literal::{check, check_3d, check_finite, quote, without_position};
 use crate::refs::{Instances, dangling_with, follow, own_name, type_name};
 use crate::text::{NodeText, NodeUid, SceneText, read_scene, single_value};
+use crate::view::{PLACE_2D, has_field};
 
 /// Edits with the same key follow each other this closely to become one step.
 const MERGE_SECONDS: f64 = 0.8;
@@ -146,7 +147,8 @@ impl Document {
             "(\n    name: \"Scene\",\n    type: {},\n)\n",
             quote(root_type)
         );
-        let scene = SceneText::parse(&text).expect("a valid scene");
+        let mut scene = SceneText::parse(&text).expect("a valid scene");
+        raise_format(&mut scene).expect("a valid scene");
         let mut document = Self::with_scene(scene);
         // Nothing would be lost yet.
         document.saved = Some(document.now.scene.root().clone());
@@ -297,15 +299,16 @@ impl Document {
             }
         }
         let Work {
-            scene,
+            mut scene,
             selection,
             notes,
             ..
         } = work;
-        let text = scene.print();
-        if text == old.print() {
+        if scene.print() == old.print() {
             return Ok(notes);
         }
+        raise_format(&mut scene)?;
+        let text = scene.print();
         if structure {
             let read = read_scene(&text).map_err(|e| {
                 format!(
@@ -340,6 +343,17 @@ impl Document {
         }
         Ok(notes)
     }
+}
+
+/// Gives the scene the version of the format that its nodes need, unless it has a
+/// higher one.
+fn raise_format(scene: &mut SceneText) -> Result<(), String> {
+    let needed = scene.nodes().filter_map(|n| n.desc().needed_format()).max();
+    let root = scene.root();
+    if let Some(needed) = needed.filter(|_| needed > root.desc().format) {
+        scene.set_field(root.uid(), "format", Some(&needed.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Whether two descriptions are the same. `NaN` is the same as `NaN`.
@@ -401,8 +415,15 @@ impl Work<'_> {
                 field: Some(c.field.clone()),
                 message,
             };
-            if matches!(&*c.field, "name" | "children") {
+            if matches!(&*c.field, "name" | "children" | "format")
+                || (c.field == "properties" && c.value.is_some())
+            {
                 return Err(error("is not changed this way".to_owned()));
+            }
+            if let Some(name) = c.field.strip_prefix(PROPERTIES) {
+                let set = self.set_property(&node, name, c.value.as_deref());
+                set.map_err(|e| error(without_position(&e).to_owned()))?;
+                continue;
             }
             let mut value = c.value.clone();
             if let Some(v) = &c.value {
@@ -413,6 +434,13 @@ impl Work<'_> {
                 {
                     return Err(error("cannot be changed on an instanced scene".to_owned()));
                 }
+                if self.instances.is_3d(&node) == Some(true)
+                    && !has_field(&node, &c.field, &self.instances)
+                    && PLACE_2D.contains(&&*c.field)
+                {
+                    let name = self.instances.type_of(&node).unwrap_or_default();
+                    return Err(error(format!("is for 2D nodes, and this is a {name}")));
+                }
                 if c.field == "type" && !unquoted_type_exists(v) {
                     return Err(error(format!("there is no node type {v}")));
                 }
@@ -422,6 +450,42 @@ impl Work<'_> {
             set.map_err(|e| error(without_position(&e).to_owned()))?;
         }
         Ok(())
+    }
+
+    /// Sets one of the `properties` of a 3D node, or takes it away.
+    fn set_property(
+        &mut self,
+        node: &NodeText,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<(), String> {
+        let uid = node.uid();
+        let Some(value) = value else {
+            return self.scene.set_entry(uid, "properties", name, None);
+        };
+        let mut value = single_value(value)?.to_owned();
+        check_finite(&value)?;
+        // Of a type that nobody knows, the engine says what it can read.
+        if let Some(is_3d) = self.instances.is_3d(node) {
+            let type_name = self.instances.type_of(node).unwrap_or_default();
+            if !is_3d {
+                return Err(format!("is for 3D nodes, and this is a {type_name}"));
+            }
+            if let Some(other) = check_property(&type_name, name, &value)? {
+                let text = format!("{name}: {value} is out of range, {other} is used");
+                self.note(uid, text);
+                value = other;
+            }
+        }
+        // Both say how it is turned.
+        let other = match name {
+            "quaternion" => Some("rotation_degrees"),
+            "rotation_degrees" => Some("quaternion"),
+            _ => None,
+        };
+        let mut set = |name, value| self.scene.set_entry(uid, "properties", name, value);
+        set(name, Some(&value))?;
+        other.map_or(Ok(()), |other| set(other, None))
     }
 
     /// A value for a field, moved into the range of its property.
@@ -650,6 +714,20 @@ impl Work<'_> {
     }
 }
 
+/// Fields that start with this are entries in the `properties` of 3D nodes.
+pub(crate) const PROPERTIES: &str = "properties/";
+
+/// Checks a value of a property as scene files have it. Returns another value
+/// to use if this one is out of range.
+fn check_property(type_name: &str, name: &str, value: &str) -> Result<Option<String>, String> {
+    let property = node_type_3d(type_name).and_then(|t| t.property(name));
+    let property = property.filter(|p| p.in_files);
+    check_3d(
+        property.ok_or_else(|| format!("a {type_name} does not have it"))?,
+        value,
+    )
+}
+
 /// Checks an added node and those inside of it. Numbers that nobody could type
 /// here may have come from a file, where the engine takes them.
 fn check_new(node: &NodeText) -> Done {
@@ -664,6 +742,29 @@ fn check_new(node: &NodeText) -> Done {
                 field: Some(field.to_owned()),
                 message,
             })?;
+        }
+    }
+    // The engine does not load a 3D node with what it does not know.
+    let name = type_name(node);
+    if node.desc().instance.is_none() && node_type(name).is_some() {
+        let is_3d = node_type_3d(name).is_some();
+        let wrong = |field: String, message: String| EditError {
+            node: None,
+            field: Some(field),
+            message,
+        };
+        let mut places = PLACE_2D.iter().filter(|f| node.field(f).is_some());
+        if let Some(field) = places.next().filter(|_| is_3d) {
+            let message = format!("is for 2D nodes, and this is a {name}");
+            return Err(wrong((*field).to_owned(), message));
+        }
+        for (key, value) in node.entries("properties") {
+            if !is_3d {
+                let message = format!("is for 3D nodes, and this is a {name}");
+                return Err(wrong("properties".to_owned(), message));
+            }
+            check_property(name, &key, value)
+                .map_err(|m| wrong(format!("{PROPERTIES}{key}"), m))?;
         }
     }
     node.children().try_for_each(|c| check_new(c))

@@ -18,7 +18,7 @@ use crate::icons::Icons;
 use crate::inspector::Inspector;
 use crate::layout::{self, HEADER, Rects, Splits, Splitter};
 use crate::literal::quote;
-use crate::refs::dangling;
+use crate::refs::{Instances, dangling};
 use crate::run::{Runner, Start};
 use crate::scene_panel::{ScenePanel, shown_name};
 use crate::settings::{Project, Settings, project_folder};
@@ -1403,8 +1403,11 @@ impl Editor {
             self.fail(format!("{name} has this scene inside it already"));
             return;
         }
-        let place = self.place_in_view("Node2D");
-        let file = quote(&self.relative(path));
+        let file = self.relative(path);
+        // Where it goes depends on the root of the scene.
+        let root = Instances::new(document.base_dir()).root_type(Path::new(&file));
+        let place = root.map_or(String::new(), |name| self.place_in_view(&name));
+        let file = quote(&file);
         let mut text = format!("(instance: {file}");
         if !place.is_empty() {
             text += ", ";

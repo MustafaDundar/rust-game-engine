@@ -10,7 +10,8 @@ use rge::{Affine2, NodeId, NodeKind, Rect2, Vec2};
 use crate::document::{Document, FieldChange};
 use crate::gizmos::Outline;
 use crate::literal::{number, vec2};
-use crate::refs::type_name;
+use crate::refs::{Instances, type_name};
+use crate::scene_panel::shown_name;
 use crate::stage::Stage;
 use crate::text::{NodeText, NodeUid};
 
@@ -91,20 +92,37 @@ impl View {
     }
 }
 
-/// Whether a node has a place of its own that can be set.
-fn has_position(node: &NodeText) -> bool {
-    has_field(node, "position")
+/// Whether a node has a 2D place of its own that can be set.
+fn has_position(node: &NodeText, instances: &Instances) -> bool {
+    has_field(node, "position", instances)
 }
 
+/// Fields for the 2D place of a node, which 3D nodes do not have.
+pub(crate) const PLACE_2D: [&str; 4] = ["position", "rotation_degrees", "scale", "anchor"];
+
 /// Whether a field means something for a node.
-pub(crate) fn has_field(node: &NodeText, field: &str) -> bool {
-    let desc = node.desc();
-    if desc.instance.is_some() {
-        return INSTANCE_OVERRIDES.contains(&field);
+pub(crate) fn has_field(node: &NodeText, field: &str, instances: &Instances) -> bool {
+    if node.desc().instance.is_none() {
+        return match node_type(type_name(node)) {
+            Some(info) => info.property(field).is_some(),
+            None => node.field(field).is_some(),
+        };
     }
-    match node_type(type_name(node)) {
-        Some(info) => info.property(field).is_some(),
-        None => node.field(field).is_some(),
+    // The file of the instance is only read if that makes a difference.
+    match INSTANCE_OVERRIDES.contains(&field) {
+        true if field == "visible" => true,
+        true => match instances.is_3d(node) {
+            Some(false) => field != "properties",
+            Some(true) => {
+                let info = instances.type_of(node);
+                info.is_some_and(|t| node_type(&t).is_some_and(|t| t.property(field).is_some()))
+            }
+            None if field == "properties" || PLACE_2D.contains(&field) => {
+                node.field(field).is_some()
+            }
+            None => true,
+        },
+        false => false,
     }
 }
 
@@ -167,15 +185,20 @@ fn round(v: Vec2, step: f32) -> Vec2 {
 impl Moving {
     /// The selected nodes. An error says why none of them can be moved.
     pub fn new(document: &Document, stage: &mut Stage) -> Result<Self, String> {
+        let instances = Instances::new(document.base_dir());
         let mut nodes = Vec::new();
         let mut reason = None;
         for uid in topmost(document) {
             let Some(text) = document.scene().node(uid) else {
                 continue;
             };
-            let name = type_name(text);
-            if !has_position(text) {
-                reason = reason.or(Some(format!("A {name} has no position")));
+            if !has_position(text, &instances) {
+                let name = instances.type_of(text);
+                let name = name.as_deref().unwrap_or(type_name(text));
+                reason = reason.or(Some(match instances.is_3d(text) {
+                    Some(true) => format!("A {name} is moved with the numbers of its position"),
+                    _ => format!("A {name} has no position"),
+                }));
                 continue;
             }
             if let Some(placer) = stage.placed_by(uid) {
@@ -287,6 +310,7 @@ pub fn keep_place(
     nodes: &[NodeUid],
     parent: NodeUid,
 ) -> (Vec<FieldChange>, Option<String>) {
+    let instances = Instances::new(document.base_dir());
     let mut changes = Vec::new();
     let mut note = None;
     let is_container = |stage: &Stage, uid: NodeUid| {
@@ -297,9 +321,17 @@ pub fn keep_place(
     for &uid in nodes {
         let scene = document.scene();
         let same = scene.parent(uid).is_none_or(|(p, _)| p.uid() == parent);
-        let Some(node) = scene.node(uid).filter(|n| !same && has_position(n)) else {
+        let Some(node) = scene.node(uid).filter(|_| !same) else {
             continue;
         };
+        if instances.is_3d(node) == Some(true) {
+            let name = shown_name(node);
+            note = Some(format!("{name} keeps its numbers: it is in 3D"));
+            continue;
+        }
+        if !has_position(node, &instances) {
+            continue;
+        }
         if is_container(stage, parent) {
             continue;
         }
