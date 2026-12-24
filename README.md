@@ -35,6 +35,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   `RigidBody2D`, `RayCast2D`, `AnimationPlayer`, `AnimationTree`, `CPUParticles2D`, `Timer`,
   `AudioStreamPlayer`, `AudioStreamPlayer2D`, `AudioListener2D`, `NavigationRegion2D`,
   `NavigationAgent2D`, `NavigationObstacle2D`
+- **The ground for 3D**: `Node3D` and `Camera3D`, in scene files, tweens, animations and the editor.
+  **Nothing 3D is drawn yet.** See [3D nodes](#3d-nodes)
 - **Scene files**: the engine's version of Godot's `.tscn` and `PackedScene`. You describe a tree
   in a readable RON file and load it with `tree.load_scene(parent, "level.ron")`. Scenes can be
   instanced inside other scenes, and a live tree can be saved back with `PackedScene::pack`.
@@ -409,7 +411,9 @@ picture: no physics, animations, sounds or scripts run while you edit.
 | F, Shift+F, Ctrl+0, G | Show the selection, show all, 100 %, snap to the grid |
 | F5, F8, Esc | Run, stop, cancel or select nothing |
 
-Not there yet: handles to turn, scale and resize; changing several nodes' properties at once;
+3D nodes are edited with the numbers of their properties; the view shows the 2D nodes only.
+
+Not there yet: a 3D view; handles to turn, scale and resize; changing several nodes' properties at once;
 editing the inside of an instance in place (*Open scene* opens its file); a color picker; signals
 other than as text; painting tile maps; editing animations and scripts. Copies of joints and
 other nodes with paths still point to the original nodes. Setting a property of thousands of nodes
@@ -1251,6 +1255,80 @@ ctx.create_tween()
     .tween_callback(me, "remove"); // arrives in on_signal
 ```
 
+### 3D nodes
+
+This is the ground for 3D: nodes with a place in space and cameras that turn points on the screen
+into rays. **Nothing 3D is drawn yet.** As in Godot, y is up, lengths are meters and a node looks
+along its -Z.
+
+```rust
+let player = tree.add_child(root, Node::new("Player", NodeKind::Node3D).with_position_3d(vec3(0.0, 1.0, -4.0)));
+let eyes = Node::camera_3d("Eyes", Camera3D { fov: 60.0, ..Default::default() });
+tree.add_child(player, eyes.with_position_3d(vec3(0.0, 1.6, 0.0)));
+
+// In a script:
+ctx.transform_3d_mut().position.y += 1.0;
+ctx.set_rotation_degrees_3d(vec3(0.0, 90.0, 0.0));
+ctx.move_3d(vec3(0.0, 0.0, -delta));       // along the parent's axes
+ctx.look_at_3d(target, Vec3::Y);
+ctx.create_tween().tween_property(me, "rotation_degrees:y", 180.0, 1.0);
+```
+
+In a scene file everything that is 3D stands in `properties`. A scene with such nodes starts with
+`format: 2`, which saving and the editor add. Older versions of RGE cannot read it; scenes without
+3D nodes are saved as before.
+
+```ron
+(
+    format: 2,
+    name: "World",
+    type: "Node3D",
+    children: [
+        (name: "Eyes", type: "Camera3D", properties: {
+            "position": (0, 1.6, 4),
+            "rotation_degrees": (-15, 0, 0),
+            "fov": 60,
+        }),
+    ],
+)
+```
+
+2D and 3D nodes can be in one tree, and take no place from each other. So a health bar is a 2D node, put
+where the camera sees the head. Here its layer has `follow_safe_area`; without that, leave the
+subtraction out:
+
+```rust
+let head = ctx.global_position_3d() + vec3(0.0, 2.0, 0.0);
+if let Some(view) = ctx.tree.current_camera_3d_view() {
+    let seen = !view.is_position_behind(head);
+    let at = view.unproject_position(head) - ctx.tree.viewport_safe_area().position;
+    if let Some(bar) = ctx.tree.node_mut(bar) {
+        bar.visible = seen;
+        bar.transform.position = at;
+    }
+}
+```
+
+`reparent` keeps the numbers of a node, not its place. To pick something up without moving it:
+
+```rust
+let global = tree.global_transform_3d(crate_id);
+tree.reparent(crate_id, hand);
+tree.set_global_transform_3d(crate_id, global);
+```
+
+What differs from Godot:
+
+- 3D transforms are read and changed with methods (`transform_3d_mut`, `set_transform_3d`,
+  `ctx.…_3d`), not through `node_mut`; `NodeData::transform` means nothing for a 3D node.
+- The transform of a node has no shear; its global transform can have one.
+- `visible: false` hides everything below, whatever its type.
+- `move_3d` moves along the parent's axes. Godot's `translate` is `translate_object_local`.
+- The first camera is used when none is `current`.
+
+`NodeKind`, `Variant`, `TweenValue`, `TweenProperty`, `TrackKind`, `MetaValue` and `KeyValueDesc` will
+grow with 3D, so a `match` on one of them needs a `_` arm.
+
 ### Signals
 
 ```rust
@@ -1344,6 +1422,7 @@ handler never runs while another script is mutably borrowed.
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [x] A scene editor
+- [ ] 3D: `Node3D` and `Camera3D` are there, drawing is not
 - [ ] Tile map, animation and script editing in the editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -1374,6 +1453,7 @@ Desteklenenler:
 - Alttan geçilebilen platformlar
 - `.ron` sahne dosyaları: Godot'daki `.tscn` gibi; seviyeler kod yazmadan düzenlenebilir
 - Sahne editörü (Linux, Windows, macOS): `cargo run -p rge_editor` ile açılır ve kendisi de RGE ile yazılmıştır. Sahne ağacı, yakınlaştırılabilen görünüm, özellik paneli, geri al/yinele ve sahneyi çalıştırma düğmesi vardır; dosyalardaki yorumları ve düzeni korur
+- 3B temeli (hazırlanıyor): Node3D ve Camera3D düğümleri, sahne dosyalarında ve editörde 3B özellikler; 3B çizim henüz yok
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır

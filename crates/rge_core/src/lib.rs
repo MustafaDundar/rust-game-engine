@@ -14,6 +14,9 @@
 //! * [`Input`] provides an action map (`is_action_pressed("jump")`).
 //! * Text ([`Fonts`], `Label`), screen-space UI (`CanvasLayer`), sprite-sheet
 //!   animation (`AnimatedSprite2D`) and sound ([`Audio`], `AudioStreamPlayer`).
+//! * `Node3D` and [`Camera3D`] are the ground for 3D: places in space
+//!   ([`Transform3D`]) and rays through the screen ([`CameraView3D`]). Nothing 3D
+//!   is drawn yet.
 //!
 //! This crate has no windowing or GPU dependencies, so the whole game logic
 //! can be unit-tested headlessly.
