@@ -249,6 +249,10 @@ fn values_are_written_short() {
         turned.contains("{ \"rotation_degrees\": (10.0, 725.0, 0.0), }"),
         "{turned}"
     );
+    // Looking almost straight up, angles would turn the node by degrees.
+    let up = Quat::from_xyzw(-0.23574068, -0.66665304, 0.6666539, -0.23573902);
+    let up = text(node().with_rotation_3d(up));
+    assert!(up.contains("{ \"quaternion\": (-0.2357"), "{up}");
     // A 2D place that is left over means nothing.
     let mut tree = SceneTree::new();
     let flat = Node::new("N", NodeKind::Node2D).with_position(vec2(3.0, 4.0));
