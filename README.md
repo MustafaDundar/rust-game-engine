@@ -1324,10 +1324,17 @@ What differs from Godot:
 - The transform of a node has no shear; its global transform can have one.
 - `visible: false` hides everything below, whatever its type.
 - `move_3d` moves along the parent's axes. Godot's `translate` is `translate_object_local`.
-- The first camera is used when none is `current`.
+- Several cameras can have `current: true`: the first in tree order is used. Setting it on another one does
+  not clear it there, so to switch, call `make_camera_3d_current`.
+
+An animation can move all of this too, by the names that the scene file has (`"Eyes:fov"`,
+`"Eyes:position:z"`). A track for a node that does not have the property is an error when a scene file is
+loaded, and a warning when an animation made in code plays.
 
 `NodeKind`, `Variant`, `TweenValue`, `TweenProperty`, `TrackKind`, `MetaValue` and `KeyValueDesc` will
-grow with 3D, so a `match` on one of them needs a `_` arm.
+grow with 3D, so a `match` on one of them needs a `_` arm. The prelude has new names, such as `Vec3`,
+`Transform3D` and `Projection`. A type of the same name that a game imports with `*` must be imported by
+name now.
 
 ### Signals
 
