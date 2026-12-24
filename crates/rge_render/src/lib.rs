@@ -449,7 +449,7 @@ impl Renderer {
             .ok_or(RendererError::UnsupportedSurface)?;
         // Prefer an sRGB surface so blending happens in linear space.
         let caps = surface.get_capabilities(&adapter);
-        if let Some(srgb) = caps.formats.iter().copied().find(|f| f.is_srgb()) {
+        if let Some(srgb) = caps.formats.iter().copied().find(|f| f.has_srgb_suffix()) {
             config.format = srgb;
         } else if config.format.add_srgb_suffix() != config.format {
             // WebGPU canvases only offer non-sRGB formats; render through an sRGB view.
@@ -556,6 +556,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format: self.config.format,
             usage: self.config.usage,
             view_formats: &[],
@@ -833,6 +834,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format: self.target_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
@@ -1191,6 +1193,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format: self.target_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
@@ -1238,6 +1241,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
@@ -1360,6 +1364,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format: if upload.linear {
                 wgpu::TextureFormat::Rgba8Unorm
             } else {
