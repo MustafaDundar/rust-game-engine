@@ -20,10 +20,9 @@ pub struct DebugOverlay {
     pub unshaded: bool,
     /// Toggle the two options above with F3 and F4.
     pub hotkeys: bool,
-    /// How many draw calls the last frame took. `rge::run` sets it.
-    pub draw_calls: u32,
     fps: f32,
     frame_ms: f32,
+    draw_calls: u32,
     pub(crate) last_draw_count: usize,
 }
 
@@ -34,9 +33,9 @@ impl Default for DebugOverlay {
             show_collision: false,
             unshaded: false,
             hotkeys: true,
-            draw_calls: 0,
             fps: 0.0,
             frame_ms: 0.0,
+            draw_calls: 0,
             last_draw_count: 0,
         }
     }
@@ -46,6 +45,16 @@ impl DebugOverlay {
     /// Frames per second, smoothed.
     pub fn fps(&self) -> f32 {
         self.fps
+    }
+
+    /// How many draw calls the last frame took, in 2D and 3D.
+    pub fn draw_calls(&self) -> u32 {
+        self.draw_calls
+    }
+
+    /// For whoever draws the tree: `rge::run` calls it after each frame.
+    pub fn set_draw_calls(&mut self, count: u32) {
+        self.draw_calls = count;
     }
 
     pub(crate) fn record_frame(&mut self, delta: f32) {

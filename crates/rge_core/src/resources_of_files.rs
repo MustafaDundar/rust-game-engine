@@ -68,6 +68,9 @@ pub(crate) struct Made {
     version: u64,
     /// The textures and materials inside.
     inner: Vec<u32>,
+    /// A node that used it when that was last asked, so that the next one who
+    /// asks need not look for one.
+    user: Option<NodeId>,
 }
 
 pub(crate) type MadeOfFiles = HashMap<Key, Made>;
@@ -79,11 +82,10 @@ pub(crate) struct FileState {
     /// knows more.
     pub has_format: bool,
     origin: Option<Arc<Origin>>,
-    resources: BTreeMap<String, ResourceDesc>,
     /// Child indexes from the root of this file to the node being built.
     pub place: Vec<usize>,
-    /// The entries of `resources` that were made already, or could not be.
-    made: HashMap<String, Option<ResourceId>>,
+    /// The entries of `resources` that were made already.
+    made: HashMap<String, ResourceId>,
 }
 
 impl FileState {
@@ -91,7 +93,6 @@ impl FileState {
         Self {
             has_format: root.format.is_some(),
             origin: root.origin.0.clone(),
-            resources: root.resources.clone(),
             ..Self::default()
         }
     }
@@ -120,6 +121,8 @@ struct At {
 pub(crate) struct Reader<'a> {
     pub tree: &'a mut SceneTree,
     pub base: &'a Path,
+    /// The entries of the file's root.
+    pub resources: &'a BTreeMap<String, ResourceDesc>,
     pub state: &'a mut Building,
     /// The name of the node, for messages.
     pub node: &'a str,
@@ -215,37 +218,36 @@ impl Reader<'_> {
         at: &At,
     ) -> Result<Option<ResourceId>, SceneError> {
         let shown = &at.shown;
-        let made = match self.state.file.made.get(name) {
-            Some(made) => *made,
-            None => {
-                let Some(desc) = self.state.file.resources.get(name).cloned() else {
-                    return self.bad(format!(
-                        "{shown}: there is no \"{name}\" in the 'resources' of the file's root"
-                    ));
-                };
-                let entry = At {
-                    place: format!("#{name}"),
-                    shown: format!("{shown}: '#{name}'"),
-                };
-                // Of its own kind, so that it can be used where it fits.
-                let own = match desc.get("type") {
-                    Some(PropertyValue::Str(t)) => resource_type_3d(t).map(|t| t.of),
-                    _ => None,
-                };
-                let made = self.make(own.unwrap_or(of), &desc, &entry)?;
-                if let Some((_, known)) = made.and_then(|id| self.tree.resource_file_mut(id)) {
-                    name.clone_into(known);
-                }
-                self.state.file.made.insert(name.to_owned(), made);
-                made
-            }
+        let Some(desc) = self.resources.get(name) else {
+            return self.bad(format!(
+                "{shown}: there is no \"{name}\" in the 'resources' of the file's root"
+            ));
         };
-        match made {
-            Some((is, _)) if is != of => {
-                self.bad(format!("{shown}: '#{name}' is no {}", of.name()))
-            }
-            made => Ok(made),
+        // Before anything is made of it: a mesh that names itself as its material
+        // would never end.
+        let own = match desc.get("type") {
+            Some(PropertyValue::Str(t)) => resource_type_3d(t).map(|t| t.of),
+            _ => None,
+        };
+        if own.is_some_and(|own| own != of) {
+            return self.bad(format!("{shown}: '#{name}' is no {}", of.name()));
         }
+        if let Some(made) = self.state.file.made.get(name) {
+            return Ok(Some(*made));
+        }
+        let entry = At {
+            place: format!("#{name}"),
+            shown: format!("{shown}: '#{name}'"),
+        };
+        // One that cannot be made is not noted, so that each node says why.
+        let Some(made) = self.make(of, desc, &entry)? else {
+            return Ok(None);
+        };
+        if let Some((_, known)) = self.tree.resource_file_mut(made) {
+            name.clone_into(known);
+        }
+        self.state.file.made.insert(name.to_owned(), made);
+        Ok(Some(made))
     }
 
     /// The mesh or material that `desc` says: the one that was made of it before
@@ -330,6 +332,7 @@ impl SceneTree {
             id,
             version: self.resource_version(id).unwrap_or_default(),
             inner,
+            user: None,
         }
     }
 
@@ -366,29 +369,44 @@ impl SceneTree {
     /// What was made of a part of a file, if it is still as the file says, or if
     /// code changed it and a node shows it: like in Godot, where a resource stays
     /// for as long as somebody has it.
-    fn made_of(&self, key: &Key, inner: &[u32]) -> Option<ResourceId> {
+    fn made_of(&mut self, key: &Key, inner: &[u32]) -> Option<ResourceId> {
         let made = self.resources_of_files.get(key)?;
-        let version = self.resource_version(made.id)?;
-        let is_right =
-            made.inner == inner && (version == made.version || self.is_resource_used(made.id));
-        is_right.then_some(made.id)
+        let (id, user) = (made.id, made.user);
+        let version = self.resource_version(id)?;
+        if made.inner != inner {
+            return None;
+        }
+        if version != made.version {
+            let known = user.filter(|&node| self.is_shown_by(node, id));
+            let user = known.or_else(|| {
+                let nodes = self.nodes_of(Tag::MeshInstance3D);
+                nodes.iter().copied().find(|&n| self.is_shown_by(n, id))
+            })?;
+            self.resources_of_files.get_mut(key)?.user = Some(user);
+        }
+        Some(id)
     }
 
-    /// Whether a node in the tree has it that is not about to be freed.
-    fn is_resource_used(&self, (of, id): ResourceId) -> bool {
-        self.nodes_of(Tag::MeshInstance3D).iter().any(|&node| {
-            let node = self.node(node).filter(|n| !n.queued_for_free);
-            let Some(NodeKind::MeshInstance3D(m)) = node.map(|n| &n.kind) else {
-                return false;
-            };
-            match of {
-                ResourceKind3D::Mesh => m.mesh.0 == id,
-                ResourceKind3D::Material => {
-                    let in_mesh = |m: &Mesh| m.materials().contains(&Material3DId(id));
-                    m.material_override.0 == id || self.meshes.get(m.mesh).is_some_and(in_mesh)
-                }
+    /// Whether a node has it that is not about to be freed.
+    fn is_shown_by(&self, node: NodeId, id: ResourceId) -> bool {
+        let node = self.node(node).filter(|n| !n.queued_for_free);
+        node.is_some_and(|n| self.has_resource(&n.kind, id))
+    }
+
+    /// Whether a node of this kind shows a mesh, or has a material as its own or
+    /// in its mesh.
+    fn has_resource(&self, kind: &NodeKind, (of, id): ResourceId) -> bool {
+        let NodeKind::MeshInstance3D(m) = kind else {
+            return false;
+        };
+        match of {
+            ResourceKind3D::Mesh => m.mesh.0 == id,
+            ResourceKind3D::Material => {
+                let mesh = self.meshes.get(m.mesh).into_iter();
+                let mut inside = mesh.flat_map(Mesh::materials);
+                m.material_override.0 == id || inside.any(|m| m.0 == id)
             }
-        })
+        }
     }
 
     /// Forgets the files of what is not there any more.
@@ -403,15 +421,17 @@ impl SceneTree {
 /// places use, and those with a name in the file they are from, by name.
 pub(crate) struct Writer<'a> {
     tree: &'a SceneTree,
+    nodes: &'a [NodeId],
     base: &'a Path,
     names: HashMap<ResourceId, String>,
 }
 
 impl<'a> Writer<'a> {
     /// For these nodes, in the order of the tree.
-    pub fn new(tree: &'a SceneTree, nodes: &[NodeId], base: &'a Path) -> Self {
+    pub fn new(tree: &'a SceneTree, nodes: &'a [NodeId], base: &'a Path) -> Self {
         let mut writer = Self {
             tree,
+            nodes,
             base,
             names: HashMap::new(),
         };
@@ -434,16 +454,17 @@ impl<'a> Writer<'a> {
             let NodeKind::MeshInstance3D(m) = &node.kind else {
                 continue;
             };
-            if meet((ResourceKind3D::Mesh, m.mesh.0)) {
-                match tree.meshes.get(m.mesh) {
-                    Some(Mesh::Array(_)) => log::warn!(
-                        "pack: the mesh of '{}' was made by code and will not be saved",
-                        node.name
-                    ),
-                    mesh => mesh.iter().flat_map(|m| m.materials()).for_each(|m| {
-                        meet((ResourceKind3D::Material, m.0));
-                    }),
-                }
+            let is_new = meet((ResourceKind3D::Mesh, m.mesh.0));
+            match tree.meshes.get(m.mesh) {
+                // Each node loses it, so each one is told.
+                Some(Mesh::Array(_)) => log::warn!(
+                    "pack: the mesh of '{}' was made by code and will not be saved",
+                    node.name
+                ),
+                Some(mesh) if is_new => mesh.materials().for_each(|m| {
+                    meet((ResourceKind3D::Material, m.0));
+                }),
+                _ => {}
             }
             meet((ResourceKind3D::Material, m.material_override.0));
         }
@@ -498,9 +519,31 @@ impl<'a> Writer<'a> {
     fn describe(&self, id: ResourceId) -> Option<ResourceDesc> {
         let resource = self.resource(id)?;
         let type_name = resource.resource_type()?.name;
-        let mut desc = self.values(resource.values_for_file());
+        let values = resource.values_for_file();
+        for (name, value) in &values {
+            let Variant::Texture(texture) = value else {
+                continue;
+            };
+            if *texture == TextureId::WHITE || self.path(*texture).is_some() {
+                continue;
+            }
+            let nodes = self.nodes.iter().filter_map(|&n| self.tree.node(n));
+            for node in nodes.filter(|n| self.tree.has_resource(&n.kind, id)) {
+                log::warn!(
+                    "pack: the {name} in a material of '{}' was not loaded from a file and will \
+                     not be saved",
+                    node.name
+                );
+            }
+        }
+        let mut desc = self.values(values);
         desc.insert("type".into(), PropertyValue::Str(type_name.into()));
         Some(desc)
+    }
+
+    /// `None` for a texture that was made by code, and for the white one.
+    fn path(&self, texture: TextureId) -> Option<String> {
+        relative_asset(self.tree.textures.path_of(texture), self.base)
     }
 
     /// Values as files have them. What cannot be saved is left out.
@@ -513,14 +556,7 @@ impl<'a> Writer<'a> {
 
     fn value(&self, value: &Variant) -> Option<PropertyValue> {
         let id = match value {
-            Variant::Texture(TextureId::WHITE) => return None,
-            Variant::Texture(id) => {
-                let path = relative_asset(self.tree.textures.path_of(*id), self.base);
-                if path.is_none() {
-                    log::warn!("pack: a texture was not loaded from a file and will not be saved");
-                }
-                return path.map(PropertyValue::Str);
-            }
+            Variant::Texture(id) => return self.path(*id).map(PropertyValue::Str),
             Variant::Mesh(id) => (ResourceKind3D::Mesh, id.0),
             Variant::Material3D(id) => (ResourceKind3D::Material, id.0),
             other => return PropertyValue::from_variant(other),

@@ -2014,7 +2014,7 @@ impl PackedScene {
             file: FileState::new(&self.root),
             ..Building::default()
         };
-        let node = build(&self.root, tree, &self.base_dir, &mut state)?;
+        let node = build(&self.root, &self.root, tree, &self.base_dir, &mut state)?;
         check_tracks(&self.root, &node, &mut state)?;
         Ok(node)
     }
@@ -2030,7 +2030,7 @@ impl PackedScene {
             file: FileState::new(&self.root),
             ..Building::default()
         };
-        let node = build(&self.root, tree, &self.base_dir, &mut state)
+        let node = build(&self.root, &self.root, tree, &self.base_dir, &mut state)
             .expect("problems are noted, not returned");
         check_tracks(&self.root, &node, &mut state).expect("problems are noted, not returned");
         (node, state.problems.unwrap_or_default())
@@ -2136,8 +2136,10 @@ impl Building {
     }
 }
 
+/// `root` is that of the file that `desc` is in.
 fn build(
     desc: &NodeDesc,
+    root: &NodeDesc,
     tree: &mut SceneTree,
     base: &Path,
     state: &mut Building,
@@ -2170,7 +2172,7 @@ fn build(
     }
     let is_3d = node.kind.has_properties_3d();
     if is_3d || !desc.properties.is_empty() {
-        apply_properties(desc, &mut node, tree, base, state, is_stand_in)?;
+        apply_properties(desc, root, &mut node, tree, base, state, is_stand_in)?;
     }
     if !desc.resources.is_empty() {
         check_resources(desc, state)?;
@@ -2257,7 +2259,7 @@ fn build(
             state.path.push(i);
         }
         state.file.place.push(i);
-        node.children.push(build(child, tree, base, state)?);
+        node.children.push(build(child, root, tree, base, state)?);
         state.file.place.pop();
         if !inside {
             state.path.pop();
@@ -2311,6 +2313,7 @@ pub(crate) const NEWER: &str = ", or the scene was made with a newer RGE";
 /// Gives a 3D node its `properties`, and says what is wrong with them.
 fn apply_properties(
     desc: &NodeDesc,
+    root: &NodeDesc,
     node: &mut Node,
     tree: &mut SceneTree,
     base: &Path,
@@ -2341,6 +2344,7 @@ fn apply_properties(
             let mut reader = Reader {
                 tree,
                 base,
+                resources: &root.resources,
                 state,
                 node: &desc.name,
             };
@@ -2543,7 +2547,7 @@ fn instance(path: PathBuf, tree: &mut SceneTree, state: &mut Building) -> Result
     let sub = PackedScene::load(&path)?;
     state.files.push(file);
     let file = std::mem::replace(&mut state.file, FileState::new(&sub.root));
-    let inner = build(&sub.root, tree, &sub.base_dir, state);
+    let inner = build(&sub.root, &sub.root, tree, &sub.base_dir, state);
     state.file = file;
     state.files.pop();
     inner

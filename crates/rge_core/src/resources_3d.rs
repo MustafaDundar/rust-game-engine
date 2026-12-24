@@ -127,7 +127,7 @@ impl SceneTree {
         }
         let removed = self.meshes.all.remove_unused(&meshes);
         for mesh in self.meshes.all.entries.values() {
-            materials.extend(mesh.value.mesh.materials().iter().map(|m| m.0));
+            materials.extend(mesh.value.mesh.materials().map(|m| m.0));
         }
         let removed = removed + self.materials_3d.all.remove_unused(&materials);
         #[cfg(feature = "scene")]

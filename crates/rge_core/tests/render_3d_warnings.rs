@@ -97,4 +97,51 @@ fn each_warning_comes_once() {
     );
     tree.meshes.get_mut(wrong).unwrap();
     assert_eq!(draw(&mut tree).len(), 1);
+
+    #[cfg(feature = "scene")]
+    saving_names_each_node_that_loses_something();
+}
+
+#[cfg(feature = "scene")]
+fn saving_names_each_node_that_loses_something() {
+    let mut tree = SceneTree::new();
+    let sail = tree.meshes.add(ArrayMesh::default());
+    let painted = tree.textures.create_rgba(1, 1, vec![255; 4], true);
+    let painted = tree.materials_3d.add(StandardMaterial3D {
+        albedo_texture: painted,
+        ..Default::default()
+    });
+    let cube = tree.meshes.add(BoxMesh {
+        material: painted,
+        ..Default::default()
+    });
+    let ball = tree.meshes.add(SphereMesh::default());
+    let top = tree.add_child(tree.root(), Node::node3d("Top"));
+    for node in [
+        Node::mesh_instance_3d("A", sail),
+        Node::mesh_instance_3d("B", sail),
+        Node::mesh_instance_3d("C", cube),
+        Node::mesh_instance_3d("D", cube),
+        Node::mesh_instance_3d("E", ball).with_material_override(painted),
+        Node::mesh_instance_3d("F", ball),
+    ] {
+        tree.add_child(top, node);
+    }
+    rge_core::PackedScene::pack(&tree, top, "").unwrap();
+    let log = std::mem::take(&mut *LOG.lock().unwrap());
+    let mesh = |n| format!("pack: the mesh of '{n}' was made by code and will not be saved");
+    let texture = |n| {
+        format!(
+            "pack: the albedo_texture in a material of '{n}' was not loaded from a file and will \
+             not be saved"
+        )
+    };
+    let expected = [
+        mesh("A"),
+        mesh("B"),
+        texture("C"),
+        texture("D"),
+        texture("E"),
+    ];
+    assert_eq!(log, expected);
 }

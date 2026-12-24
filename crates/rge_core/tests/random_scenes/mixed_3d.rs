@@ -257,8 +257,20 @@ impl World {
             };
             assert_eq!(last.world.instances, copy.instances, "it was kept");
             assert_eq!(versions(&last.world), versions(&copy), "it was kept");
-            let same_layout = what(&copy) == what(world) && versions(&copy) == versions(world);
-            let same = same_layout && copy.instances == world.instances;
+            // Of a material only what the order and the light go by.
+            let kinds = |w: &rge_core::RenderWorld3D| {
+                let all = w.materials.iter();
+                let kind = |m: &StandardMaterial3D| (m.transparency, m.cull_mode, m.shading_mode);
+                let mut kinds: Vec<_> = all.map(|(id, (_, m))| (*id, kind(m))).collect();
+                kinds.sort_unstable_by_key(|(id, _)| *id);
+                kinds
+            };
+            let same_layout = what(&copy) == what(world)
+                && versions(&copy).0 == versions(world).0
+                && kinds(&copy) == kinds(world);
+            let same = same_layout
+                && versions(&copy).1 == versions(world).1
+                && copy.instances == world.instances;
             assert_eq!(copy.revision == world.revision, same);
             assert_eq!(copy.layout == world.layout, same_layout);
         }

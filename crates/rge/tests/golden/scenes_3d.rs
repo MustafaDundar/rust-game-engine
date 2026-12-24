@@ -171,9 +171,7 @@ fn pyramid(material: Material3DId) -> ArrayMesh {
         surface.vertices.push(base[i]);
         surface.colors.push(colors[i]);
     }
-    ArrayMesh {
-        surfaces: vec![surface],
-    }
+    ArrayMesh::new(vec![surface])
 }
 
 /// Every primitive and material, on a floor, with labels in front.

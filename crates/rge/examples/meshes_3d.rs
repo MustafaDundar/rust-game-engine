@@ -9,9 +9,6 @@
 use std::f32::consts::{PI, TAU};
 
 use rge::prelude::*;
-use rge::rge_core::{
-    AmbientLightSource, BackgroundMode, CullMode3D, PlaneOrientation, ShadingMode, Transparency,
-};
 
 const W: f32 = 1280.0;
 const H: f32 = 720.0;
@@ -260,7 +257,7 @@ impl Script for Stage {
             t.rotation = Quat::from_rotation_y(self.crane);
         }
         Self::place_labels(ctx);
-        let calls = ctx.tree.debug.draw_calls;
+        let calls = ctx.tree.debug.draw_calls();
         ctx.set_text("Hud/Calls", format!("{calls} draw calls"));
     }
 }
@@ -345,10 +342,8 @@ fn pyramid(material: Material3DId) -> ArrayMesh {
         let colors = [foot, Color::hex(0xffd97a), foot];
         surface.colors.extend(colors);
     }
-    ArrayMesh {
-        // Without normals they are made from the triangles.
-        surfaces: vec![surface],
-    }
+    // Without normals they are made from the triangles.
+    ArrayMesh::new(vec![surface])
 }
 
 /// Where a label in 2D has its place in the world.

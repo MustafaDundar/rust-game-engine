@@ -665,7 +665,7 @@ impl App {
             }
             gfx.window.pre_present_notify();
             gfx.renderer.render(&list, uploads);
-            self.tree.debug.draw_calls = gfx.renderer.draw_calls();
+            self.tree.debug.set_draw_calls(gfx.renderer.draw_calls());
             self.tree.add_render_errors(gfx.renderer.take_errors());
             if let Some(image) = gfx.renderer.take_capture() {
                 for path in self.screenshots.drain(..) {
