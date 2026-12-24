@@ -129,10 +129,53 @@ fn name_at(
     Some((of, name_in(&text[range.clone()])?, range))
 }
 
-/// Whether the names in the value of a property are those of fitting `resources`
-/// of the root. `resources` is their text.
+/// The names in the `resources` of a root, and what each one is, if that can be
+/// told: read once for any number of nodes.
+pub(crate) struct Entries(HashMap<String, Option<ResourceKind3D>>);
+
+impl Entries {
+    pub(crate) fn of(scene: &SceneText) -> Self {
+        Self::read(scene.root().field("resources").unwrap_or_default())
+    }
+
+    fn read(resources: &str) -> Self {
+        let entries = map_entries(resources).into_iter();
+        // The last one with a name counts.
+        Self(
+            entries
+                .map(|(name, range)| (name, type_in(&resources[range]).map(|t| t.of)))
+                .collect(),
+        )
+    }
+
+    /// Whether the names in all of `properties` or `resources` are those of
+    /// fitting ones.
+    pub(crate) fn check_names(&self, field: &str, text: &str) -> Result<(), String> {
+        self.check_all(names_used(field, text))
+    }
+
+    fn check_all(&self, names: Vec<(ResourceKind3D, String, Range<usize>)>) -> Result<(), String> {
+        for (of, name, _) in names {
+            let what = match of {
+                ResourceKind3D::Mesh => "mesh",
+                _ => "material",
+            };
+            let Some(is) = self.0.get(&name) else {
+                return Err(format!(
+                    "there is no \"{name}\" in the \"resources\" of the root"
+                ));
+            };
+            if is.is_some_and(|is| is != of) {
+                return Err(format!("\"#{name}\" is no {what}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The same as [`Entries::check_names`] for the value of a property.
 pub(crate) fn check_value(
-    resources: Option<&str>,
+    scene: &SceneText,
     kind: Property3DKind,
     value: &str,
 ) -> Result<(), String> {
@@ -140,34 +183,10 @@ pub(crate) fn check_value(
     each_inside(value, 0..value.len(), kind, &mut |kind, range| {
         names.extend(name_at(kind, value, range));
     });
-    check_all(resources, names)
-}
-
-/// The same for all of `properties` or `resources`.
-pub(crate) fn check_names(resources: Option<&str>, field: &str, text: &str) -> Result<(), String> {
-    check_all(resources, names_used(field, text))
-}
-
-fn check_all(
-    resources: Option<&str>,
-    names: Vec<(ResourceKind3D, String, Range<usize>)>,
-) -> Result<(), String> {
-    for (of, name, _) in names {
-        let what = match of {
-            ResourceKind3D::Mesh => "mesh",
-            _ => "material",
-        };
-        let entry = resources.and_then(|r| entry_at(r, &[&name]));
-        let Some(entry) = entry else {
-            return Err(format!(
-                "there is no \"{name}\" in the \"resources\" of the root"
-            ));
-        };
-        if type_in(&entry).is_some_and(|t| t.of != of) {
-            return Err(format!("\"#{name}\" is no {what}"));
-        }
+    match names.is_empty() {
+        true => Ok(()),
+        false => Entries::of(scene).check_all(names),
     }
-    Ok(())
 }
 
 /// Whether `#name` can stand for it.
@@ -191,7 +210,7 @@ pub(crate) fn check_resources(text: &str) -> Result<Option<String>, String> {
         let other = check_resource(of, value).map_err(|e| format!("{name}: {e}"))?;
         changes.extend(other.map(|other| (range, other)));
     }
-    check_names(Some(text), "resources", text)?;
+    Entries::read(text).check_names("resources", text)?;
     Ok((!changes.is_empty()).then(|| replace_ranges(text, &changes)))
 }
 
