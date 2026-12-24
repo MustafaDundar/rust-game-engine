@@ -23,6 +23,7 @@ use rge::rge_core::{
     TextureFilter3D, TextureUpload, Textures, Transparency,
 };
 use rge::{AppConfig, Renderer};
+use rge_render::Way3D;
 
 #[allow(dead_code)]
 #[path = "../examples/lights.rs"]
@@ -259,6 +260,9 @@ const PICTURE_3D: Golden = still(&scenes_3d::SCENES[3]);
 /// Textures with mipmaps, up to the horizon.
 const MIPMAPS_3D: Golden = still(&scenes_3d::SCENES[4]);
 
+/// Light brighter than white, tonemapped.
+const BRIGHT_3D: Golden = still(&scenes_3d::SCENES[5]);
+
 #[test]
 fn solids_3d() {
     check(&SOLIDS_3D);
@@ -282,6 +286,58 @@ fn picture_3d() {
 #[test]
 fn mipmaps_3d() {
     check(&MIPMAPS_3D);
+}
+
+#[test]
+fn bright_3d() {
+    check(&BRIGHT_3D);
+}
+
+/// As a GPU without float targets draws it: the edges of what is bright are
+/// smoother.
+#[test]
+fn bright_3d_without_a_float_target() {
+    check_as(&BRIGHT_3D, "bright_3d.simple", Way3D::Simple4);
+}
+
+/// With a float target and without one: the same but for the edges, and there
+/// not much else.
+#[test]
+fn both_ways_look_the_same() {
+    fn set_msaa(list: &mut DrawList, msaa: Msaa) {
+        if let Some(scene) = &mut list.scene_3d {
+            scene.msaa = msaa;
+        }
+        for scene in &mut list.scene_textures {
+            set_msaa(&mut scene.list, msaa);
+        }
+    }
+    for scene in &scenes_3d::SCENES {
+        let golden = still(scene);
+        let Some((_guard, mut renderer)) = renderer(golden.size) else {
+            return;
+        };
+        let (mut list, textures) = play(&golden);
+        let mut draw = |list: &DrawList, way| {
+            renderer.test_3d(way, &[]);
+            let image = renderer.render_to_image(list, textures.clone());
+            assert_eq!(renderer.way_3d(), Some(way), "{}", golden.name);
+            image.expect("a frame")
+        };
+        set_msaa(&mut list, Msaa::Disabled);
+        let float = draw(&list, Way3D::Float1);
+        let simple = draw(&list, Way3D::Simple1);
+        let channels = float.rgba.iter().zip(&simple.rgba);
+        let most = channels.map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(most <= Some(2), "{}: {most:?}", golden.name);
+        set_msaa(&mut list, Msaa::X4);
+        let float = draw(&list, Way3D::Float4);
+        let simple = draw(&list, Way3D::Simple4);
+        let difference = compare(&simple, &float);
+        println!("{}: {most:?}, smooth: {difference}", golden.name);
+        let is_small = difference.share <= 0.02 && difference.in_square <= 16;
+        assert!(is_small, "{}: {difference}", golden.name);
+    }
 }
 
 #[test]
@@ -492,7 +548,7 @@ fn small_changes_are_noticed() {
         let scene = list.scene_3d.as_mut().expect("has a Camera3D");
         scene.sun.as_mut().expect("has a sun")
     }
-    let changes: [(&Golden, &str, Change); 29] = [
+    let changes: [(&Golden, &str, Change); 30] = [
         (&UI, "text one pixel to the right", |list| {
             for i in &mut list.items {
                 // Glyphs: textured quads of the font atlas.
@@ -680,6 +736,10 @@ fn small_changes_are_noticed() {
                 }
             });
         }),
+        (&BRIGHT_3D, "exposure 20% less", |list| {
+            let scene = list.scene_3d.as_mut().expect("has a camera");
+            scene.tonemap.exposure *= 0.8;
+        }),
     ];
     for (golden, what, change) in changes {
         let Some((_guard, mut renderer)) = renderer(golden.size) else {
@@ -801,20 +861,28 @@ fn play(golden: &Golden) -> (DrawList, Vec<TextureUpload>) {
 }
 
 fn check(golden: &Golden) {
+    check_as(golden, golden.name, Way3D::Float4);
+}
+
+/// Compares it with the PNG called `name`. What is 3D is drawn in the given way.
+fn check_as(golden: &Golden, name: &str, way: Way3D) {
     let (list, textures) = play(golden);
     let Some((_guard, mut renderer)) = renderer(golden.size) else {
         return;
     };
+    renderer.test_3d(way, &[]);
     let actual = renderer.render_to_image(&list, textures).expect("a frame");
-    let path = golden_path(golden.name);
+    let expected_way = list.scene_3d.as_ref().map(|_| way);
+    assert_eq!(renderer.way_3d(), expected_way, "{name}");
+    let path = golden_path(name);
     if updating() {
         save_small(&actual, &path);
         say(&format!("updated {}", path.display()));
         return;
     }
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("golden");
-    let actual_path = out.join(format!("{}.actual.png", golden.name));
-    let diff_path = out.join(format!("{}.diff.png", golden.name));
+    let actual_path = out.join(format!("{name}.actual.png"));
+    let diff_path = out.join(format!("{name}.diff.png"));
     std::fs::create_dir_all(&out).expect("a folder for the pictures");
     // Pictures of an earlier failure would be misleading.
     let _ = std::fs::remove_file(&actual_path);
@@ -835,9 +903,8 @@ fn check(golden: &Golden) {
         let picture = &difference.picture;
         picture.save_png(&diff_path).expect("saves the difference");
         panic!(
-            "`{}` changed: {difference} (allowed: {:.3}%, {MAX_IN_SQUARE}), on {}\n  \
+            "`{name}` changed: {difference} (allowed: {:.3}%, {MAX_IN_SQUARE}), on {}\n  \
              expected: {}\n  actual:   {}\n  diff:     {}\n{help}",
-            golden.name,
             MAX_DIFFERENT * 100.0,
             renderer.adapter_name(),
             path.display(),

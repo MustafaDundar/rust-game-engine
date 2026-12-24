@@ -45,8 +45,14 @@ cargo test --workspace
   node tools/web_golden.mjs target/web_golden
   ```
 
-  Pictures that differ are in `target/tmp/web_golden/` (in CI: the `web-golden-differences` artifact).
+  It draws them three times: as the browser is, without float targets, and with float targets that
+  fail without a word. Pictures that differ are in `target/tmp/web_golden/` (in CI: the
+  `web-golden-differences` artifact).
   Another driver puts edges on other pixels, so give textures there soft contrast.
+- `NAME.simple.png` is how a 3D scene looks on a GPU without float targets, where that is not the same as
+  `NAME.png`: only light brighter than white may differ, at edges and behind glass. The other scenes
+  must look alike both ways. The tests in `headless_3d.rs` run both ways too: add new ones to the list at
+  its top.
 - Claims about speed need numbers: see [docs/benchmarks.md](docs/benchmarks.md).
 - Follow Godot's naming where it makes sense (`queue_free`, `get_node`, `area_entered`). That
   helps Godot users feel at home.

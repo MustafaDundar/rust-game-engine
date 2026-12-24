@@ -23,7 +23,7 @@ pub struct Scene3D {
 }
 
 /// All of them. `tools/web_golden.mjs` finds their names here.
-pub const SCENES: [Scene3D; 5] = [
+pub const SCENES: [Scene3D; 6] = [
     Scene3D {
         name: "solids_3d",
         config: plain,
@@ -52,6 +52,12 @@ pub const SCENES: [Scene3D; 5] = [
         name: "mipmaps_3d",
         config: plain,
         setup: mipmaps,
+        size: (480, 320),
+    },
+    Scene3D {
+        name: "bright_3d",
+        config: plain,
+        setup: bright,
         size: (480, 320),
     },
 ];
@@ -572,5 +578,38 @@ fn mipmaps(tree: &mut SceneTree) {
         hang(material, x, 160.0, vec2(100.0, 60.0), 4.0);
         hang(material, x + 110.0, 150.0, vec2(50.0, 30.0), 7.0);
         hang(material, x + 170.0, 145.0, vec2(25.0, 15.0), 12.0);
+    }
+}
+
+/// Light brighter than white, with soft highlights: light boxes and dark balls
+/// in a sun three times as strong as usual. Without glass, which a GPU without
+/// float targets shows in another way here.
+fn bright(tree: &mut SceneTree) {
+    camera(tree, 40.0, vec3(0.0, 2.2, 6.0), vec3(0.0, 0.1, 0.0));
+    let root = tree.root();
+    tree.add_child(root, sun(vec3(-40.0, 38.0, 0.0), 0xfff4e0, 3.0));
+    let world = tree.add_child(root, environment(0x506478, 0x606468));
+    let environment = tree.environment_mut(world).expect("just added");
+    environment.tonemap_mode = ToneMapper::Filmic;
+    environment.tonemap_white = 6.0;
+    let light = tree.materials_3d.add(colored(0xd0d0d0));
+    let dark = tree.materials_3d.add(colored(0x404040));
+    let cube = tree.meshes.add(BoxMesh {
+        material: light,
+        ..Default::default()
+    });
+    let ball = tree.meshes.add(SphereMesh {
+        material: dark,
+        ..Default::default()
+    });
+    for (i, x) in [-1.7, 0.0, 1.7].into_iter().enumerate() {
+        let turn = vec3(0.0, 24.0 + 25.0 * i as f32, 9.0 * i as f32);
+        let boxes = Node::mesh_instance_3d("Box", cube)
+            .with_position_3d(vec3(x, 0.75, -0.8))
+            .with_rotation_degrees_3d(turn);
+        let balls =
+            Node::mesh_instance_3d("Ball", ball).with_position_3d(vec3(x * 0.85, -0.55, 0.9));
+        tree.add_child(root, boxes);
+        tree.add_child(root, balls);
     }
 }

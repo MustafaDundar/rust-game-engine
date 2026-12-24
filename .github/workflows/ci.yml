@@ -74,7 +74,8 @@ jobs:
         with:
           name: web-demos
           path: dist/web
-      # What WebGL2 draws must look like the golden images, which Vulkan made.
+      # What WebGL2 draws must look like the golden images, which Vulkan made:
+      # with float targets, without them, and with some that fail.
       - uses: actions/setup-node@v6
         with:
           node-version: 22
