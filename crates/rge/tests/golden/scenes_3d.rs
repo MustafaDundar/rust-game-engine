@@ -1,0 +1,483 @@
+//! Still scenes in 3D. `tests/golden.rs` draws them without a window, and
+//! `examples/web_golden.rs` in a browser, which `tools/web_golden.mjs` compares
+//! with the same PNGs.
+//!
+//! Two drivers have to agree on them, so textures have soft contrast (where a
+//! hard edge falls is decided by the last bits), and what the nearest sampler
+//! scales up has a whole number as its scale. Mipmaps have a scene of their own to
+//! come, so none are asked for here.
+
+use rge::AppConfig;
+use rge::prelude::*;
+use rge::rge_core::{
+    AmbientLightSource, BackgroundMode, CanvasView, ContentScale, CullMode3D, PlaneOrientation,
+    Projection, ShadingMode, StretchAspect, StretchMode, TextureFilter3D, Transparency,
+};
+
+/// One of them, in a window of `size` pixels.
+pub struct Scene3D {
+    pub name: &'static str,
+    pub config: fn() -> AppConfig,
+    pub setup: fn(&mut SceneTree),
+    pub size: (u32, u32),
+}
+
+/// All of them: `tools/web_golden.mjs` has the same names.
+pub const SCENES: [Scene3D; 4] = [
+    Scene3D {
+        name: "solids_3d",
+        config: plain,
+        setup: solids,
+        size: (480, 320),
+    },
+    Scene3D {
+        name: "bars_3d",
+        config: letterboxed,
+        setup: bars,
+        size: (500, 320),
+    },
+    Scene3D {
+        name: "viewport_3d",
+        config: low_resolution,
+        setup: viewport,
+        size: (500, 360),
+    },
+    Scene3D {
+        name: "picture_3d",
+        config: plain,
+        setup: picture,
+        size: (400, 240),
+    },
+];
+
+fn plain() -> AppConfig {
+    AppConfig::new("Golden scene")
+}
+
+/// 240 x 160, twice as large in its window, with bars of 10 pixels at the sides.
+fn letterboxed() -> AppConfig {
+    plain().with_stretch(ContentScale::canvas_items(240.0, 160.0).with_aspect(StretchAspect::Keep))
+}
+
+/// 160 x 120, drawn in that size and then three times as large, with bars of 10
+/// pixels at the sides.
+fn low_resolution() -> AppConfig {
+    plain().with_stretch(ContentScale {
+        mode: StretchMode::Viewport,
+        aspect: StretchAspect::Keep,
+        ..ContentScale::canvas_items(160.0, 120.0)
+    })
+}
+
+/// A camera at `from` that looks at `at`.
+fn camera(tree: &mut SceneTree, fov: f32, from: Vec3, at: Vec3) -> NodeId {
+    let camera = Camera3D {
+        fov,
+        ..Default::default()
+    };
+    let root = tree.root();
+    let id = tree.add_child(
+        root,
+        Node::camera_3d("Camera", camera).with_position_3d(from),
+    );
+    assert!(tree.look_at_3d(id, at, Vec3::Y));
+    id
+}
+
+fn sun(degrees: Vec3, color: u32, energy: f32) -> Node {
+    let light = DirectionalLight3D {
+        light_color: Color::hex(color),
+        light_energy: energy,
+    };
+    Node::directional_light_3d("Sun", light).with_rotation_degrees_3d(degrees)
+}
+
+fn environment(background: u32, ambient: u32) -> Node {
+    let environment = Environment {
+        background_mode: BackgroundMode::Color,
+        background_color: Color::hex(background),
+        ambient_light_source: AmbientLightSource::Color,
+        ambient_light_color: Color::hex(ambient),
+        ..Default::default()
+    };
+    Node::world_environment("World", environment)
+}
+
+fn colored(color: u32) -> StandardMaterial3D {
+    StandardMaterial3D {
+        albedo_color: Color::hex(color),
+        ..Default::default()
+    }
+}
+
+fn unshaded(color: Color) -> StandardMaterial3D {
+    StandardMaterial3D {
+        albedo_color: color,
+        shading_mode: ShadingMode::Unshaded,
+        ..Default::default()
+    }
+}
+
+fn glass(color: Color) -> StandardMaterial3D {
+    StandardMaterial3D {
+        transparency: Transparency::Alpha,
+        ..unshaded(color)
+    }
+}
+
+/// Eight by eight fields in two colors that are close to each other, and the
+/// first one (upper left) in a third color, so that a turned or mirrored picture
+/// is another one.
+fn checkers(tree: &mut SceneTree, colors: [u32; 3]) -> TextureId {
+    const FIELD: u32 = 8;
+    let mut rgba = Vec::new();
+    for y in 0..8 * FIELD {
+        for x in 0..8 * FIELD {
+            let (column, row) = (x / FIELD, y / FIELD);
+            let color = match (column < 3 && row < 2, (column + row).is_multiple_of(2)) {
+                (true, _) => colors[2],
+                (_, true) => colors[0],
+                (_, false) => colors[1],
+            };
+            rgba.extend_from_slice(&[(color >> 16) as u8, (color >> 8) as u8, color as u8, 255]);
+        }
+    }
+    tree.textures.create_rgba(8 * FIELD, 8 * FIELD, rgba, false)
+}
+
+/// Four sides and a bottom, each corner with a color. Its top is not over the
+/// middle.
+fn pyramid(material: Material3DId) -> ArrayMesh {
+    let top = vec3(0.25, 0.9, 0.1);
+    let base = [
+        vec3(-0.5, 0.0, 0.5),
+        vec3(0.5, 0.0, 0.5),
+        vec3(0.5, 0.0, -0.5),
+        vec3(-0.5, 0.0, -0.5),
+    ];
+    let colors = [0xe0a040, 0x50a0d0, 0x70c060, 0xc05080].map(Color::hex);
+    let mut surface = MeshSurface {
+        material,
+        ..Default::default()
+    };
+    for i in 0..4 {
+        let next = (i + 1) % 4;
+        // Clockwise from outside.
+        surface.vertices.extend([base[i], top, base[next]]);
+        let light = Color::hex(0xf0f0e0);
+        surface.colors.extend([colors[i], light, colors[next]]);
+    }
+    for i in [0, 1, 2, 0, 2, 3] {
+        surface.vertices.push(base[i]);
+        surface.colors.push(colors[i]);
+    }
+    ArrayMesh {
+        surfaces: vec![surface],
+    }
+}
+
+/// Every primitive and material, on a floor, with labels in front.
+fn solids(tree: &mut SceneTree) {
+    camera(tree, 43.0, vec3(0.6, 3.9, 7.4), vec3(0.1, 0.45, 0.2));
+    let root = tree.root();
+    for node in [
+        sun(vec3(-48.0, 34.0, 0.0), 0xfff0d8, 0.9),
+        environment(0x7f9fbf, 0x58606c),
+    ] {
+        tree.add_child(root, node);
+    }
+    let tiles = checkers(tree, [0x8f9a80, 0x7f8a74, 0x9a8a70]);
+    let floor = tree.materials_3d.add(StandardMaterial3D {
+        albedo_texture: tiles,
+        texture_filter: TextureFilter3D::Linear,
+        uv1_scale: vec3(2.0, 1.5, 1.0),
+        uv1_offset: vec3(0.1, 0.0, 0.0),
+        ..Default::default()
+    });
+    let picture = checkers(tree, [0xc8a078, 0xb08c68, 0x6888b0]);
+    let crate_side = tree.materials_3d.add(StandardMaterial3D {
+        albedo_texture: picture,
+        texture_filter: TextureFilter3D::Linear,
+        uv1_scale: vec3(3.0, 2.0, 1.0),
+        ..Default::default()
+    });
+    let [red, green, blue, ochre] =
+        [0xc06050, 0x60a070, 0x6078b8, 0xc0a050].map(|color| tree.materials_3d.add(colored(color)));
+    let corners = tree.materials_3d.add(StandardMaterial3D {
+        vertex_color_use_as_albedo: true,
+        ..Default::default()
+    });
+    let lamp = tree.materials_3d.add(unshaded(Color::hex(0xffe9a0)));
+    let sheet = tree.materials_3d.add(StandardMaterial3D {
+        albedo_texture: picture,
+        texture_filter: TextureFilter3D::Linear,
+        cull_mode: CullMode3D::Disabled,
+        ..Default::default()
+    });
+    let red_glass = tree
+        .materials_3d
+        .add(glass(Color::rgba(0.9, 0.3, 0.25, 0.5)));
+    let blue_glass = tree
+        .materials_3d
+        .add(glass(Color::rgba(0.25, 0.4, 0.95, 0.5)));
+
+    let plane = |size: Vec2, orientation, material| PlaneMesh {
+        size,
+        orientation,
+        material,
+        ..Default::default()
+    };
+    let ground = plane(vec2(9.0, 6.5), PlaneOrientation::FaceY, floor);
+    let ground = tree.meshes.add(ground);
+    let pane = plane(vec2(0.9, 1.3), PlaneOrientation::FaceZ, Material3DId::NONE);
+    let pane = tree.meshes.add(pane);
+    let flag = plane(vec2(1.0, 0.8), PlaneOrientation::FaceX, sheet);
+    let flag = tree.meshes.add(flag);
+    let cube = tree.meshes.add(BoxMesh {
+        material: crate_side,
+        ..Default::default()
+    });
+    let ball = tree.meshes.add(SphereMesh {
+        material: red,
+        ..Default::default()
+    });
+    let dome = tree.meshes.add(SphereMesh {
+        height: 0.5,
+        is_hemisphere: true,
+        material: ochre,
+        ..Default::default()
+    });
+    let can = tree.meshes.add(CylinderMesh {
+        height: 1.0,
+        material: green,
+        ..Default::default()
+    });
+    let cone = tree.meshes.add(CylinderMesh {
+        top_radius: 0.0,
+        height: 1.0,
+        material: ochre,
+        ..Default::default()
+    });
+    let pill = tree.meshes.add(CapsuleMesh {
+        radius: 0.35,
+        height: 1.4,
+        material: blue,
+        ..Default::default()
+    });
+    let peak = tree.meshes.add(pyramid(corners));
+
+    let show = |name: &str, mesh, at: Vec3, degrees: Vec3| {
+        Node::mesh_instance_3d(name, mesh)
+            .with_position_3d(at)
+            .with_rotation_degrees_3d(degrees)
+    };
+    for node in [
+        show("Floor", ground, vec3(0.0, 0.0, -0.4), Vec3::ZERO),
+        // The rear row.
+        show("Can", can, vec3(-3.1, 0.71, -1.5), vec3(18.0, 0.0, 33.0)),
+        show("Cone", cone, vec3(-1.6, 0.5, -1.7), Vec3::ZERO),
+        // Lies on its side, and is longer than it is high.
+        show("Egg", ball, vec3(0.05, 0.45, -1.6), vec3(0.0, 24.0, 0.0))
+            .with_scale_3d(vec3(1.7, 0.9, 0.6)),
+        show("Pill", pill, vec3(1.7, 0.72, -1.6), vec3(12.0, 0.0, -21.0)),
+        show("Dome", dome, vec3(-1.0, 0.0, 2.1), vec3(0.0, 0.0, 0.0)),
+        // The middle one.
+        show("Crate", cube, vec3(-2.5, 0.5, 0.4), vec3(0.0, 28.0, 0.0)),
+        // The same in a mirror.
+        show(
+            "Mirrored",
+            cube,
+            vec3(2.55, 0.5, 0.4),
+            vec3(0.0, -28.0, 0.0),
+        )
+        .with_scale_3d(vec3(-1.0, 1.0, 1.0)),
+        show("Peak", peak, vec3(-0.85, 0.0, 0.5), vec3(0.0, 21.0, 0.0)),
+        show("Lamp", ball, vec3(0.6, 1.75, -0.2), Vec3::ZERO)
+            .with_scale_3d(Vec3::splat(0.45))
+            .with_material_override(lamp),
+        // Its back: the picture is seen from behind.
+        show("Flag", flag, vec3(3.65, 1.2, 0.3), vec3(0.0, 117.0, 0.0)),
+        // The nearer pane first.
+        show("Red", pane, vec3(0.95, 0.67, 1.7), vec3(0.0, 11.0, 0.0))
+            .with_material_override(red_glass),
+        show("Blue", pane, vec3(0.45, 0.67, 1.0), vec3(0.0, 11.0, 0.0))
+            .with_material_override(blue_glass),
+        Node::canvas_layer("Hud", 1).with_children([
+            Node::rect(
+                "Panel",
+                vec2(170.0, 44.0),
+                Color::hex(0x202830).with_alpha(0.55),
+            )
+            .with_position(vec2(12.0, 10.0)),
+            Node::label("Title", "Meshes in 3D", 18.0, Color::WHITE)
+                .with_position(vec2(22.0, 20.0)),
+            // Over things that stand there.
+            Node::rect(
+                "Stripe",
+                vec2(480.0, 14.0),
+                Color::hex(0xd8a040).with_alpha(0.5),
+            )
+            .with_position(vec2(0.0, 246.0)),
+        ]),
+    ] {
+        tree.add_child(root, node);
+    }
+}
+
+/// The game area ends before the window does, and nothing 3D may reach into the
+/// bars.
+fn bars(tree: &mut SceneTree) {
+    tree.clear_color = Color::hex(0x5f7f9f);
+    camera(tree, 60.0, vec3(0.0, 1.4, 4.0), vec3(0.0, 0.4, 0.0));
+    let root = tree.root();
+    let tiles = checkers(tree, [0xa09080, 0x908070, 0x807860]);
+    let floor = tree.materials_3d.add(StandardMaterial3D {
+        albedo_texture: tiles,
+        texture_filter: TextureFilter3D::Linear,
+        ..Default::default()
+    });
+    let green = tree.materials_3d.add(colored(0x70a868));
+    let ground = tree.meshes.add(PlaneMesh {
+        size: vec2(12.0, 7.0),
+        material: floor,
+        ..Default::default()
+    });
+    let ball = tree.meshes.add(SphereMesh {
+        material: green,
+        ..Default::default()
+    });
+    let mark = |name: &str, x: f32, y: f32, color: u32| {
+        Node::rect(name, vec2(14.0, 8.0), Color::hex(color)).with_position(vec2(x, y))
+    };
+    for node in [
+        // The light of the background, and a sun.
+        Node::world_environment("World", Environment::default()),
+        sun(vec3(-35.0, -40.0, 0.0), 0xffffff, 0.7),
+        Node::mesh_instance_3d("Floor", ground),
+        Node::mesh_instance_3d("Middle", ball).with_position_3d(vec3(0.0, 0.5, 0.0)),
+        // Half of each is outside of what is seen.
+        Node::mesh_instance_3d("Left", ball).with_position_3d(vec3(-3.4, 0.5, 0.0)),
+        Node::mesh_instance_3d("Right", ball).with_position_3d(vec3(3.4, 0.5, 0.0)),
+        Node::canvas_layer("Hud", 1).with_children([
+            mark("TopLeft", 0.0, 0.0, 0xd0d070),
+            mark("TopRight", 226.0, 0.0, 0xd07070),
+            mark("BottomLeft", 0.0, 152.0, 0x70d0d0),
+            mark("BottomRight", 226.0, 152.0, 0xd070d0),
+        ]),
+    ] {
+        tree.add_child(root, node);
+    }
+}
+
+/// Big pixels, in 3D and in 2D.
+fn viewport(tree: &mut SceneTree) {
+    camera(tree, 45.0, vec3(1.6, 1.8, 3.2), vec3(0.0, 0.3, 0.0));
+    let root = tree.root();
+    let picture = checkers(tree, [0xb0a090, 0x9c9080, 0x7090a0]);
+    let side = tree.materials_3d.add(StandardMaterial3D {
+        albedo_texture: picture,
+        texture_filter: TextureFilter3D::Linear,
+        uv1_scale: vec3(3.0, 2.0, 1.0),
+        ..Default::default()
+    });
+    let cube = tree.meshes.add(BoxMesh {
+        material: side,
+        ..Default::default()
+    });
+    let ground = tree.meshes.add(PlaneMesh {
+        size: vec2(6.0, 6.0),
+        ..Default::default()
+    });
+    let grass = tree.materials_3d.add(colored(0x6f8f60));
+    for node in [
+        environment(0x304058, 0x707070),
+        sun(vec3(-50.0, 60.0, 0.0), 0xffe8c0, 0.8),
+        Node::mesh_instance_3d("Floor", ground).with_material_override(grass),
+        Node::mesh_instance_3d("Crate", cube)
+            .with_position_3d(vec3(0.0, 0.5, 0.0))
+            .with_rotation_degrees_3d(vec3(0.0, 20.0, 0.0)),
+        // Hangs on nothing.
+        Node::mesh_instance_3d("Small", cube)
+            .with_position_3d(vec3(-0.9, 1.2, -0.4))
+            .with_rotation_degrees_3d(vec3(35.0, 10.0, 40.0))
+            .with_scale_3d(Vec3::splat(0.5)),
+        Node::circle("Dot", 9.0, Color::hex(0xe0a050)).with_position(vec2(140.0, 20.0)),
+        Node::rect("Bar", vec2(50.0, 6.0), Color::hex(0xc05050)).with_position(vec2(5.0, 5.0)),
+        Node::rect("Rest", vec2(20.0, 6.0), Color::BLACK.with_alpha(0.5))
+            .with_position(vec2(55.0, 5.0)),
+    ] {
+        tree.add_child(root, node);
+    }
+}
+
+/// A 3D scene as a picture on a sprite, on whole pixels, and on a box in a 3D
+/// scene.
+fn picture(tree: &mut SceneTree) {
+    let mut other = SceneTree::new();
+    other.clear_color = Color::hex(0x506880);
+    camera(&mut other, 40.0, vec3(0.0, 1.2, 4.2), Vec3::ZERO);
+    let side = other.materials_3d.add(colored(0xd09060));
+    let cube = other.meshes.add(BoxMesh {
+        material: side,
+        ..Default::default()
+    });
+    let cone = other.meshes.add(CylinderMesh {
+        top_radius: 0.0,
+        height: 1.0,
+        ..Default::default()
+    });
+    let root = other.root();
+    for node in [
+        Node::world_environment("World", Environment::default()),
+        sun(vec3(-40.0, -30.0, 0.0), 0xffffff, 0.8),
+        Node::mesh_instance_3d("Box", cube)
+            .with_position_3d(vec3(-0.7, 0.0, 0.0))
+            .with_rotation_degrees_3d(vec3(20.0, 30.0, 0.0)),
+        Node::mesh_instance_3d("Cone", cone).with_position_3d(vec3(0.8, 0.1, 0.0)),
+        Node::rect("Line", vec2(128.0, 5.0), Color::hex(0xe0e0c0)).with_position(vec2(0.0, 118.0)),
+    ] {
+        other.add_child(root, node);
+    }
+    other.refresh();
+    let texture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
+    let size = vec2(128.0, 128.0);
+    let view = CanvasView {
+        size,
+        scale: 1.0,
+        center: size / 2.0,
+        zoom: 1.0,
+    };
+    tree.draw_scene(texture, &mut other, view);
+
+    // This scene has ids of its own, which are the same numbers.
+    tree.clear_color = Color::hex(0x384038);
+    let view = Camera3D {
+        projection: Projection::Orthogonal,
+        size: 2.4,
+        ..Default::default()
+    };
+    let screen = tree.materials_3d.add(StandardMaterial3D {
+        albedo_texture: texture,
+        texture_filter: TextureFilter3D::Linear,
+        uv1_scale: vec3(3.0, 2.0, 1.0),
+        ..Default::default()
+    });
+    let monitor = tree.meshes.add(BoxMesh {
+        size: Vec3::splat(1.1),
+        material: screen,
+        ..Default::default()
+    });
+    let root = tree.root();
+    for node in [
+        environment(0x384038, 0x606060),
+        sun(vec3(-30.0, 25.0, 0.0), 0xffffff, 0.7),
+        Node::camera_3d("Camera", view).with_position_3d(vec3(0.0, 0.0, 5.0)),
+        Node::mesh_instance_3d("Monitor", monitor)
+            .with_position_3d(vec3(0.95, 0.03, 0.0))
+            .with_rotation_degrees_3d(vec3(24.0, -33.0, 0.0)),
+        Node::sprite("Picture", texture, size).with_position(vec2(96.0, 120.0)),
+        Node::label("Caption", "The same", 16.0, Color::WHITE).with_position(vec2(33.0, 24.0)),
+    ] {
+        tree.add_child(root, node);
+    }
+}

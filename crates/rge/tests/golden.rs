@@ -14,11 +14,12 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rge::prelude::*;
 use rge::rge_core::{
-    BlendMode, DrawList, DrawShape, Image, LightMode, Material, TextureUpload, Textures,
+    Affine3A, BlendMode, DrawList, DrawShape, Image, LightMode, Material, RenderInstance3D,
+    RenderSun3D, RenderWorld3D, TextureUpload, Textures, Transparency,
 };
 use rge::{AppConfig, Renderer};
 
@@ -30,6 +31,8 @@ mod lights;
 mod scene_file;
 #[path = "golden/scenes.rs"]
 mod scenes;
+#[path = "golden/scenes_3d.rs"]
+mod scenes_3d;
 #[allow(dead_code)]
 #[path = "../examples/shaders.rs"]
 mod shaders;
@@ -228,6 +231,50 @@ const SCENE_IN_TEXTURE: Golden = Golden {
     input: |_, _| {},
 };
 
+/// One of the scenes that a browser draws as well (`tools/web_golden.mjs`).
+const fn still(scene: &scenes_3d::Scene3D) -> Golden {
+    Golden {
+        name: scene.name,
+        config: scene.config,
+        setup: scene.setup,
+        size: scene.size,
+        frames: 1,
+        input: |_, _| {},
+    }
+}
+
+/// All meshes and materials in 3D, with a HUD.
+const SOLIDS_3D: Golden = still(&scenes_3d::SCENES[0]);
+
+/// `canvas_items` stretch mode with black bars, in 3D.
+const BARS_3D: Golden = still(&scenes_3d::SCENES[1]);
+
+/// Viewport stretch mode in 3D: big pixels between black bars.
+const VIEWPORT_3D: Golden = still(&scenes_3d::SCENES[2]);
+
+/// A 3D scene in a texture, on a sprite and on a mesh.
+const PICTURE_3D: Golden = still(&scenes_3d::SCENES[3]);
+
+#[test]
+fn solids_3d() {
+    check(&SOLIDS_3D);
+}
+
+#[test]
+fn bars_3d() {
+    check(&BARS_3D);
+}
+
+#[test]
+fn viewport_3d() {
+    check(&VIEWPORT_3D);
+}
+
+#[test]
+fn picture_3d() {
+    check(&PICTURE_3D);
+}
+
 #[test]
 fn shapes() {
     check(&SHAPES);
@@ -293,7 +340,19 @@ fn small_changes_are_noticed() {
             change(m);
         }
     }
-    let changes: [(&Golden, &str, Change); 19] = [
+    /// What `RenderWorld3D` says after a change must be new.
+    fn world(list: &mut DrawList, change: fn(&mut RenderWorld3D, Vec3)) {
+        let scene = list.scene_3d.as_mut().expect("has a Camera3D");
+        let eye = scene.camera.project_ray_origin(Vec2::ZERO);
+        let world = Arc::make_mut(&mut scene.world);
+        change(world, eye);
+        world.mark_changed();
+    }
+    fn sun(list: &mut DrawList) -> &mut RenderSun3D {
+        let scene = list.scene_3d.as_mut().expect("has a Camera3D");
+        scene.sun.as_mut().expect("has a sun")
+    }
+    let changes: [(&Golden, &str, Change); 26] = [
         (&UI, "text one pixel to the right", |list| {
             for i in &mut list.items {
                 // Glyphs: textured quads of the font atlas.
@@ -403,6 +462,57 @@ fn small_changes_are_noticed() {
                 }
             }
         }),
+        (&SOLIDS_3D, "the sun 20% weaker", |list| {
+            sun(list).light *= 0.8;
+        }),
+        (&SOLIDS_3D, "the sun from the other side", |list| {
+            sun(list).toward.x *= -1.0;
+        }),
+        (&SOLIDS_3D, "no ambient light", |list| {
+            list.scene_3d.as_mut().expect("has a camera").ambient = Vec3::ZERO;
+        }),
+        (&SOLIDS_3D, "nothing is mirrored", |list| {
+            world(list, |world, _| {
+                let mut all = world.instances.iter_mut();
+                let instance = all.find(|i| i.mirrored).expect("a box is");
+                instance.mirrored = false;
+                instance.transform.matrix3.x_axis *= -1.0;
+            });
+        }),
+        (&SOLIDS_3D, "one box less", |list| {
+            world(list, |world, _| {
+                let at = world.instances.iter().position(|i| i.mirrored);
+                // The other box shows the same mesh.
+                let mesh = world.instances[at.expect("a box is")].mesh;
+                let at = world.instances.iter().position(|i| i.mesh == mesh);
+                world.instances.remove(at.expect("the first one"));
+            });
+        }),
+        (&SOLIDS_3D, "the nearer pane drawn first", |list| {
+            world(list, |world, eye| {
+                // Half as large at half the distance the other one covers the
+                // same pixels.
+                let is_pane = |i: &&mut RenderInstance3D| {
+                    let material = world.materials.get(&i.material_override);
+                    material.is_some_and(|(_, m)| m.transparency == Transparency::Alpha)
+                };
+                let pane = world.instances.iter_mut().rfind(is_pane);
+                let nearer = Affine3A::from_scale(Vec3::splat(0.5));
+                let nearer = Affine3A::from_translation(eye / 2.0) * nearer;
+                let pane = pane.expect("two panes");
+                pane.transform = nearer * pane.transform;
+            });
+        }),
+        (&SOLIDS_3D, "one color 10% darker", |list| {
+            world(list, |world, _| {
+                let green = Color::hex(0x60a070);
+                let mut all = world.materials.values_mut();
+                let shown = all.find(|(_, m)| m.albedo_color == green);
+                let (version, material) = shown.expect("the cylinder's");
+                *version += 1;
+                material.albedo_color = green.darkened(0.1);
+            });
+        }),
     ];
     for (golden, what, change) in changes {
         let Some((_guard, mut renderer)) = renderer(golden.size) else {
@@ -420,6 +530,17 @@ fn small_changes_are_noticed() {
             golden.name
         );
     }
+    // Bars of 10 pixels in the color of the background.
+    let expected = load(&golden_path(BARS_3D.name));
+    let mut actual = expected.clone();
+    let sky = expected.rgba[250 * 4..][..4].to_vec();
+    for row in actual.rgba.as_chunks_mut::<{ 500 * 4 }>().0 {
+        for pixel in row[..40].as_chunks_mut::<4>().0 {
+            pixel.copy_from_slice(&sky);
+        }
+    }
+    let difference = compare(&actual, &expected);
+    assert!(difference.too_large(), "bars_3d: {difference}");
 }
 
 /// What other drivers may do: single pixels, and an edge that lands one pixel
