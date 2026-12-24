@@ -27,7 +27,8 @@ const MAX_DIFFERENT = 0.002;
 const MAX_IN_SQUARE = 16;
 /// Frames of the browser between the first draw call and the screenshot.
 const FRAMES = 10;
-/// A scene that is not drawn by then never will be.
+/// A scene that is not drawn by then never will be, and a browser that does not
+/// answer for so long hangs.
 const TIMEOUT_MS = 60_000;
 
 const repository = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -85,9 +86,19 @@ function serve() {
   return new Promise((done) => server.listen(0, "127.0.0.1", () => done(server)));
 }
 
+/// `promise`, or an error that names `what` if it takes too long.
+function inTime(promise, what) {
+  let timer;
+  const late = new Promise((_, fail) => {
+    const message = `${what}: no answer after ${TIMEOUT_MS / 1000} s`;
+    timer = setTimeout(() => fail(new Error(message)), TIMEOUT_MS);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 /// Starts Chrome with a profile of its own, and returns what talks to one page.
 async function startBrowser() {
-  const works = (name) => spawnSync(name, ["--version"], { encoding: "utf8" });
+  const works = (name) => spawnSync(name, ["--version"], { encoding: "utf8", timeout: TIMEOUT_MS });
   const candidates = process.env.CHROME ? [process.env.CHROME] : ["google-chrome", "chromium"];
   const chrome = candidates.find((name) => works(name).status === 0);
   if (!chrome) throw new Error(`none of these starts: ${candidates.join(", ")} (set $CHROME)`);
@@ -105,7 +116,9 @@ async function startBrowser() {
   if (process.getuid?.() === 0) flags.push("--no-sandbox");
   const child = spawn(chrome, [...flags, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const ended = new Promise((done) => child.on("exit", done));
-  const address = await new Promise((done, fail) => {
+  // It does not outlive this script, however that ends.
+  process.on("exit", () => child.kill("SIGKILL"));
+  const address = new Promise((done, fail) => {
     let text = "";
     child.stderr.on("data", (data) => {
       text += data;
@@ -114,12 +127,11 @@ async function startBrowser() {
     });
     child.on("exit", () => fail(new Error(`${chrome} ended:\n${text}`)));
   });
-
-  const socket = new WebSocket(address);
-  await new Promise((done, fail) => {
+  const socket = new WebSocket(await inTime(address, `the start of ${chrome}`));
+  await inTime(new Promise((done, fail) => {
     socket.onopen = done;
     socket.onerror = () => fail(new Error("no connection to the browser"));
-  });
+  }), "the connection to the browser");
   let last = 0;
   let sessionId;
   const waiting = new Map();
@@ -141,13 +153,13 @@ async function startBrowser() {
   const gone = { error: { message: "the browser has ended" } };
   socket.onclose = () => waiting.forEach((answer) => answer(gone));
   const send = (method, params = {}) =>
-    new Promise((done, fail) => {
+    inTime(new Promise((done, fail) => {
       if (socket.readyState !== WebSocket.OPEN) return fail(new Error(gone.error.message));
       last += 1;
       waiting.set(last, ({ error, result }) =>
         error ? fail(new Error(`${method}: ${error.message}`)) : done(result));
       socket.send(JSON.stringify({ id: last, method, params, sessionId }));
-    });
+    }), method);
   const evaluate = async (expression) => {
     const params = { expression, awaitPromise: true, returnByValue: true };
     const { result, exceptionDetails } = await send("Runtime.evaluate", params);
