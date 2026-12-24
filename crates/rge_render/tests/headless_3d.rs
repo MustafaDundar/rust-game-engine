@@ -47,9 +47,11 @@ fn camera() -> Node {
     Node::camera_3d("Camera", camera).with_position_3d(vec3(0.0, 0.0, 5.0))
 }
 
-/// With that camera, on black.
+/// With that camera, on black. Whole pixels are easier to work out, so edges are
+/// not smooth.
 fn scene() -> SceneTree {
     let mut tree = SceneTree::new();
+    tree.msaa_3d = Msaa::Disabled;
     tree.clear_color = Color::BLACK;
     tree.set_window_size(vec2(100.0, 100.0), 1.0);
     add(&mut tree, camera());
@@ -689,36 +691,41 @@ const ASPECTS: [StretchAspect; 5] = [
     StretchAspect::Expand,
 ];
 
+const SKY: [u8; 3] = [0x33, 0x66, 0x99];
+const BALL: Vec3 = vec3(0.7, 0.5, 0.0);
+
+/// A white ball up and to the right, seen in perspective from a bit aside.
+fn sky_and_ball((width, height): (u32, u32), aspect: StretchAspect, is_low: bool) -> SceneTree {
+    let scale = if is_low {
+        low_resolution()
+    } else {
+        ContentScale::canvas_items(64.0, 48.0)
+    };
+    let mut tree = scene();
+    tree.clear_color = Color::hex(0x336699);
+    tree.set_content_scale(scale.with_aspect(aspect));
+    tree.set_window_size(vec2(width as f32, height as f32), 1.0);
+    let camera = tree.get_node("Camera").expect("it is there");
+    *tree.camera_3d_mut(camera).unwrap() = Camera3D::default();
+    let from = Transform3D::from_position(vec3(0.5, 0.3, 5.0));
+    tree.set_transform_3d(camera, from);
+    let ball = tree.meshes.add(SphereMesh::default());
+    let white = tree.materials_3d.add(unshaded(Color::WHITE));
+    let node = Node::mesh_instance_3d("Ball", ball).with_material_override(white);
+    add(&mut tree, node.with_position_3d(BALL));
+    tree
+}
+
 #[test]
 fn bars_stay_black_and_everything_is_where_the_camera_says() {
     let Some((_guard, mut renderer)) = renderer(200, 100) else {
         return;
     };
-    let sky = Color::hex(0x336699);
     for (width, height) in [(200, 100), (100, 200), (171, 93)] {
         renderer.resize(width, height);
         for is_low in [false, true] {
             for aspect in ASPECTS {
-                let scale = if is_low {
-                    low_resolution()
-                } else {
-                    ContentScale::canvas_items(64.0, 48.0)
-                };
-                let mut tree = scene();
-                tree.clear_color = sky;
-                tree.set_content_scale(scale.with_aspect(aspect));
-                tree.set_window_size(vec2(width as f32, height as f32), 1.0);
-                // Up and to the right, seen in perspective from a bit aside.
-                let place = vec3(0.7, 0.5, 0.0);
-                let camera = tree.get_node("Camera").expect("it is there");
-                *tree.camera_3d_mut(camera).unwrap() = Camera3D::default();
-                let from = Transform3D::from_position(vec3(0.5, 0.3, 5.0));
-                tree.set_transform_3d(camera, from);
-                let ball = tree.meshes.add(SphereMesh::default());
-                let white = tree.materials_3d.add(unshaded(Color::WHITE));
-                let node = Node::mesh_instance_3d("Ball", ball).with_material_override(white);
-                add(&mut tree, node.with_position_3d(place));
-
+                let mut tree = sky_and_ball((width, height), aspect, is_low);
                 let image = draw(&mut renderer, &mut tree);
                 let what = format!("{width} x {height}, {aspect:?}, low: {is_low}");
                 let stretch = tree.draw_list().stretch;
@@ -737,13 +744,13 @@ fn bars_stay_black_and_everything_is_where_the_camera_says() {
                             }
                             color => {
                                 assert!(in_game, "{what}: the sky at {at}");
-                                assert_near(color, [0x33, 0x66, 0x99], &what);
+                                assert_near(color, SKY, &what);
                             }
                         }
                     }
                 }
                 let view = tree.current_camera_3d_view().expect("a camera");
-                let expected = stretch.viewport_to_window(view.unproject_position(place));
+                let expected = stretch.viewport_to_window(view.unproject_position(BALL));
                 // The size of one pixel of the game.
                 let step = match stretch.render_size {
                     Some(size) => stretch.screen_size / size.as_vec2(),
@@ -756,6 +763,108 @@ fn bars_stay_black_and_everything_is_where_the_camera_says() {
                 assert!((size.x - size.y).abs() <= 1.5, "{what}: {size}");
             }
         }
+    }
+}
+
+/// Neither the bars nor the edge beside them get anything from the samples.
+#[test]
+fn smooth_edges_end_at_the_bars() {
+    let Some((_guard, mut renderer)) = renderer(200, 100) else {
+        return;
+    };
+    let sky = SKY.map(linear);
+    for (width, height) in [(200, 100), (100, 200), (171, 93)] {
+        renderer.resize(width, height);
+        for (is_low, aspect) in [false, true]
+            .into_iter()
+            .flat_map(|l| ASPECTS.map(|a| (l, a)))
+        {
+            let mut tree = sky_and_ball((width, height), aspect, is_low);
+            tree.msaa_3d = Msaa::X4;
+            let image = draw(&mut renderer, &mut tree);
+            let what = format!("{width} x {height}, {aspect:?}, low: {is_low}");
+            let stretch = tree.draw_list().stretch;
+            let start = stretch.screen_offset;
+            let end = start + stretch.screen_size;
+            let mut mixed = 0;
+            for y in 0..height {
+                for x in 0..width {
+                    let at = vec2(x as f32, y as f32) + 0.5;
+                    let color = pixel(&image, x, y);
+                    if !(at.cmpge(start).all() && at.cmplt(end).all()) {
+                        assert_eq!(color, [0, 0, 0], "{what}: outside, at {at}");
+                        continue;
+                    }
+                    // So much of the pixel shows the ball, by its red light.
+                    let part = (linear(color[0]) - sky[0]) / (1.0 - sky[0]);
+                    let part = part.clamp(0.0, 1.0);
+                    let expected =
+                        sky.map(|sky| (srgb(sky + part * (1.0 - sky)) * 255.0).round() as u8);
+                    let near = color.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2);
+                    assert!(near, "{what}: {color:?} at {at}, not {expected:?}");
+                    mixed += u32::from(part > 0.1 && part < 0.9);
+                }
+            }
+            assert!(
+                mixed > 5,
+                "{what}: only {mixed} pixels at the edge are mixed"
+            );
+        }
+    }
+}
+
+#[test]
+fn edges_are_smooth() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let square = |msaa| {
+        let mut tree = scene();
+        tree.msaa_3d = msaa;
+        let node = cube(&mut tree, unshaded(Color::WHITE));
+        let node = node.with_rotation_degrees_3d(vec3(0.0, 0.0, 41.0));
+        add(&mut tree, node);
+        tree
+    };
+    let between = |image: &Image| {
+        let pixels = image.rgba.as_chunks::<4>().0.iter();
+        pixels.filter(|p| (30..=225).contains(&p[0])).count()
+    };
+    assert_eq!(SceneTree::new().msaa_3d, Msaa::X4, "it is the default");
+    let mut tree = square(Msaa::X4);
+    for msaa in [Msaa::X4, Msaa::Disabled, Msaa::Disabled, Msaa::X4] {
+        tree.msaa_3d = msaa;
+        let mixed = between(&draw(&mut renderer, &mut tree));
+        assert_eq!(mixed > 20, msaa == Msaa::X4, "{msaa:?}: {mixed}");
+        assert!(mixed > 20 || mixed == 0, "{msaa:?}: {mixed}");
+    }
+    // Each tree has its own: without in the picture, with in the window.
+    let mut other = square(Msaa::Disabled);
+    let mut last = None;
+    for (inner, outer) in [
+        (Msaa::Disabled, Msaa::X4),
+        (Msaa::X4, Msaa::Disabled),
+        (Msaa::Disabled, Msaa::Disabled),
+    ] {
+        let mut tree = square(outer);
+        let picture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
+        let view = CanvasView {
+            size: vec2(100.0, 100.0),
+            scale: 1.0,
+            center: vec2(50.0, 50.0),
+            zoom: 1.0,
+        };
+        other.msaa_3d = inner;
+        other.refresh();
+        tree.draw_scene(picture, &mut other, view);
+        let window = between(&draw(&mut renderer, &mut tree));
+        assert_eq!(window > 20, outer == Msaa::X4, "{window}");
+        // The picture covers the window.
+        let sprite = Node::sprite("View", picture, vec2(100.0, 100.0));
+        add(&mut tree, sprite.with_position(vec2(50.0, 50.0)));
+        let shown = between(&draw(&mut renderer, &mut tree));
+        assert_eq!(shown > 20, inner == Msaa::X4, "{shown}");
+        assert_ne!(last.replace((window, shown)), Some((window, shown)));
     }
 }
 
