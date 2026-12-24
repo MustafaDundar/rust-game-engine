@@ -1,9 +1,13 @@
 //! The ways from a 3D scene to its picture, and what each of them draws into.
 //! What the GPU cannot do, or refuses, leaves the next one.
 
+use std::sync::{Arc, OnceLock};
+
+use bytemuck::Zeroable;
 use rge_core::Msaa;
 
-use super::resources::DEPTH_FORMAT;
+use super::{Frame3D, Pipelines3D, resources::DEPTH_FORMAT};
+use crate::uniform_block;
 
 /// How a 3D scene becomes a picture. All show the same but for the edges.
 /// [`crate::Renderer`] takes the first one that works, in this order: each needs
@@ -25,7 +29,7 @@ pub enum Way3D {
 impl Way3D {
     pub(super) const ALL: [Self; 4] = [Self::Float4, Self::Simple4, Self::Float1, Self::Simple1];
 
-    pub(super) fn is_float(self) -> bool {
+    pub(crate) fn is_float(self) -> bool {
         matches!(self, Self::Float4 | Self::Float1)
     }
 
@@ -56,7 +60,7 @@ impl Way3D {
 }
 
 /// Of light.
-const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(super) const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// What the graphics adapter says that it can do.
 #[derive(Clone, Copy, Debug, Default)]
@@ -118,12 +122,16 @@ pub(super) struct Made {
     /// All samples of the colors, if there is more than one.
     pub many: Option<wgpu::TextureView>,
     pub depth: wgpu::TextureView,
+    /// What is seen as light, and its group for the tonemapping, if that comes
+    /// afterwards.
+    pub light: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 impl Made {
     /// `target` is the format of the picture.
     fn new(
         device: &wgpu::Device,
+        light_layout: &wgpu::BindGroupLayout,
         backend: wgpu::Backend,
         target: wgpu::TextureFormat,
         way: Way3D,
@@ -149,13 +157,71 @@ impl Made {
         };
         let samples = way.samples();
         let format = way.format(target);
+        let light = way.is_float().then(|| {
+            let usage = wgpu::TextureUsages::TEXTURE_BINDING;
+            let view = make("rge 3D light", LIGHT_FORMAT, 1, usage);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rge 3D light"),
+                layout: light_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            });
+            (view, group)
+        });
         Self {
             way,
             many: (samples > 1)
                 .then(|| make("rge 3D samples", format, samples, transient(backend))),
             depth: make("rge depth", DEPTH_FORMAT, samples, transient(backend)),
+            light,
         }
     }
+
+    /// Begins to draw 3D for `picture`, on black.
+    pub fn begin_pass<'a>(
+        &self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        picture: &wgpu::TextureView,
+    ) -> wgpu::RenderPass<'a> {
+        let seen = self.light.as_ref().map_or(picture, |(view, _)| view);
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rge 3D pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: self.many.as_ref().unwrap_or(seen),
+                depth_slice: None,
+                resolve_target: self.many.as_ref().map(|_| seen),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: match self.many {
+                        Some(_) => wgpu::StoreOp::Discard,
+                        None => wgpu::StoreOp::Store,
+                    },
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    }
+}
+
+/// Whether a way draws what it should. GL does not tell when it cannot: the
+/// picture would stay empty without a word.
+enum Proof {
+    /// A few pixels were drawn and are copied into this buffer. The answer says
+    /// whether they can be read.
+    Waiting(wgpu::Buffer, Arc<OnceLock<bool>>),
+    Good,
 }
 
 /// The targets for all pictures of one size.
@@ -171,11 +237,20 @@ struct Targets3D {
     is_for_window: bool,
 }
 
+/// The width and height of the picture of a proof, and the bytes of a row of it
+/// in the buffer, which wgpu wants to be 256 or more.
+const PROOF_SIZE: u32 = 4;
+const PROOF_ROW: u32 = 256;
+
 /// What the renderer knows about the ways, and their targets.
 pub(crate) struct Ways3D {
     abilities: Abilities,
     /// Out for good.
     refused: Vec<Way3D>,
+    /// Whether ways with a float target have to prove themselves, and those that
+    /// began to.
+    is_proof_needed: bool,
+    proofs: Vec<(Way3D, Proof)>,
     targets: Vec<Targets3D>,
     /// How the window was drawn last, and what the log says about that.
     pub last: Option<Way3D>,
@@ -186,13 +261,20 @@ pub(crate) struct Ways3D {
     /// These have no room for their targets at this size.
     #[cfg(test)]
     pub no_room: Option<((u32, u32), Vec<Way3D>)>,
+    /// The answers to proofs take time, and are wrong.
+    #[cfg(test)]
+    pub is_answer_late: bool,
+    #[cfg(test)]
+    pub is_answer_wrong: bool,
 }
 
 impl Ways3D {
-    pub fn new(abilities: Abilities) -> Self {
+    pub fn new(abilities: Abilities, backend: wgpu::Backend) -> Self {
         Self {
             abilities,
             refused: Vec::new(),
+            is_proof_needed: backend == wgpu::Backend::Gl,
+            proofs: Vec::new(),
             targets: Vec::new(),
             last: None,
             logged: None,
@@ -200,33 +282,25 @@ impl Ways3D {
             failing: Vec::new(),
             #[cfg(test)]
             no_room: None,
+            #[cfg(test)]
+            is_answer_late: false,
+            #[cfg(test)]
+            is_answer_wrong: false,
         }
     }
 
     /// See `Renderer::test_3d`.
-    pub fn for_test(abilities: Abilities, first: Way3D, failing: &[Way3D]) -> Self {
+    pub fn for_test(&self, backend: wgpu::Backend, first: Way3D, failing: &[Way3D]) -> Self {
         Self {
             first,
             failing: failing.to_vec(),
-            ..Self::new(abilities)
+            ..Self::new(self.abilities, backend)
         }
-    }
-
-    pub fn abilities(&self) -> Abilities {
-        self.abilities
     }
 
     pub(super) fn possible(&self, msaa: Msaa) -> impl Iterator<Item = Way3D> {
         let all = ways(self.abilities, msaa).filter(|way| *way >= self.first);
-        // Float ones follow.
-        let all = all.filter(|way| !way.is_float());
         all.filter(|way| !self.refused.contains(way))
-    }
-
-    /// Takes a way out for good. Returns whether there is another one.
-    pub fn refuse(&mut self, way: Way3D, msaa: Msaa) -> bool {
-        self.refused.push(way);
-        self.possible(msaa).next().is_some()
     }
 
     /// The number of samples for the pipelines of a way: one that no GPU has if a
@@ -253,13 +327,28 @@ impl Ways3D {
         });
     }
 
-    /// Logs how the window is drawn when that is another way.
+    /// Logs how the window is drawn when that is another way, and will stay so.
     pub fn log(&mut self) {
+        let mut proofs = self.proofs.iter();
+        if proofs.any(|(_, proof)| matches!(proof, Proof::Waiting(..))) {
+            return;
+        }
         if self.last.is_some() && self.last != self.logged {
             self.logged = self.last;
             let text = self.last.map(Way3D::text).unwrap_or_default();
             log::info!("3D: {text}");
         }
+    }
+
+    /// As on GL.
+    #[cfg(test)]
+    pub fn prove_all(&mut self) {
+        self.is_proof_needed = true;
+    }
+
+    #[cfg(test)]
+    pub fn count_proofs(&self) -> usize {
+        self.proofs.len()
     }
 
     #[cfg(test)]
@@ -271,9 +360,166 @@ impl Ways3D {
 }
 
 impl crate::Renderer {
+    /// Takes a way out for good, and says why. Returns whether there is another
+    /// one.
+    pub(super) fn refuse(&mut self, way: Way3D, msaa: Msaa, why: &str) -> bool {
+        self.ways_3d.refused.push(way);
+        let others = self.ways_3d.possible(msaa).next().is_some();
+        match others {
+            true => log::warn!("3D is not drawn with {}: {why}", way.text()),
+            false => self.error(format!("nothing is drawn in 3D: {why}")),
+        }
+        others
+    }
+
+    /// Whether a way can be used, as far as this has to be tried. Until that is
+    /// known it cannot.
+    fn is_proven(&mut self, way: Way3D, msaa: Msaa, pipelines: &mut Pipelines3D) -> bool {
+        if !way.is_float() || !self.ways_3d.is_proof_needed {
+            return true;
+        }
+        let proofs = &self.ways_3d.proofs;
+        let i = match proofs.iter().position(|(w, _)| *w == way) {
+            Some(i) => i,
+            None => match self.begin_proof(way, pipelines) {
+                Ok(proof) => {
+                    self.ways_3d.proofs.push((way, proof));
+                    self.ways_3d.proofs.len() - 1
+                }
+                Err(e) => {
+                    self.refuse(way, msaa, &e.to_string());
+                    return false;
+                }
+            },
+        };
+        let Proof::Waiting(buffer, answer) = &self.ways_3d.proofs[i].1 else {
+            return true;
+        };
+        #[cfg(test)]
+        if self.ways_3d.is_answer_late {
+            return false;
+        }
+        // Browsers answer after a few frames, and nothing can wait there.
+        let how = match cfg!(target_family = "wasm") {
+            true => wgpu::PollType::Poll,
+            false => wgpu::PollType::wait_indefinitely(),
+        };
+        if let Err(e) = self.device.poll(how) {
+            log::warn!("waiting for the GPU failed: {e}");
+        }
+        let Some(can_be_read) = answer.get() else {
+            return false;
+        };
+        // Half the light in all pixels, which are at the start of their rows.
+        let is_good = |data: &[u8]| {
+            let rows = data.chunks(PROOF_ROW as usize);
+            let mut pixels = rows.flat_map(|row| row[..4 * PROOF_SIZE as usize].chunks(4));
+            pixels.all(|p| p[..3].iter().all(|c| c.abs_diff(188) <= 2))
+        };
+        let data = can_be_read.then(|| buffer.slice(..).get_mapped_range().ok());
+        if data.flatten().is_some_and(|data| is_good(&data)) {
+            self.ways_3d.proofs[i].1 = Proof::Good;
+            return true;
+        }
+        self.ways_3d.proofs.swap_remove(i);
+        self.refuse(way, msaa, "what it draws is not what it should be");
+        false
+    }
+
+    /// Draws a few pixels of a grey background just like a scene.
+    fn begin_proof(&self, way: Way3D, pipelines: &mut Pipelines3D) -> Result<Proof, wgpu::Error> {
+        self.ensure_way(pipelines, way)?;
+        let format = self.target_format;
+        let size = wgpu::Extent3d {
+            width: PROOF_SIZE,
+            height: PROOF_SIZE,
+            depth_or_array_layers: 1,
+        };
+        let block = size_of::<Frame3D>() as u64;
+        let mut frame = Frame3D::zeroed();
+        frame.background = [0.5; 4];
+        #[cfg(test)]
+        if self.ways_3d.is_answer_wrong {
+            frame.background[1] = 0.48;
+        }
+        // Linear, with an exposure of 1.
+        frame.tonemap[1] = 1.0;
+        let make = |device: &wgpu::Device| {
+            let layout = &pipelines.light_layout;
+            let backend = self.adapter_info.backend;
+            let made = Made::new(
+                device,
+                layout,
+                backend,
+                format,
+                way,
+                (PROOF_SIZE, PROOF_SIZE),
+            );
+            let picture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("rge 3D proof"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                texture_binding_view_dimension: None,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("rge 3D proof"),
+                size: u64::from(PROOF_ROW * PROOF_SIZE),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let (uniforms, group) =
+                uniform_block(device, &self.globals_layout, "rge 3D proof", block);
+            self.queue
+                .write_buffer(&uniforms, 0, bytemuck::bytes_of(&frame));
+            let view = picture.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut pass = made.begin_pass(&mut encoder, &view);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_pipeline(pipelines.background(way).expect("made above"));
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            let mut pass = Self::begin_pass(&mut encoder, &view, wgpu::Color::BLACK);
+            pipelines.tonemap(&mut pass, &group, &made);
+            drop(pass);
+            encoder.copy_texture_to_buffer(
+                picture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(PROOF_ROW),
+                        rows_per_image: Some(PROOF_SIZE),
+                    },
+                },
+                size,
+            );
+            self.queue.submit([encoder.finish()]);
+            buffer
+        };
+        let (buffer, error) = self.catching(make);
+        error.map_or(Ok(()), Err)?;
+        let answer = Arc::new(OnceLock::new());
+        let told = answer.clone();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            // It is told once.
+            let _ = told.set(result.is_ok());
+        });
+        Ok(Proof::Waiting(buffer, answer))
+    }
+
     /// Finds or makes the targets for pictures of `size` pixels, and returns the
     /// way that they are for. `None` if there is no room for any.
-    pub(super) fn ensure_targets(&mut self, size: (u32, u32), msaa: Msaa) -> Option<Way3D> {
+    pub(super) fn ensure_targets(
+        &mut self,
+        size: (u32, u32),
+        msaa: Msaa,
+        pipelines: &mut Pipelines3D,
+    ) -> Option<Way3D> {
         let all = &mut self.ways_3d.targets;
         let old = all.iter().position(|t| (t.size, t.msaa) == (size, msaa));
         let mut targets = match old {
@@ -289,9 +535,17 @@ impl crate::Renderer {
         };
         let mut error = None;
         let way = loop {
-            let mut ways = self.ways_3d.possible(msaa);
-            let way = ways.find(|way| !targets.failed.contains(way));
-            drop(ways);
+            let ways: Vec<_> = self.ways_3d.possible(msaa).collect();
+            let mut ways = ways.iter().filter(|way| !targets.failed.contains(way));
+            let mut way = ways.next().copied();
+            // Meanwhile one that looks the same, but for what is brighter than
+            // white: a picture that is drawn only once must not stay empty.
+            if way.is_some_and(|way| !self.is_proven(way, msaa, pipelines)) {
+                if way.is_some_and(|way| self.ways_3d.refused.contains(&way)) {
+                    continue;
+                }
+                way = ways.find(|way| !way.is_float()).copied();
+            }
             let made = targets.made.as_ref().map(|m| m.way);
             if way == made {
                 break way;
@@ -310,7 +564,9 @@ impl crate::Renderer {
                 room = (0, 0);
             }
             let (backend, format) = (self.adapter_info.backend, self.target_format);
-            let (made, e) = self.catching(|device| Made::new(device, backend, format, way, room));
+            let layout = &pipelines.light_layout;
+            let make = |device: &_| Made::new(device, layout, backend, format, way, room);
+            let (made, e) = self.catching(make);
             match e {
                 None => targets.made = Some(made),
                 Some(e) => {

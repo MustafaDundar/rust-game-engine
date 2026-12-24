@@ -19,12 +19,19 @@ mod ways;
 use mips::{MipPipelines, Samplers3D};
 pub(crate) use resources::Canvas3D;
 use resources::{DEPTH_FORMAT, MaterialParts, Place, Vertex};
+use ways::Made;
 pub use ways::Way3D;
 pub(crate) use ways::{Abilities, Ways3D};
 
 const MESH_WGSL: &str = concat!(include_str!("tonemap.wgsl"), include_str!("mesh.wgsl"));
 
-/// The uniform block of a frame. Layout must match `mesh.wgsl`.
+const TONEMAP_WGSL: &str = concat!(
+    include_str!("tonemap.wgsl"),
+    include_str!("tonemap_pass.wgsl")
+);
+
+/// The uniform block of a frame. Layout must match `mesh.wgsl` and
+/// `tonemap_pass.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct Frame3D {
@@ -107,8 +114,12 @@ pub(crate) struct Pipelines3D {
     material_layout: wgpu::BindGroupLayout,
     mesh_layout: wgpu::PipelineLayout,
     background_layout: wgpu::PipelineLayout,
-    /// Both are made when they are first needed. There are at most six for the
+    /// Of the group with the light of a scene.
+    light_layout: wgpu::BindGroupLayout,
+    tonemap_layout: wgpu::PipelineLayout,
+    /// All are made when they are first needed. There are at most six for the
     /// meshes of each way.
+    tonemap: Option<wgpu::RenderPipeline>,
     backgrounds: Vec<(Way3D, wgpu::RenderPipeline)>,
     meshes: Vec<(Look, wgpu::RenderPipeline)>,
     samplers: Samplers3D,
@@ -178,11 +189,31 @@ impl Pipelines3D {
             &[Some(globals_layout), Some(&material_layout)],
         );
         let background_layout = layout("rge 3D background layout", &[Some(globals_layout)]);
+        // Read pixel by pixel: not every GPU can filter it.
+        let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rge 3D light layout"),
+            entries: &[entry(
+                0,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            )],
+        });
+        let tonemap_layout = layout(
+            "rge tonemap layout",
+            &[Some(globals_layout), Some(&light_layout)],
+        );
         Self {
             module,
             material_layout,
             mesh_layout,
             background_layout,
+            light_layout,
+            tonemap_layout,
+            tonemap: None,
             backgrounds: Vec::new(),
             meshes: Vec::new(),
             samplers: Samplers3D::new(device),
@@ -198,6 +229,41 @@ impl Pipelines3D {
     fn background(&self, way: Way3D) -> Option<&wgpu::RenderPipeline> {
         let mut all = self.backgrounds.iter();
         all.find(|(w, _)| *w == way).map(|(_, pipeline)| pipeline)
+    }
+
+    /// Fills the pass with the colors of the light that `made` has.
+    fn tonemap(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup, made: &Made) {
+        let (Some(pipeline), Some((_, light))) = (&self.tonemap, &made.light) else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, frame, &[]);
+        pass.set_bind_group(1, light, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// `target` is the format of the picture.
+    fn make_tonemap(
+        &self,
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rge tonemap shader"),
+            source: wgpu::ShaderSource::Wgsl(TONEMAP_WGSL.into()),
+        });
+        PipelineParts {
+            label: "rge tonemap",
+            layout: Some(&self.tonemap_layout),
+            module: &module,
+            entries: ["vs_tonemap", "fs_tonemap"],
+            buffers: &[],
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            samples: 1,
+            target: target.into(),
+        }
+        .make(device)
     }
 
     /// `target` is the format of the picture, `samples` those of the way.
@@ -327,8 +393,27 @@ impl Renderer {
         };
     }
 
-    /// Makes the pipelines that `batches` need for a way and that are not there
+    /// Makes the pipelines that all scenes need for a way and that are not there
     /// yet. Returns what the GPU has against them.
+    fn ensure_way(&self, pipelines: &mut Pipelines3D, way: Way3D) -> Result<(), wgpu::Error> {
+        let target = self.target_format;
+        if pipelines.background(way).is_none() {
+            let samples = self.ways_3d.samples(way);
+            let make = |device: &_| pipelines.make_background(device, way, target, samples);
+            let (made, error) = self.catching(make);
+            error.map_or(Ok(()), Err)?;
+            pipelines.backgrounds.push((way, made));
+        }
+        if way.is_float() && pipelines.tonemap.is_none() {
+            let make = |device: &_| pipelines.make_tonemap(device, target);
+            let (made, error) = self.catching(make);
+            error.map_or(Ok(()), Err)?;
+            pipelines.tonemap = Some(made);
+        }
+        Ok(())
+    }
+
+    /// The same for those that `batches` need.
     fn ensure_pipelines(
         &self,
         pipelines: &mut Pipelines3D,
@@ -336,14 +421,9 @@ impl Renderer {
         world: &RenderWorld3D,
         batches: &Batches3D,
     ) -> Result<(), wgpu::Error> {
+        self.ensure_way(pipelines, way)?;
         let samples = self.ways_3d.samples(way);
         let target = self.target_format;
-        if pipelines.background(way).is_none() {
-            let make = |device: &_| pipelines.make_background(device, way, target, samples);
-            let (made, error) = self.catching(make);
-            error.map_or(Ok(()), Err)?;
-            pipelines.backgrounds.push((way, made));
-        }
         let mut last = None;
         for batch in in_order(batches) {
             let new = Some((batch.material, batch.mirrored));
@@ -378,7 +458,7 @@ impl Renderer {
         let Support3D::Ready(mut pipelines) = support else {
             return None;
         };
-        let Some(mut way) = self.ensure_targets(size, scene.msaa) else {
+        let Some(mut way) = self.ensure_targets(size, scene.msaa, &mut pipelines) else {
             self.support_3d = Support3D::Ready(pipelines);
             return None;
         };
@@ -396,15 +476,13 @@ impl Renderer {
                     canvas.way = Some(way);
                     break;
                 }
-                Err(e) if self.ways_3d.refuse(way, scene.msaa) => {
-                    log::warn!("3D is not drawn with {}: {e}", way.text());
-                }
                 Err(e) => {
-                    self.error(format!("nothing is drawn in 3D: {e}"));
-                    return None;
+                    if !self.refuse(way, scene.msaa, &e.to_string()) {
+                        return None;
+                    }
                 }
             }
-            let Some(next) = self.ensure_targets(size, scene.msaa) else {
+            let Some(next) = self.ensure_targets(size, scene.msaa, &mut pipelines) else {
                 self.support_3d = Support3D::Ready(pipelines);
                 return None;
             };
@@ -460,32 +538,7 @@ impl Renderer {
         let Some(background) = pipelines.background(made.way) else {
             return drawn;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("rge 3D pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: made.many.as_ref().unwrap_or(target.view),
-                depth_slice: None,
-                resolve_target: made.many.as_ref().map(|_| target.view),
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: match made.many {
-                        Some(_) => wgpu::StoreOp::Discard,
-                        None => wgpu::StoreOp::Store,
-                    },
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &made.depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut pass = made.begin_pass(encoder, target.view);
         let [x, y, w, h] = target.area;
         pass.set_viewport(x, y, w, h, 0.0, 1.0);
         let [x, y, w, h] = target.pixels();
@@ -532,6 +585,26 @@ impl Renderer {
         // the bars would stay as they were before.
         pass.set_scissor_rect(0, 0, target.size.0, target.size.1);
         drawn
+    }
+
+    /// If [`Self::draw_3d`] left light: draws its colors into the picture, before
+    /// all that is 2D. The viewport of the pass is the game area, and what is
+    /// outside of it stays as it is.
+    pub(crate) fn tonemap_3d(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        target: &Target3D<'_>,
+        scene: &RenderScene3D,
+    ) {
+        let made = self.ways_3d.targets(target.size, scene.msaa);
+        let (Support3D::Ready(pipelines), Some(canvas), Some(made)) =
+            (&self.support_3d, &self.canvas.scene_3d, made)
+        else {
+            return;
+        };
+        let [x, y, w, h] = target.pixels();
+        pass.set_scissor_rect(x, y, w, h);
+        pipelines.tonemap(pass, &canvas.frame.1, made);
     }
 }
 
@@ -692,6 +765,52 @@ mod tests {
             assert_eq!(renderer.way_3d(), Some(ways[0]));
             renderer.resize(20, 10);
             tree.set_window_size(vec2(20.0, 10.0), 1.0);
+        }
+    }
+
+    /// What GL has to do, tried with a driver that tells what is wrong.
+    #[test]
+    fn a_float_target_proves_itself() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        let all: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
+        assert_eq!(all, Way3D::ALL, "this driver can do everything");
+        for (msaa, float, simple) in [
+            (Msaa::X4, Way3D::Float4, Way3D::Simple4),
+            (Msaa::Disabled, Way3D::Float1, Way3D::Simple1),
+        ] {
+            tree.msaa_3d = msaa;
+            for is_wrong in [false, true] {
+                renderer.test_3d(Way3D::ALL[0], &[]);
+                renderer.ways_3d.prove_all();
+                renderer.ways_3d.is_answer_wrong = is_wrong;
+                renderer.ways_3d.is_answer_late = true;
+                warnings();
+                let mut frames = Vec::new();
+                for frame in 0..6 {
+                    if frame == 3 {
+                        renderer.ways_3d.is_answer_late = false;
+                    }
+                    let rgba = picture(&mut renderer, &mut tree);
+                    assert_eq!(two_pixels(&rgba), [[255, 0, 0], [0, 255, 0]]);
+                    frames.push(renderer.way_3d());
+                }
+                let after = Some(if is_wrong { simple } else { float });
+                assert_eq!(frames[..3], [Some(simple); 3], "no answer yet");
+                assert_eq!(frames[3..], [after; 3], "wrong: {is_wrong}");
+                assert_eq!(warnings(), usize::from(is_wrong));
+                assert!(renderer.take_errors().is_empty());
+            }
+        }
+        // Each once, so the other number of samples has to as well.
+        renderer.test_3d(Way3D::ALL[0], &[]);
+        renderer.ways_3d.prove_all();
+        for (msaa, expected) in [(Msaa::X4, 1), (Msaa::Disabled, 2), (Msaa::X4, 2)] {
+            tree.msaa_3d = msaa;
+            picture(&mut renderer, &mut tree);
+            assert_eq!(renderer.ways_3d.count_proofs(), expected);
         }
     }
 

@@ -655,7 +655,7 @@ impl Renderer {
         target_format: wgpu::TextureFormat,
     ) -> Self {
         let adapter_info = adapter.get_info();
-        let ways_3d = Ways3D::new(Abilities::of(adapter, target_format));
+        let ways_3d = Ways3D::new(Abilities::of(adapter, target_format), adapter_info.backend);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rge sprite shader"),
             source: wgpu::ShaderSource::Wgsl(SPRITE_WGSL.into()),
@@ -933,7 +933,9 @@ impl Renderer {
     #[doc(hidden)]
     pub fn test_3d(&mut self, first: Way3D, failing: &[Way3D]) {
         self.support_3d = Support3D::default();
-        self.ways_3d = Ways3D::for_test(self.ways_3d.abilities(), first, failing);
+        self.ways_3d = self
+            .ways_3d
+            .for_test(self.adapter_info.backend, first, failing);
         self.canvas.scene_3d = None;
         for view in self.views.values_mut() {
             view.canvas.scene_3d = None;
@@ -1949,21 +1951,23 @@ impl Renderer {
             self.ways_3d.last = way;
             self.ways_3d.log();
         }
+        let offscreen = self.canvas.offscreen.as_ref();
+        let target_3d = Target3D {
+            view: match render_size {
+                Some(_) => &offscreen.expect("created above").target.view,
+                None => &view,
+            },
+            size: target_size,
+            area: screen_rect,
+        };
         if let Some(scene) = scene_3d {
-            let offscreen = self.canvas.offscreen.as_ref();
-            let target = Target3D {
-                view: match render_size {
-                    Some(_) => &offscreen.expect("created above").target.view,
-                    None => &view,
-                },
-                size: target_size,
-                area: screen_rect,
-            };
-            let drawn = self.draw_3d(&mut encoder, &target, scene);
+            let drawn = self.draw_3d(&mut encoder, &target_3d, scene);
             draw_calls += drawn.draw_calls;
             meshes_drawn = drawn.meshes;
         }
-        let load = |color| match scene_3d {
+        let load = |color| match way {
+            // The game area gets its colors as the first thing of the pass.
+            Some(way) if way.is_float() => wgpu::LoadOp::Clear(black),
             Some(_) => wgpu::LoadOp::Load,
             None => wgpu::LoadOp::Clear(color),
         };
@@ -1983,6 +1987,9 @@ impl Renderer {
                 &offscreen.target.view,
                 load(clear(background)),
             );
+            if let Some(scene) = scene_3d {
+                self.tonemap_3d(&mut pass, &target_3d, scene);
+            }
             draw_calls += draw_all(&mut pass, full_game, [0, 0]);
             drop(pass);
 
@@ -2007,6 +2014,9 @@ impl Renderer {
                 pass.set_bind_group(1, &self.canvas.textures[&TextureId::WHITE].bind_group, &[]);
                 pass.draw(0..6, extra..extra + 1);
                 draw_calls += 1;
+            }
+            if let Some(scene) = scene_3d {
+                self.tonemap_3d(&mut pass, &target_3d, scene);
             }
             let origin = [rect_min.x.round() as u32, rect_min.y.round() as u32];
             let full = [origin[0], origin[1], game_size.0, game_size.1];

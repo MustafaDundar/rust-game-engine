@@ -3,7 +3,10 @@
 //!
 //! Mostly a camera without perspective that sees 2 x 2 metres on 100 x 100
 //! pixels: a box of one metre in the middle covers the pixels 25 to 74.
+//!
+//! A new test goes into the list of [`both_ways`].
 
+use std::cell::Cell;
 use std::io::Write;
 use std::sync::{Mutex, MutexGuard};
 
@@ -12,18 +15,76 @@ use rge_core::{
     AmbientLightSource, BackgroundMode, CanvasView, ContentScale, CullMode3D, DrawList, EulerRot,
     Image, Projection, ShadingMode, StretchAspect, TextureFilter3D, TextureUpload, Transparency,
 };
-use rge_render::Renderer;
+use rge_render::{Renderer, Way3D};
 
 /// Tests run in parallel, but the Vulkan loader (`libvulkan`) can crash when one
 /// thread opens or closes a renderer while another one uses its own.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Each test runs twice, as light becomes colors at one of two places: after the
+/// scene was drawn into a float target, or at once, for a GPU that has none.
+macro_rules! both_ways {
+    ($($name:ident),* $(,)?) => {
+        mod float {
+            $(#[test] fn $name() { super::IS_FLOAT.set(true); super::$name(); })*
+        }
+        mod simple {
+            $(#[test] fn $name() { super::IS_FLOAT.set(false); super::$name(); })*
+        }
+    };
+}
+
+thread_local!(static IS_FLOAT: Cell<bool> = const { Cell::new(true) });
+
+both_ways! {
+    colors_and_the_sun,
+    the_sun_comes_from_where_it_should,
+    light_becomes_colors,
+    alpha_and_colors_have_limits,
+    glass_over_what_is_brighter_than_white,
+    numbers_that_are_none,
+    light_from_all_sides,
+    a_small_scale_makes_nothing_darker,
+    normals_of_an_uneven_scale,
+    what_is_nearer_hides_what_is_behind,
+    transparent_ones_are_blended_from_back_to_front,
+    glass_shows_on_what_is_at_the_same_place,
+    alpha_is_that_of_the_color_the_texture_and_the_vertices,
+    mirrored_ones_look_like_the_others,
+    sides_that_are_not_drawn,
+    textures_and_vertex_colors,
+    whatever_is_2d_covers_3d,
+    bars_stay_black_and_everything_is_where_the_camera_says,
+    smooth_edges_end_at_the_bars,
+    edges_are_smooth,
+    a_camera_alone_changes_nothing_in_2d,
+    a_new_texture_shows_at_once,
+    smaller_copies_have_the_mean_color,
+    only_filters_with_mipmaps_use_them,
+    one_color_stays_in_all_copies,
+    a_floor_is_calm_in_the_distance,
+    mipmaps_change_nothing_in_2d,
+    each_one_of_a_batch_has_its_own_place_and_color,
+    a_thousand_boxes_are_one_draw_call,
+    two_trees_with_the_same_ids,
+    a_kept_renderer_draws_like_a_new_one,
+    a_change_that_no_frame_showed_is_not_lost,
+    windows_change_their_size,
+    surfaces_have_their_own_materials,
+}
 
 /// Keep the guard until the renderer is dropped: `(_guard, renderer)` does, as
 /// the last variable is dropped first.
 fn renderer(width: u32, height: u32) -> Option<(MutexGuard<'static, ()>, Renderer)> {
     let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     match pollster::block_on(Renderer::new_headless(width, height, true)) {
-        Ok(renderer) => Some((guard, renderer)),
+        Ok(mut renderer) => {
+            match IS_FLOAT.get() {
+                true => renderer.test_3d(Way3D::Float4, &[]),
+                false => renderer.test_3d(Way3D::Simple4, &[Way3D::Float1]),
+            }
+            Some((guard, renderer))
+        }
         Err(e) => {
             let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false");
             assert!(!ci, "no software graphics driver: {e}");
@@ -128,6 +189,14 @@ fn draw(renderer: &mut Renderer, tree: &mut SceneTree) -> Image {
     let image = renderer.render_to_image(&list, textures).expect("a frame");
     let errors = renderer.take_errors();
     assert!(errors.is_empty(), "{errors:?}");
+    let way = list.scene_3d.as_ref();
+    let way = way.map(|scene| match (IS_FLOAT.get(), scene.msaa) {
+        (true, Msaa::Disabled) => Way3D::Float1,
+        (true, _) => Way3D::Float4,
+        (false, Msaa::Disabled) => Way3D::Simple1,
+        (false, _) => Way3D::Simple4,
+    });
+    assert_eq!(renderer.way_3d(), way);
     image
 }
 
@@ -149,7 +218,6 @@ fn middle(renderer: &mut Renderer, tree: &mut SceneTree) -> [u8; 3] {
     pixel(&image, image.width / 2, image.height / 2)
 }
 
-#[test]
 fn colors_and_the_sun() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -190,7 +258,6 @@ fn colors_and_the_sun() {
 }
 
 /// A ball, whose normals are known at each pixel, lit from everywhere.
-#[test]
 fn the_sun_comes_from_where_it_should() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -328,7 +395,6 @@ fn tonemap(mode: ToneMapper, exposure: f32) -> (Environment, f64) {
     (environment, white)
 }
 
-#[test]
 fn light_becomes_colors() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -397,7 +463,6 @@ fn light_becomes_colors() {
 }
 
 /// A target that keeps every number would subtract what is behind.
-#[test]
 fn alpha_and_colors_have_limits() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -424,8 +489,28 @@ fn alpha_and_colors_have_limits() {
     assert_near(with(half), [93; 3], "negative glass");
 }
 
+/// The only difference between the two: a target that keeps light shows through
+/// glass how bright it was.
+fn glass_over_what_is_brighter_than_white() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let white = cube(&mut tree, StandardMaterial3D::default());
+    add(&mut tree, white);
+    add(&mut tree, sun(4.0));
+    let glass = StandardMaterial3D {
+        transparency: Transparency::Alpha,
+        ..unshaded(Color::BLACK.with_alpha(0.5))
+    };
+    let glass = square(&mut tree, glass).with_position_3d(vec3(0.0, 0.0, 1.0));
+    add(&mut tree, glass);
+    let expected = if IS_FLOAT.get() { 255 } else { 188 };
+    let color = middle(&mut renderer, &mut tree);
+    assert_near(color, [expected; 3], "half of 4");
+}
+
 /// They are as if they had not been set, or black, and nothing else changes.
-#[test]
 fn numbers_that_are_none() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -494,7 +579,6 @@ fn numbers_that_are_none() {
     }
 }
 
-#[test]
 fn light_from_all_sides() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -527,7 +611,6 @@ fn light_from_all_sides() {
 }
 
 /// A model in millimetres is lit like one in metres.
-#[test]
 fn a_small_scale_makes_nothing_darker() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -546,7 +629,6 @@ fn a_small_scale_makes_nothing_darker() {
     }
 }
 
-#[test]
 fn normals_of_an_uneven_scale() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -602,7 +684,6 @@ fn srgb(linear: f32) -> f32 {
     1.055 * linear.powf(1.0 / 2.4) - 0.055
 }
 
-#[test]
 fn what_is_nearer_hides_what_is_behind() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -632,7 +713,6 @@ fn what_is_nearer_hides_what_is_behind() {
 }
 
 /// Two panes, the farther one first in the tree and last.
-#[test]
 fn transparent_ones_are_blended_from_back_to_front() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -680,7 +760,6 @@ fn transparent_ones_are_blended_from_back_to_front() {
 }
 
 /// A tint: the same mesh at the same place once more, with a glass material.
-#[test]
 fn glass_shows_on_what_is_at_the_same_place() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -713,7 +792,6 @@ fn glass_shows_on_what_is_at_the_same_place() {
 }
 
 /// Cut-out pictures and soft edges.
-#[test]
 fn alpha_is_that_of_the_color_the_texture_and_the_vertices() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -758,7 +836,6 @@ fn alpha_is_that_of_the_color_the_texture_and_the_vertices() {
     }
 }
 
-#[test]
 fn mirrored_ones_look_like_the_others() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -788,7 +865,6 @@ fn mirrored_ones_look_like_the_others() {
     }
 }
 
-#[test]
 fn sides_that_are_not_drawn() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -828,7 +904,6 @@ fn four_pixels(tree: &mut SceneTree) -> TextureId {
     tree.textures.create_rgba(2, 2, pixels, false)
 }
 
-#[test]
 fn textures_and_vertex_colors() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -896,7 +971,6 @@ fn textures_and_vertex_colors() {
     }
 }
 
-#[test]
 fn whatever_is_2d_covers_3d() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -969,7 +1043,6 @@ fn sky_and_ball((width, height): (u32, u32), aspect: StretchAspect, is_low: bool
     tree
 }
 
-#[test]
 fn bars_stay_black_and_everything_is_where_the_camera_says() {
     let Some((_guard, mut renderer)) = renderer(200, 100) else {
         return;
@@ -1020,7 +1093,6 @@ fn bars_stay_black_and_everything_is_where_the_camera_says() {
 }
 
 /// Neither the bars nor the edge beside them get anything from the samples.
-#[test]
 fn smooth_edges_end_at_the_bars() {
     let Some((_guard, mut renderer)) = renderer(200, 100) else {
         return;
@@ -1066,7 +1138,6 @@ fn smooth_edges_end_at_the_bars() {
     }
 }
 
-#[test]
 fn edges_are_smooth() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1141,7 +1212,6 @@ fn flat_scene(tree: &mut SceneTree) {
     }
 }
 
-#[test]
 fn a_camera_alone_changes_nothing_in_2d() {
     let Some((_guard, mut renderer)) = renderer(200, 100) else {
         return;
@@ -1170,7 +1240,6 @@ fn a_camera_alone_changes_nothing_in_2d() {
     }
 }
 
-#[test]
 fn a_new_texture_shows_at_once() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1219,7 +1288,6 @@ fn a_new_texture_shows_at_once() {
 
 /// A square of 50 pixels, or of half of that, shows a texture of 100: the first
 /// smaller copy, or the second. All pixels of one have the same color.
-#[test]
 fn smaller_copies_have_the_mean_color() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1301,7 +1369,6 @@ fn smaller_copies_have_the_mean_color() {
 
 /// Four materials show one texture, whose rows are red twice, then blue twice.
 /// Without mipmaps a quarter of it only meets rows that are red.
-#[test]
 fn only_filters_with_mipmaps_use_them() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1336,7 +1403,6 @@ fn only_filters_with_mipmaps_use_them() {
 }
 
 /// Also where there is no pixel left to halve.
-#[test]
 fn one_color_stays_in_all_copies() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1387,7 +1453,6 @@ fn floor(filter: TextureFilter3D) -> SceneTree {
     tree
 }
 
-#[test]
 fn a_floor_is_calm_in_the_distance() {
     let Some((_guard, mut renderer)) = renderer(200, 100) else {
         return;
@@ -1418,7 +1483,6 @@ fn a_floor_is_calm_in_the_distance() {
 
 /// The same texture, also much smaller than it is, before 3D wants copies of it,
 /// while it shows them and afterwards.
-#[test]
 fn mipmaps_change_nothing_in_2d() {
     let Some((_guard, mut renderer)) = renderer(200, 100) else {
         return;
@@ -1495,7 +1559,6 @@ fn boxes() -> SceneTree {
 
 /// Three materials, two meshes and mirrored ones, all mixed up, and others that
 /// are outside of the picture.
-#[test]
 fn each_one_of_a_batch_has_its_own_place_and_color() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1537,7 +1600,6 @@ fn each_one_of_a_batch_has_its_own_place_and_color() {
     }
 }
 
-#[test]
 fn a_thousand_boxes_are_one_draw_call() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1578,7 +1640,6 @@ fn count(image: &Image, color: [u8; 3]) -> usize {
     pixels.filter(|p| p[..3] == color).count()
 }
 
-#[test]
 fn two_trees_with_the_same_ids() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1628,7 +1689,6 @@ fn two_trees_with_the_same_ids() {
 
 /// What is kept from frame to frame never shows: after each change the picture
 /// is that of a renderer that sees the scene for the first time.
-#[test]
 fn a_kept_renderer_draws_like_a_new_one() {
     type Change = fn(&mut SceneTree, NodeId, [TextureId; 2]);
     fn material(tree: &mut SceneTree, id: NodeId) -> &mut StandardMaterial3D {
@@ -1749,7 +1809,6 @@ fn a_kept_renderer_draws_like_a_new_one() {
     }
 }
 
-#[test]
 fn a_change_that_no_frame_showed_is_not_lost() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1790,7 +1849,6 @@ fn a_change_that_no_frame_showed_is_not_lost() {
 }
 
 /// Another size of the window, and a frame without 3D in between.
-#[test]
 fn windows_change_their_size() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1817,7 +1875,6 @@ fn windows_change_their_size() {
 
 /// An instance counts once, with however many surfaces, and each surface has a
 /// material of its own.
-#[test]
 fn surfaces_have_their_own_materials() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
