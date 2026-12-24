@@ -227,14 +227,13 @@ impl RenderWorld3D {
         out.instances.truncate(out.opaque.len());
         // Whole surfaces, by the middle of their box. Among equal ones the order
         // stays that of the tree.
-        let mut blended: Vec<(f32, &Surface)> = Vec::with_capacity(out.blended.len());
-        blended.extend(out.blended.iter().map(|s| {
+        let order = sorted(out.blended.iter().map(|s| {
             let transform = self.instances[s.instance as usize].transform;
-            (view.depth(transform.transform_point3(s.middle)), s)
+            farthest_first(view.depth(transform.transform_point3(s.middle))).into()
         }));
-        blended.sort_by(|(a, _), (b, _)| b.total_cmp(a));
         out.transparent.clear();
-        for (_, s) in blended {
+        for i in order {
+            let s = &out.blended[i];
             let first = out.instances.len() as u32;
             out.transparent.push(Batch3D { first, ..s.batch });
             out.instances.push(s.instance);
@@ -244,7 +243,8 @@ impl RenderWorld3D {
     /// Finds all surfaces, puts the opaque ones into groups that need the same
     /// things on the GPU and keeps the others for [`Self::batches`].
     fn sort_opaque(&self, out: &mut Batches3D) {
-        let mut opaque = Vec::new();
+        // With what comes first in the order in the highest bits.
+        let (mut opaque, mut keys) = (Vec::new(), Vec::new());
         out.blended.clear();
         for (i, instance) in self.instances.iter().enumerate() {
             let Some(mesh) = self.meshes.get(&instance.mesh) else {
@@ -269,24 +269,44 @@ impl RenderWorld3D {
                 match material.map_or(Transparency::Disabled, |m| m.transparency) {
                     Transparency::Disabled => {
                         let cull_mode = material.map(|m| m.cull_mode).unwrap_or_default();
-                        opaque.push((cull_mode as u8, surface));
+                        let mut key = cull_mode as u128;
+                        key = key << 32 | u128::from(batch.material.0);
+                        key = key << 32 | u128::from(batch.mesh.0);
+                        key = key << 32 | u128::from(batch.surface);
+                        keys.push(key << 1 | u128::from(batch.mirrored));
+                        opaque.push(surface);
                     }
                     Transparency::Alpha => out.blended.push(surface),
                 }
             }
         }
-        opaque.sort_unstable_by_key(|(cull_mode, s)| {
-            let b = &s.batch;
-            let what = (*cull_mode, b.material, b.mesh, b.surface, b.mirrored);
-            (what, s.instance)
-        });
         out.instances.clear();
         out.opaque.clear();
-        for (i, (_, s)) in opaque.iter().enumerate() {
-            let first = i as u32;
+        for i in sorted(keys.into_iter()) {
+            let (s, first) = (&opaque[i], out.instances.len() as u32);
             out.opaque.push(Batch3D { first, ..s.batch });
             out.instances.push(s.instance);
         }
+    }
+}
+
+/// Where to find what has these keys, the lowest first and equal ones as they
+/// come. (Both lists use this one, since each sort of another type adds some
+/// 8 KB to a game in a browser.)
+fn sorted(keys: impl Iterator<Item = u128>) -> impl Iterator<Item = usize> {
+    let mut all: Vec<(u128, u32)> = keys.zip(0..).collect();
+    all.sort_unstable();
+    all.into_iter().map(|(_, i)| i as usize)
+}
+
+/// A number that falls while `depth` grows, in the order of `f32::total_cmp`.
+fn farthest_first(depth: f32) -> u32 {
+    let bits = depth.to_bits();
+    // Negative ones grow with their bits, the others the other way round.
+    if depth.is_sign_negative() {
+        bits
+    } else {
+        !bits & !(1 << 31)
     }
 }
 
@@ -543,6 +563,30 @@ mod tests {
         for seed in 2000..2012 {
             mixed_3d::play(seed);
         }
+    }
+
+    #[test]
+    fn the_farthest_comes_first_and_equal_ones_stay() {
+        let depths = [
+            0.1,
+            -3.0,
+            f32::MAX,
+            5.0,
+            -0.0,
+            0.0,
+            5.0,
+            -0.5,
+            f32::INFINITY,
+            1e-40,
+            -1e-40,
+            f32::NEG_INFINITY,
+            4.9999995,
+            f32::NAN,
+        ];
+        let mut expected: Vec<usize> = (0..depths.len()).collect();
+        expected.sort_by(|&a, &b| depths[b].total_cmp(&depths[a]));
+        let order = sorted(depths.iter().map(|&d| farthest_first(d).into()));
+        assert_eq!(order.collect::<Vec<_>>(), expected);
     }
 
     /// Whoever draws nothing in 3D pays for no vertices.

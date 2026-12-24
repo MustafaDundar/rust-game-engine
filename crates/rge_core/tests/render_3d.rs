@@ -505,11 +505,12 @@ fn opaque_ones_go_by_material_and_transparent_ones_by_depth() {
         transparency: Transparency::Alpha,
         ..Default::default()
     };
-    let [red, blue] = [Color::RED, Color::BLUE].map(|c| colored(&mut tree, c));
+    // The first one, but it needs another pipeline.
     let two_sided = tree.materials_3d.add(StandardMaterial3D {
         cull_mode: rge_core::CullMode3D::Disabled,
         ..Default::default()
     });
+    let [red, blue] = [Color::RED, Color::BLUE].map(|c| colored(&mut tree, c));
     let glass = tree.materials_3d.add(glass);
     let at = |tree: &mut SceneTree, material, z: f32| {
         let node = Node::mesh_instance_3d("Mesh", mesh)
@@ -566,6 +567,22 @@ fn opaque_ones_go_by_material_and_transparent_ones_by_depth() {
     let s = scene(&mut tree);
     let changed = [vec![6, 1, 5, 2], vec![0, 4, 8, 3, 7]];
     assert_eq!(drawn(&s, &s.camera.frustum(), &mut out), changed);
+}
+
+/// So each one is bound once.
+#[test]
+fn opaque_ones_go_by_mesh_within_a_material() {
+    let mut tree = empty();
+    let meshes = [cube(&mut tree), cube(&mut tree)];
+    let materials = [Color::RED, Color::BLUE].map(|c| colored(&mut tree, c));
+    // By index: 0 to 7.
+    for (mesh, material) in [(1, 1), (0, 1), (1, 0), (0, 0)].repeat(2) {
+        let node = Node::mesh_instance_3d("Mesh", meshes[mesh]);
+        add(&mut tree, node.with_material_override(materials[material]));
+    }
+    let s = scene(&mut tree);
+    let [opaque, _] = drawn(&s, &s.camera.frustum(), &mut Batches3D::default());
+    assert_eq!(opaque, [3, 7, 2, 6, 1, 5, 0, 4]);
 }
 
 /// It is the box of the surface that counts, not where the node is.
