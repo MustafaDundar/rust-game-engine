@@ -258,8 +258,7 @@ struct LightTargets {
 /// Render target for [`rge_core::StretchMode::Viewport`].
 struct Offscreen {
     size: (u32, u32),
-    view: wgpu::TextureView,
-    bind_group: wgpu::BindGroup,
+    target: Target,
 }
 
 struct GpuTexture {
@@ -312,6 +311,71 @@ struct Readback {
     bgra: bool,
 }
 
+/// Room for `size` bytes of uniforms, and the group of `layout` that binds them.
+fn uniform_block(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    size: u64,
+) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    });
+    (buffer, group)
+}
+
+/// What not all pipelines have in common.
+struct PipelineParts<'a> {
+    label: &'a str,
+    /// `None`: whatever the shader uses.
+    layout: Option<&'a wgpu::PipelineLayout>,
+    module: &'a wgpu::ShaderModule,
+    /// The names of the vertex shader and of the fragment shader.
+    entries: [&'a str; 2],
+    buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
+    primitive: wgpu::PrimitiveState,
+    depth_stencil: Option<wgpu::DepthStencilState>,
+    target: wgpu::ColorTargetState,
+}
+
+impl PipelineParts<'_> {
+    fn make(self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        let [vertex, fragment] = self.entries;
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(self.label),
+            layout: self.layout,
+            vertex: wgpu::VertexState {
+                module: self.module,
+                entry_point: Some(vertex),
+                compilation_options: Default::default(),
+                buffers: self.buffers,
+            },
+            primitive: self.primitive,
+            depth_stencil: self.depth_stencil,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: self.module,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &[Some(self.target)],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
 /// What the renderer keeps for one scene tree: ids of textures, shaders and
 /// materials only mean something within it.
 struct Canvas {
@@ -344,23 +408,8 @@ struct Canvas {
 
 impl Canvas {
     fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, source: u64) -> Self {
-        let make_globals = |label: &str| {
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: size_of::<Globals>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
-            });
-            (buffer, bind_group)
-        };
+        let make_globals =
+            |label: &str| uniform_block(device, layout, label, size_of::<Globals>() as u64);
         let instance_capacity = 1024;
         Self {
             source,
@@ -662,20 +711,8 @@ impl Renderer {
                 count: None,
             }],
         });
-        let no_material_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rge no material"),
-            size: MATERIAL_BLOCK,
-            usage: wgpu::BufferUsages::UNIFORM,
-            mapped_at_creation: false,
-        });
-        let no_material = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rge no material"),
-            layout: &material_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: no_material_buffer.as_entire_binding(),
-            }],
-        });
+        let (_, no_material) =
+            uniform_block(&device, &material_layout, "rge no material", MATERIAL_BLOCK);
         // Globals, the item's texture, the light map, the material's uniforms.
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rge pipeline layout"),
@@ -687,35 +724,23 @@ impl Renderer {
             ],
             immediate_size: 0,
         });
-        let make_pipeline_masked = |label: &str, blend: wgpu::BlendState, write_mask| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
+        let sprite_target = |blend| wgpu::ColorTargetState {
+            format: target_format,
+            blend: Some(blend),
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        let make_pipeline = |label: &str, fragment: &str, target: wgpu::ColorTargetState| {
+            PipelineParts {
+                label,
                 layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(Instance::layout())],
-                },
+                module: &shader,
+                entries: ["vs_main", fragment],
+                buffers: &[Some(Instance::layout())],
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: Some(blend),
-                        write_mask,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let make_pipeline = |label: &str, blend: wgpu::BlendState| {
-            make_pipeline_masked(label, blend, wgpu::ColorWrites::ALL)
+                target,
+            }
+            .make(&device)
         };
         use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as Op};
         let keep_alpha = C {
@@ -723,49 +748,40 @@ impl Renderer {
             dst_factor: F::One,
             operation: Op::Add,
         };
-        let pipeline = make_pipeline("rge sprite pipeline", wgpu::BlendState::ALPHA_BLENDING);
+        let pipeline = make_pipeline(
+            "rge sprite pipeline",
+            "fs_main",
+            sprite_target(wgpu::BlendState::ALPHA_BLENDING),
+        );
         let add_pipeline = make_pipeline(
             "rge light add pipeline",
-            wgpu::BlendState {
+            "fs_main",
+            sprite_target(wgpu::BlendState {
                 color: C {
                     src_factor: F::SrcAlpha,
                     dst_factor: F::One,
                     operation: Op::Add,
                 },
                 alpha: keep_alpha,
-            },
+            }),
         );
         // Writes normal-mapped items' normals into the normal buffer.
-        let normal_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rge normal pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(Instance::layout())],
+        let normal_pipeline = make_pipeline(
+            "rge normal pipeline",
+            "fs_normal",
+            wgpu::ColorTargetState {
+                format: NORMAL_FORMAT,
+                ..sprite_target(wgpu::BlendState::REPLACE)
             },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_normal"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: NORMAL_FORMAT,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
         // Marks shadowed pixels in alpha, leaving the light's color alone.
-        let shadow_pipeline = make_pipeline_masked(
+        let shadow_pipeline = make_pipeline(
             "rge shadow mask pipeline",
-            wgpu::BlendState::REPLACE,
-            wgpu::ColorWrites::ALPHA,
+            "fs_main",
+            wgpu::ColorTargetState {
+                write_mask: wgpu::ColorWrites::ALPHA,
+                ..sprite_target(wgpu::BlendState::REPLACE)
+            },
         );
 
         let make_sampler = |filter: wgpu::FilterMode, label: &str| {
@@ -863,43 +879,15 @@ impl Renderer {
     }
 
     fn create_view_texture(&mut self, id: TextureId, width: u32, height: u32) -> wgpu::Texture {
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rge scene texture"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: self.target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rge scene texture"),
-            layout: &self.texture_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
-                },
-            ],
-        });
+        let target = self.create_target((width, height), "rge scene texture");
+        let texture = target.view.texture().clone();
         let generation = self.next_generation();
         self.canvas.textures.insert(
             id,
             GpuTexture {
                 texture: texture.clone(),
                 generation,
-                bind_group,
+                bind_group: target.bind_group,
             },
         );
         texture
@@ -1059,31 +1047,21 @@ impl Renderer {
             None => &self.base_shader,
         };
         let make = |device: &wgpu::Device| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("rge material pipeline"),
+            PipelineParts {
+                label: "rge material pipeline",
                 layout: Some(&self.pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(Instance::layout())],
-                },
+                module,
+                entries: ["vs_main", "fs_main"],
+                buffers: &[Some(Instance::layout())],
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: self.target_format,
-                        blend: Some(Self::blend_state(blend)),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+                target: wgpu::ColorTargetState {
+                    format: self.target_format,
+                    blend: Some(Self::blend_state(blend)),
+                    write_mask: wgpu::ColorWrites::ALL,
+                },
+            }
+            .make(device)
         };
         // Without the renderer's own shader there is nothing to fall back to.
         let (pipeline, error) = match shader {
@@ -1130,25 +1108,9 @@ impl Renderer {
         if id == rge_core::MaterialId::NONE {
             return;
         }
-        let device = &self.device;
-        let layout = &self.material_layout;
-        let (buffer, _) = self.canvas.material_groups.entry(id).or_insert_with(|| {
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("rge material uniforms"),
-                size: MATERIAL_BLOCK,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("rge material uniforms"),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
-            });
-            (buffer, group)
-        });
+        let (device, layout) = (&self.device, &self.material_layout);
+        let new = || uniform_block(device, layout, "rge material uniforms", MATERIAL_BLOCK);
+        let (buffer, _) = self.canvas.material_groups.entry(id).or_insert_with(new);
         let block = materials.uniform_block(id);
         self.queue
             .write_buffer(buffer, 0, bytemuck::cast_slice(&block));
@@ -1253,42 +1215,8 @@ impl Renderer {
         {
             return;
         }
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rge offscreen"),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: self.target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // Nearest filtering keeps low-resolution pixels square when scaled up.
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rge offscreen bind group"),
-            layout: &self.texture_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
-                },
-            ],
-        });
-        self.canvas.offscreen = Some(Offscreen {
-            size,
-            view,
-            bind_group,
-        });
+        let target = self.create_target(size, "rge offscreen");
+        self.canvas.offscreen = Some(Offscreen { size, target });
     }
 
     fn create_target(&self, size: (u32, u32), label: &str) -> Target {
@@ -1317,21 +1245,37 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        // Nearest filtering keeps low-resolution pixels square when scaled up.
+        let bind_group = self.texture_group(label, &view, true);
+        Target { view, bind_group }
+    }
+
+    /// Binds a texture for whatever is 2D.
+    fn texture_group(
+        &self,
+        label: &str,
+        view: &wgpu::TextureView,
+        pixelated: bool,
+    ) -> wgpu::BindGroup {
+        let sampler = if pixelated {
+            &self.nearest_sampler
+        } else {
+            &self.linear_sampler
+        };
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &self.texture_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
+                    resource: wgpu::BindingResource::Sampler(sampler),
                 },
             ],
-        });
-        Target { view, bind_group }
+        })
     }
 
     fn ensure_light_targets(&mut self, size: (u32, u32)) {
@@ -1491,25 +1435,7 @@ impl Renderer {
             size,
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = if upload.pixelated {
-            &self.nearest_sampler
-        } else {
-            &self.linear_sampler
-        };
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rge texture bind group"),
-            layout: &self.texture_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                },
-            ],
-        });
+        let bind_group = self.texture_group("rge texture", &view, upload.pixelated);
         let generation = self.next_generation();
         self.canvas.textures.insert(
             upload.id,
@@ -1990,7 +1916,7 @@ impl Renderer {
             let offscreen = self.canvas.offscreen.as_ref();
             let target = Target3D {
                 view: match render_size {
-                    Some(_) => &offscreen.expect("created above").view,
+                    Some(_) => &offscreen.expect("created above").target.view,
                     None => &view,
                 },
                 size: target_size,
@@ -2016,8 +1942,11 @@ impl Renderer {
 
         if render_size.is_some() {
             let offscreen = self.canvas.offscreen.as_ref().expect("created above");
-            let mut pass =
-                Self::begin_pass_with(&mut encoder, &offscreen.view, load(clear(background)));
+            let mut pass = Self::begin_pass_with(
+                &mut encoder,
+                &offscreen.target.view,
+                load(clear(background)),
+            );
             draw_calls += draw_all(&mut pass, full_game, [0, 0]);
             drop(pass);
 
@@ -2027,7 +1956,7 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.canvas.instance_buffer.slice(..));
             self.bind_unused(&mut pass);
             pass.set_bind_group(0, &self.canvas.blit_globals.1, &[]);
-            pass.set_bind_group(1, &offscreen.bind_group, &[]);
+            pass.set_bind_group(1, &offscreen.target.bind_group, &[]);
             pass.draw(0..6, extra..extra + 1);
             draw_calls += 1;
         } else {

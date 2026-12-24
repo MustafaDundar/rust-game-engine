@@ -172,11 +172,11 @@ impl RenderWorld3D {
     /// Takes over what changed in the registries. Returns whether anything did,
     /// and whether the layout did.
     fn update_resources(world: &mut Arc<Self>, tree: &mut SceneTree) -> (bool, bool) {
-        let known = world.meshes.keys().copied();
-        let shown = world.instances.iter().map(|i| i.mesh);
-        let wanted: HashSet<MeshId> = known.chain(shown).collect();
+        let known = world.meshes.keys().map(|id| id.0);
+        let shown = world.instances.iter().map(|i| i.mesh.0);
+        let wanted: HashSet<u32> = known.chain(shown).collect();
         let (mut meshes, mut is_one_lost) = (Vec::new(), false);
-        for id in wanted {
+        for id in wanted.into_iter().map(MeshId) {
             let known = world.meshes.get(&id);
             match tree.meshes.data(id) {
                 Some((version, _)) if known.is_some_and(|m| m.version == version) => {}
@@ -195,13 +195,13 @@ impl RenderWorld3D {
         }
         let mut has_changed = has_layout_changed;
 
-        let known = world.materials.keys().copied();
-        let overrides = world.instances.iter().map(|i| i.material_override);
+        let known = world.materials.keys().map(|id| id.0);
+        let overrides = world.instances.iter().map(|i| i.material_override.0);
         let surfaces = world.meshes.values().flat_map(|m| &m.data.surfaces);
-        let shown = overrides.chain(surfaces.map(|s| s.material));
-        let wanted: HashSet<Material3DId> = known.chain(shown).collect();
+        let shown = overrides.chain(surfaces.map(|s| s.material.0));
+        let wanted: HashSet<u32> = known.chain(shown).collect();
         let (mut materials, mut is_one_lost) = (Vec::new(), false);
-        for id in wanted {
+        for id in wanted.into_iter().map(Material3DId) {
             let known = world.materials.get(&id);
             match tree.materials_3d.all.get(id.0) {
                 Some(now) if known.is_some_and(|(version, _)| *version == now.version) => {}
