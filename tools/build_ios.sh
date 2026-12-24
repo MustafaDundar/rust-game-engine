@@ -113,7 +113,44 @@ APP=$OUT/$EXAMPLE.app
 echo "Building $TITLE ($BUNDLE_ID) for $TARGET, iOS $IPHONEOS_DEPLOYMENT_TARGET+ (SDK $SDK_VERSION)"
 
 PROFILE=${PROFILE:-mobile}
-cargo build -p rge --example "$EXAMPLE" --target "$TARGET" --profile "$PROFILE"
+BUILD=(cargo build -p rge --example "$EXAMPLE" --target "$TARGET" --profile "$PROFILE")
+if [ "$DEVICE" = 0 ] && grep -A1 '^name = "wgpu-hal"$' Cargo.lock | grep -q '^version = "31\.0\.1"$'; then
+  # wgpu-hal 31.0.1 tries out a Metal feature that the simulator lacks, and the
+  # app stops as soon as it starts (gfx-rs/wgpu#11504). Until a release has the
+  # fix, the simulator gets a copy without that trial. Devices are not affected.
+  cargo fetch --locked --target "$TARGET"
+  HAL=$(cargo metadata --locked --format-version 1 --filter-platform "$TARGET" | python3 -c '
+import json, os, sys
+for p in json.load(sys.stdin)["packages"]:
+    if p["name"] == "wgpu-hal":
+        print(os.path.dirname(p["manifest_path"]))
+')
+  COPY=$PWD/target/wgpu-hal-simulator
+  rm -rf "$COPY"
+  mkdir -p target
+  cp -R "$HAL" "$COPY"
+  python3 - "$COPY/src/metal/adapter.rs" <<'PATCH'
+import sys
+path = sys.argv[1]
+with open(path) as file:
+    text = file.read()
+old = "    !is_virtual && !tier1_mac\n"
+if text.count(old) != 1:
+    sys.exit("wgpu-hal 31.0.1 does not look as expected: " + path)
+with open(path, "w") as file:
+    file.write(text.replace(old, '    !cfg!(target_abi = "sim") && !is_virtual && !tier1_mac\n'))
+PATCH
+  # Cargo notes the copy in Cargo.lock; take that back afterwards.
+  LOCK=$(mktemp)
+  cp Cargo.lock "$LOCK"
+  trap 'cp "$LOCK" Cargo.lock; rm -f "$LOCK"' EXIT
+  "${BUILD[@]}" --config "patch.crates-io.wgpu-hal.path = '$COPY'"
+  cp "$LOCK" Cargo.lock
+  rm -f "$LOCK"
+  trap - EXIT
+else
+  "${BUILD[@]}"
+fi
 [ "$PROFILE" = dev ] && PROFILE_DIR=debug || PROFILE_DIR=$PROFILE
 
 rm -rf "$APP"
