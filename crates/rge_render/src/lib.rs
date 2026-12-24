@@ -9,6 +9,7 @@
 //! image without one (for tests, benchmarks and tools).
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
@@ -22,7 +23,7 @@ mod surface;
 
 #[doc(hidden)]
 pub use scene3d::Way3D;
-use scene3d::{Abilities, Canvas3D, Support3D, Target3D, Ways3D, plain_background};
+use scene3d::{Abilities, Canvas3D, LaterError, Support3D, Target3D, Ways3D, plain_background};
 use surface::{NoFrame, SurfaceMaker};
 
 /// Maps the world rectangle `min..max` (y pointing down) to clip space.
@@ -872,7 +873,7 @@ impl Renderer {
         }
         let capture = std::mem::take(&mut self.capture);
         let texture = view.texture.clone();
-        self.draw_frame(&v.list, &texture, true);
+        self.draw_frame(&v.list, &texture, Some(v.texture));
         self.capture = capture;
         std::mem::swap(&mut self.canvas, &mut view.canvas);
         self.views.insert(v.texture, view);
@@ -1001,15 +1002,27 @@ impl Renderer {
         if self.adapter_info.backend == wgpu::Backend::BrowserWebGpu {
             return (make(&self.device), None);
         }
+        let (made, later) = self.catching_later(make);
+        (made, ready(later).flatten())
+    }
+
+    /// The same for something that can do without: what is wrong is known at once,
+    /// or in browsers with WebGPU a few frames later.
+    fn catching_later<T>(
+        &self,
+        make: impl FnOnce(&wgpu::Device) -> T,
+    ) -> (T, Pin<Box<dyn LaterError>>) {
         let rules = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let driver = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let made = make(&self.device);
         // The last one goes first.
-        let memory = ready(memory.pop()).flatten();
-        let driver = ready(driver.pop()).flatten();
-        let rules = ready(rules.pop()).flatten();
-        (made, rules.or(driver).or(memory))
+        let (memory, driver, rules) = (memory.pop(), driver.pop(), rules.pop());
+        let later = async move {
+            let (rules, driver, memory) = (rules.await, driver.await, memory.await);
+            rules.or(driver).or(memory)
+        };
+        (made, Box::pin(later))
     }
 
     /// The module of a material's shader, or what is wrong with it.
@@ -1349,8 +1362,11 @@ impl Renderer {
     }
 
     /// Drops the window surface. Call when the app is suspended: Android
-    /// destroys the native window then. GPU resources (textures) are kept.
+    /// destroys the native window then. GPU resources (textures) are kept, but
+    /// not the large ones that only drawing 3D needs: the next frame makes them
+    /// again.
     pub fn suspend(&mut self) {
+        self.ways_3d.drop_targets();
         self.surface = None;
         self.surface_maker = SurfaceMaker::new(None);
     }
@@ -1482,6 +1498,7 @@ impl Renderer {
     pub fn render(&mut self, list: &DrawList, textures: Vec<TextureUpload>) {
         for upload in &textures {
             self.views.remove(&upload.id);
+            self.ways_3d.want(Some(upload.id), None);
             self.upload_texture(upload);
         }
         // Before looking for a frame: there is none while the window is
@@ -1504,7 +1521,7 @@ impl Renderer {
         (self.draw_calls, self.meshes_drawn) = (0, 0);
 
         if let Some(texture) = self.headless.clone() {
-            if let Some(readback) = self.draw_frame(list, &texture, false) {
+            if let Some(readback) = self.draw_frame(list, &texture, None) {
                 self.captured = self.read_frame(readback);
             }
             return true;
@@ -1532,7 +1549,7 @@ impl Renderer {
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             _ => return false,
         };
-        let readback = self.draw_frame(list, &frame.texture, false);
+        let readback = self.draw_frame(list, &frame.texture, None);
         self.queue.present(frame);
         self.surface_maker.drawn();
         // Not before: a frame that is still being drawn would be lost.
@@ -1561,14 +1578,16 @@ impl Renderer {
 
     /// Records and submits the passes that draw `list` into `target`: the
     /// window's next frame, the headless texture or, for a scene shown by
-    /// others, its texture. That one has to be `opaque` afterwards: some blend
-    /// modes leave holes in its alpha, which a window ignores.
+    /// others, its texture, which is that of `picture`. That one has to be opaque
+    /// afterwards: some blend modes leave holes in its alpha, which a window
+    /// ignores.
     fn draw_frame(
         &mut self,
         list: &DrawList,
         target: &wgpu::Texture,
-        opaque: bool,
+        picture: Option<TextureId>,
     ) -> Option<Readback> {
+        let opaque = picture.is_some();
         let (mut draw_calls, mut meshes_drawn) = (0, 0);
         let view = target.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.target_format),
@@ -1945,6 +1964,8 @@ impl Renderer {
         // The 3D scene, behind everything 2D and with the background.
         let target_size = render_size.unwrap_or((target.width(), target.height()));
         let scene_3d = list.scene_3d.as_ref();
+        self.ways_3d
+            .want(picture, scene_3d.map(|s| (target_size, s.msaa)));
         let way = scene_3d.and_then(|s| self.prepare_3d(s, list.time, target_size));
         let scene_3d = scene_3d.filter(|_| way.is_some());
         if self.canvas.source == 0 {

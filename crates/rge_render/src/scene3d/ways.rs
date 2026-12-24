@@ -1,15 +1,19 @@
 //! The ways from a 3D scene to its picture, and what each of them draws into.
 //! What the GPU cannot do, or refuses, leaves the next one.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bytemuck::Zeroable;
-use rge_core::Msaa;
+use rge_core::{Msaa, TextureId};
 
-use super::{Frame3D, Pipelines3D, resources::DEPTH_FORMAT};
-use crate::uniform_block;
+use super::{Frame3D, Pipelines3D, at_once, resources::DEPTH_FORMAT};
+use crate::{ready, uniform_block};
 
-/// How a 3D scene becomes a picture. All show the same but for the edges.
+/// How a 3D scene becomes a picture. All show the same, but for edges, and for
+/// glass where light is brighter than white: that of the glass itself or that
+/// behind it. With a curved tonemapping all glass differs a bit.
 /// [`crate::Renderer`] takes the first one that works, in this order: each needs
 /// less memory than the one before, and smooth edges are given up last.
 #[doc(hidden)]
@@ -46,6 +50,21 @@ impl Way3D {
             true => LIGHT_FORMAT,
             false => target,
         }
+    }
+
+    /// Whether textures for a picture of `size` pixels are as large as `backend`
+    /// allows. GL does not tell when they are not: Chrome refuses those that need
+    /// more memory than its driver gives at once, which is 1 GiB or more.
+    fn fits(
+        self,
+        backend: wgpu::Backend,
+        target: wgpu::TextureFormat,
+        (width, height): (u32, u32),
+    ) -> bool {
+        // No format of depth is larger than those of colors.
+        let bytes = self.format(target).block_copy_size(None).unwrap_or(4) * self.samples();
+        let pixels = u64::from(width) * u64::from(height);
+        backend != wgpu::Backend::Gl || pixels * u64::from(bytes) <= 1 << 30
     }
 
     /// For the log.
@@ -85,10 +104,14 @@ impl Abilities {
         let float = light.allowed_usages.contains(usages) && light.flags.contains(Flags::BLENDABLE);
         let resolved = Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE;
         let depth_4 = has(DEPTH_FORMAT, Flags::MULTISAMPLE_X4);
+        // There the canvas is only seen as sRGB, and what is made of four samples
+        // can come out too dark (Chrome with SwiftShader). It is the way for when
+        // there is no memory: all these browsers have float targets.
+        let is_web_gpu = adapter.get_info().backend == wgpu::Backend::BrowserWebGpu;
         Self {
             float,
             float_4: float && depth_4 && light.flags.contains(resolved),
-            target_4: depth_4 && has(target, resolved),
+            target_4: depth_4 && has(target, resolved) && !is_web_gpu,
         }
     }
 }
@@ -225,18 +248,35 @@ enum Proof {
     Good,
 }
 
-/// The targets for all pictures of one size.
+/// What targets are made for: the size of a picture, and whether it is smooth.
+pub(crate) type Shape = ((u32, u32), Msaa);
+
+/// An error, if there was one, that is known later.
+pub(crate) trait LaterError:
+    Future<Output = Option<wgpu::Error>> + wgpu::WasmNotSend
+{
+}
+
+impl<F: Future<Output = Option<wgpu::Error>> + wgpu::WasmNotSend> LaterError for F {}
+
+/// The targets for all pictures of one shape.
 struct Targets3D {
-    size: (u32, u32),
-    msaa: Msaa,
-    /// `None`: 3D cannot be drawn at this size, which was reported.
+    shape: Shape,
+    /// `None`: 3D cannot be drawn at this size, which was reported, or nothing
+    /// was drawn for long.
     made: Option<Made>,
+    /// What a browser with WebGPU has against those that were made. It says so a
+    /// few frames later.
+    refusal: Option<Mutex<Pin<Box<dyn LaterError>>>>,
     /// Those that there is no room for at this size.
     failed: Vec<Way3D>,
-    /// By the last call of `Renderer::render`; by one that drew the window.
-    is_used: bool,
-    is_for_window: bool,
+    /// For how many calls of `Renderer::render`.
+    unused: u32,
 }
+
+/// Targets are kept for so many frames in which nothing is drawn into them: a
+/// picture may be drawn in every second frame, or in turns with others.
+pub(super) const KEPT_FRAMES: u32 = 60;
 
 /// The width and height of the picture of a proof, and the bytes of a row of it
 /// in the buffer, which wgpu wants to be 256 or more.
@@ -248,11 +288,13 @@ pub(crate) struct Ways3D {
     abilities: Abilities,
     /// Out for good.
     refused: Vec<Way3D>,
-    /// Whether ways with a float target have to prove themselves, and those that
-    /// began to.
+    /// Whether ways have to prove themselves, and those that began to.
     is_proof_needed: bool,
     proofs: Vec<(Way3D, Proof)>,
+    /// Only what somebody wants: the window (`None`) or a picture, the last time
+    /// it was drawn.
     targets: Vec<Targets3D>,
+    wanted: HashMap<Option<TextureId>, Shape>,
     /// How the window was drawn last, and what the log says about that.
     pub last: Option<Way3D>,
     logged: Option<Way3D>,
@@ -262,11 +304,14 @@ pub(crate) struct Ways3D {
     /// These have no room for their targets at this size.
     #[cfg(test)]
     pub no_room: Option<((u32, u32), Vec<Way3D>)>,
-    /// The answers to proofs take time, and are wrong.
+    /// The same for all sizes, but it is told two frames later.
+    #[cfg(test)]
+    pub refused_later: Vec<Way3D>,
+    /// The answers to proofs take time, and those of these ways are wrong.
     #[cfg(test)]
     pub is_answer_late: bool,
     #[cfg(test)]
-    pub is_answer_wrong: bool,
+    pub wrong: Vec<Way3D>,
 }
 
 impl Ways3D {
@@ -277,6 +322,7 @@ impl Ways3D {
             is_proof_needed: backend == wgpu::Backend::Gl,
             proofs: Vec::new(),
             targets: Vec::new(),
+            wanted: HashMap::new(),
             last: None,
             logged: None,
             first: Way3D::ALL[0],
@@ -284,9 +330,11 @@ impl Ways3D {
             #[cfg(test)]
             no_room: None,
             #[cfg(test)]
+            refused_later: Vec::new(),
+            #[cfg(test)]
             is_answer_late: false,
             #[cfg(test)]
-            is_answer_wrong: false,
+            wrong: Vec::new(),
         }
     }
 
@@ -313,19 +361,44 @@ impl Ways3D {
         }
     }
 
-    pub(super) fn targets(&self, size: (u32, u32), msaa: Msaa) -> Option<&Made> {
+    pub(super) fn targets(&self, shape: Shape) -> Option<&Made> {
         let mut all = self.targets.iter();
-        all.find(|t| (t.size, t.msaa) == (size, msaa))?
-            .made
-            .as_ref()
+        all.find(|t| t.shape == shape)?.made.as_ref()
     }
 
-    /// Drops the targets that nothing was drawn into since the last call. If the
-    /// window is hidden for the moment, its own are kept.
+    /// Notes what is drawn next into the window (`None`) or a picture, if that is
+    /// 3D. Before there are new targets, those go that nobody wants any more.
+    pub fn want(&mut self, picture: Option<TextureId>, shape: Option<Shape>) {
+        let old = match shape {
+            Some(shape) => self.wanted.insert(picture, shape),
+            None => self.wanted.remove(&picture),
+        };
+        if old.is_some() && old != shape {
+            let wanted = &self.wanted;
+            self.targets
+                .retain(|t| wanted.values().any(|shape| *shape == t.shape));
+        }
+    }
+
+    /// Drops the targets that nothing was drawn into for long, but not what is
+    /// known about their size. If the window is hidden for the moment, its own
+    /// are kept.
     pub fn end_frame(&mut self, is_window_hidden: bool) {
+        let window = self.wanted.get(&None).filter(|_| is_window_hidden);
         self.targets.retain_mut(|t| {
-            std::mem::take(&mut t.is_used) || (is_window_hidden && t.is_for_window)
+            if window != Some(&t.shape) {
+                t.unused += 1;
+            }
+            if t.unused > KEPT_FRAMES {
+                (t.made, t.refusal, t.unused) = (None, None, 0);
+            }
+            t.made.is_some() || !t.failed.is_empty()
         });
+    }
+
+    /// They are made again when something is drawn.
+    pub fn drop_targets(&mut self) {
+        self.targets.clear();
     }
 
     /// Logs how the window is drawn when that is another way, and will stay so.
@@ -355,7 +428,7 @@ impl Ways3D {
     #[cfg(test)]
     pub fn sizes(&self) -> Vec<((u32, u32), Option<Way3D>)> {
         let all = self.targets.iter();
-        all.map(|t| (t.size, t.made.as_ref().map(|m| m.way)))
+        all.map(|t| (t.shape.0, t.made.as_ref().map(|m| m.way)))
             .collect()
     }
 }
@@ -373,32 +446,36 @@ impl crate::Renderer {
         others
     }
 
-    /// Whether a way can be used, as far as this has to be tried. Until that is
-    /// known it cannot.
+    /// Whether a way is known to work, as far as this has to be tried.
     fn is_proven(&mut self, way: Way3D, msaa: Msaa, pipelines: &mut Pipelines3D) -> bool {
-        if !way.is_float() || !self.ways_3d.is_proof_needed {
+        // After the last one there is none to take in its place.
+        if way == Way3D::Simple1 || !self.ways_3d.is_proof_needed {
             return true;
         }
-        let proofs = &self.ways_3d.proofs;
-        let i = match proofs.iter().position(|(w, _)| *w == way) {
-            Some(i) => i,
-            None => match self.begin_proof(way, pipelines) {
-                Ok(proof) => {
-                    self.ways_3d.proofs.push((way, proof));
-                    self.ways_3d.proofs.len() - 1
-                }
+        if !self.ways_3d.proofs.iter().any(|(w, _)| *w == way) {
+            match self.begin_proof(way, pipelines) {
+                Ok(proof) => self.ways_3d.proofs.push((way, proof)),
                 Err(e) => {
                     self.refuse(way, msaa, &e.to_string());
                     return false;
                 }
-            },
-        };
-        let Proof::Waiting(buffer, answer) = &self.ways_3d.proofs[i].1 else {
-            return true;
-        };
+            }
+        }
+        self.read_proofs(msaa);
+        let mut proofs = self.ways_3d.proofs.iter();
+        proofs.any(|(w, proof)| *w == way && matches!(proof, Proof::Good))
+    }
+
+    /// Looks at all answers that there are by now, and takes out the ways that do
+    /// not draw what they should.
+    fn read_proofs(&mut self, msaa: Msaa) {
+        let mut proofs = self.ways_3d.proofs.iter();
+        if !proofs.any(|(_, proof)| matches!(proof, Proof::Waiting(..))) {
+            return;
+        }
         #[cfg(test)]
         if self.ways_3d.is_answer_late {
-            return false;
+            return;
         }
         // Browsers answer after a few frames, and nothing can wait there.
         let how = match cfg!(target_family = "wasm") {
@@ -408,23 +485,25 @@ impl crate::Renderer {
         if let Err(e) = self.device.poll(how) {
             log::warn!("waiting for the GPU failed: {e}");
         }
-        let Some(can_be_read) = answer.get() else {
-            return false;
-        };
         // Half the light in all pixels, which are at the start of their rows.
         let is_good = |data: &[u8]| {
             let rows = data.chunks(PROOF_ROW as usize);
             let mut pixels = rows.flat_map(|row| row[..4 * PROOF_SIZE as usize].chunks(4));
             pixels.all(|p| p[..3].iter().all(|c| c.abs_diff(188) <= 2))
         };
-        let data = can_be_read.then(|| buffer.slice(..).get_mapped_range().ok());
-        if data.flatten().is_some_and(|data| is_good(&data)) {
-            self.ways_3d.proofs[i].1 = Proof::Good;
-            return true;
+        for (way, mut proof) in std::mem::take(&mut self.ways_3d.proofs) {
+            if let Proof::Waiting(buffer, answer) = &proof
+                && let Some(can_be_read) = answer.get()
+            {
+                let data = can_be_read.then(|| buffer.slice(..).get_mapped_range().ok());
+                if !data.flatten().is_some_and(|data| is_good(&data)) {
+                    self.refuse(way, msaa, "what it draws is not what it should be");
+                    continue;
+                }
+                proof = Proof::Good;
+            }
+            self.ways_3d.proofs.push((way, proof));
         }
-        self.ways_3d.proofs.swap_remove(i);
-        self.refuse(way, msaa, "what it draws is not what it should be");
-        false
     }
 
     /// Draws a few pixels of a grey background just like a scene.
@@ -440,11 +519,11 @@ impl crate::Renderer {
         let mut frame = Frame3D::zeroed();
         frame.background = [0.5; 4];
         #[cfg(test)]
-        if self.ways_3d.is_answer_wrong {
+        if self.ways_3d.wrong.contains(&way) {
             frame.background[1] = 0.48;
         }
         // Linear, with an exposure of 1.
-        frame.tonemap[1] = 1.0;
+        frame.tonemap = [0.0, 1.0, at_once(way), 0.0];
         let make = |device: &wgpu::Device| {
             let layout = &pipelines.light_layout;
             let backend = self.adapter_info.backend;
@@ -484,9 +563,10 @@ impl crate::Renderer {
             pass.set_pipeline(pipelines.background(way).expect("made above"));
             pass.draw(0..3, 0..1);
             drop(pass);
-            let mut pass = Self::begin_pass(&mut encoder, &view, wgpu::Color::BLACK);
-            pipelines.tonemap(&mut pass, &group, &made);
-            drop(pass);
+            if way.is_float() {
+                let mut pass = Self::begin_pass(&mut encoder, &view, wgpu::Color::BLACK);
+                pipelines.tonemap(&mut pass, &group, &made);
+            }
             encoder.copy_texture_to_buffer(
                 picture.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -513,49 +593,90 @@ impl crate::Renderer {
         Ok(Proof::Waiting(buffer, answer))
     }
 
-    /// Finds or makes the targets for pictures of `size` pixels, and returns the
-    /// way that they are for. `None` if there is no room for any.
+    /// Finds or makes the targets for pictures of a shape, and returns the way that
+    /// they are for. `None` if there is no room for any.
     pub(super) fn ensure_targets(
         &mut self,
-        size: (u32, u32),
-        msaa: Msaa,
+        shape: Shape,
         pipelines: &mut Pipelines3D,
     ) -> Option<Way3D> {
+        let (size, msaa) = shape;
         let all = &mut self.ways_3d.targets;
-        let old = all.iter().position(|t| (t.size, t.msaa) == (size, msaa));
+        let old = all.iter().position(|t| t.shape == shape);
         let mut targets = match old {
             Some(i) => all.swap_remove(i),
             None => Targets3D {
-                size,
-                msaa,
+                shape,
                 made: None,
+                refusal: None,
                 failed: Vec::new(),
-                is_used: false,
-                is_for_window: false,
+                unused: 0,
             },
         };
-        let mut error = None;
+        let mut last_error = None;
+        let mut fail = |targets: &mut Targets3D, way: Way3D, e: String| {
+            log::warn!(
+                "3D of {}x{} pixels is not drawn with {}: {e}",
+                size.0,
+                size.1,
+                way.text()
+            );
+            targets.failed.push(way);
+            last_error = Some(e);
+        };
+        let refusal = targets.refusal.as_mut().and_then(|later| {
+            let later = later.get_mut().unwrap_or_else(|e| e.into_inner());
+            ready(later.as_mut())
+        });
+        if let Some(error) = refusal {
+            targets.refusal = None;
+            if let (Some(e), Some(made)) = (error, &targets.made) {
+                let way = made.way;
+                targets.made = None;
+                fail(&mut targets, way, e.to_string());
+            }
+        }
         let way = loop {
-            let ways: Vec<_> = self.ways_3d.possible(msaa).collect();
-            let mut ways = ways.iter().filter(|way| !targets.failed.contains(way));
-            let mut way = ways.next().copied();
-            // Meanwhile one that looks the same, but for what is brighter than
-            // white: a picture that is drawn only once must not stay empty.
-            if way.is_some_and(|way| !self.is_proven(way, msaa, pipelines)) {
-                if way.is_some_and(|way| self.ways_3d.refused.contains(&way)) {
+            let open = |ways: &Ways3D| {
+                let mut ways: Vec<_> = ways.possible(msaa).collect();
+                ways.retain(|way| !targets.failed.contains(way));
+                ways
+            };
+            let mut way = open(&self.ways_3d).first().copied();
+            if let Some(best) = way
+                && !self.is_proven(best, msaa, pipelines)
+            {
+                let others = open(&self.ways_3d);
+                if !others.contains(&best) {
                     continue;
                 }
-                way = ways.find(|way| !way.is_float()).copied();
+                // Meanwhile one that looks the same, but for what is brighter than
+                // white: a picture that is drawn only once must not stay empty.
+                // This one has to prove itself too, but is not waited for: edges
+                // would not be smooth.
+                way = others.into_iter().find(|way| !way.is_float());
+                if let Some(simple) = way
+                    && !self.is_proven(simple, msaa, pipelines)
+                    && !open(&self.ways_3d).contains(&simple)
+                {
+                    continue;
+                }
             }
             let made = targets.made.as_ref().map(|m| m.way);
             if way == made {
                 break way;
             }
             // Before there are others.
-            targets.made = None;
+            (targets.made, targets.refusal) = (None, None);
             let Some(way) = way else {
                 break None;
             };
+            let (backend, format) = (self.adapter_info.backend, self.target_format);
+            if !way.fits(backend, format, size) {
+                let e = "it needs a texture of more than 1 GiB".to_owned();
+                fail(&mut targets, way, e);
+                continue;
+            }
             #[allow(unused_mut)]
             let mut room = size;
             #[cfg(test)]
@@ -564,36 +685,49 @@ impl crate::Renderer {
             {
                 room = (0, 0);
             }
-            let (backend, format) = (self.adapter_info.backend, self.target_format);
             let layout = &pipelines.light_layout;
             let make = |device: &_| Made::new(device, layout, backend, format, way, room);
-            let (made, e) = self.catching(make);
-            match e {
-                None => targets.made = Some(made),
-                Some(e) => {
-                    log::warn!(
-                        "3D of {}x{} pixels is not drawn with {}: {e}",
-                        size.0,
-                        size.1,
-                        way.text()
-                    );
-                    targets.failed.push(way);
-                    error = Some(e);
+            let (made, mut later) = self.catching_later(make);
+            #[cfg(test)]
+            if self.ways_3d.refused_later.contains(&way) {
+                later = Box::pin(told_later(later));
+            }
+            match ready(later.as_mut()) {
+                Some(Some(e)) => fail(&mut targets, way, e.to_string()),
+                Some(None) => targets.made = Some(made),
+                None => {
+                    targets.made = Some(made);
+                    targets.refusal = Some(Mutex::new(later));
                 }
             }
         };
-        if let (None, Some(e)) = (way, error) {
+        if let (None, Some(e)) = (way, last_error) {
             let (width, height) = size;
             self.error(format!(
                 "no 3D in a picture of {width}x{height} pixels: {e}"
             ));
         }
-        targets.is_used = true;
-        // The window is drawn after all other pictures.
-        targets.is_for_window = self.canvas.source == 0;
+        targets.unused = 0;
         self.ways_3d.targets.push(targets);
         way
     }
+}
+
+/// As a browser with WebGPU tells that there is no memory: after two more frames.
+#[cfg(test)]
+async fn told_later(real: Pin<Box<dyn LaterError>>) -> Option<wgpu::Error> {
+    assert!(real.await.is_none());
+    let mut asked = 0;
+    std::future::poll_fn(|_| {
+        asked += 1;
+        match asked > 2 {
+            true => std::task::Poll::Ready(()),
+            false => std::task::Poll::Pending,
+        }
+    })
+    .await;
+    let source = "no memory".into();
+    Some(wgpu::Error::OutOfMemory { source })
 }
 
 #[cfg(test)]
@@ -641,6 +775,31 @@ mod tests {
             assert!(ways(can, Msaa::X4).eq(smooth.iter().copied()), "{can:?}");
             let without = ways(can, Msaa::Disabled);
             assert!(without.eq(not_smooth.iter().copied()), "{can:?}");
+        }
+    }
+
+    /// Chrome was asked: with 4 samples 5792 x 5792 float pixels are allowed, and
+    /// 5793 x 5793 are not.
+    #[test]
+    fn gl_has_a_largest_texture() {
+        use Way3D::{Float1, Float4, Simple1, Simple4};
+        let target = wgpu::TextureFormat::Rgba8UnormSrgb;
+        for (size, expected) in [
+            ((1920, 1080), &[Float4, Simple4, Float1, Simple1][..]),
+            ((5792, 5792), &[Float4, Simple4, Float1, Simple1]),
+            ((5793, 5793), &[Simple4, Float1, Simple1]),
+            ((8192, 8192), &[Simple4, Float1, Simple1]),
+            ((8193, 8192), &[Float1, Simple1]),
+            ((16384, 16384), &[Simple1]),
+        ] {
+            let fits = |backend| {
+                let mut ways = Way3D::ALL.to_vec();
+                ways.retain(|way| way.fits(backend, target, size));
+                ways
+            };
+            assert_eq!(fits(wgpu::Backend::Gl), expected, "{size:?}");
+            // The others tell.
+            assert_eq!(fits(wgpu::Backend::Vulkan), Way3D::ALL, "{size:?}");
         }
     }
 

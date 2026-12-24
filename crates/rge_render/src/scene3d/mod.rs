@@ -20,8 +20,9 @@ use mips::{MipPipelines, Samplers3D};
 pub(crate) use resources::Canvas3D;
 use resources::{DEPTH_FORMAT, MaterialParts, Place, Vertex};
 use ways::Made;
+use ways::Shape;
 pub use ways::Way3D;
-pub(crate) use ways::{Abilities, Ways3D};
+pub(crate) use ways::{Abilities, LaterError, Ways3D};
 
 const MESH_WGSL: &str = concat!(include_str!("tonemap.wgsl"), include_str!("mesh.wgsl"));
 
@@ -51,6 +52,11 @@ struct Frame3D {
     tonemap_params: [f32; 4],
 }
 
+/// 1 if meshes are drawn in the colors of the screen, for `Frame3D::tonemap`.
+fn at_once(way: Way3D) -> f32 {
+    f32::from(u8::from(!way.is_float()))
+}
+
 impl Frame3D {
     fn new(scene: &RenderScene3D, time: f32, way: Way3D) -> Self {
         let view = scene.camera.view_matrix();
@@ -63,7 +69,6 @@ impl Frame3D {
             ToneMapper::Agx => 4.0,
             _ => 0.0,
         };
-        let at_once = f32::from(u8::from(!way.is_float()));
         Self {
             view_proj: (scene.camera.projection_matrix() * view).to_cols_array_2d(),
             view: view.to_cols_array_2d(),
@@ -73,7 +78,7 @@ impl Frame3D {
             ambient: scene.ambient.extend(0.0).to_array(),
             background: scene.background.extend(1.0).to_array(),
             params: [time, f32::from(u8::from(scene.unshaded)), 0.0, 0.0],
-            tonemap: [mode, scene.tonemap.exposure, at_once, 0.0],
+            tonemap: [mode, scene.tonemap.exposure, at_once(way), 0.0],
             tonemap_params: scene.tonemap.params,
         }
     }
@@ -466,13 +471,14 @@ impl Renderer {
         time: f32,
         size: (u32, u32),
     ) -> Option<Way3D> {
+        let shape: Shape = (size, scene.msaa);
         self.load_3d(MESH_WGSL);
         // Broken, unless it gets back there.
         let support = std::mem::replace(&mut self.support_3d, Support3D::Broken);
         let Support3D::Ready(mut pipelines) = support else {
             return None;
         };
-        let Some(mut way) = self.ensure_targets(size, scene.msaa, &mut pipelines) else {
+        let Some(mut way) = self.ensure_targets(shape, &mut pipelines) else {
             self.support_3d = Support3D::Ready(pipelines);
             return None;
         };
@@ -496,7 +502,7 @@ impl Renderer {
                     }
                 }
             }
-            let Some(next) = self.ensure_targets(size, scene.msaa, &mut pipelines) else {
+            let Some(next) = self.ensure_targets(shape, &mut pipelines) else {
                 self.support_3d = Support3D::Ready(pipelines);
                 return None;
             };
@@ -546,14 +552,14 @@ impl Renderer {
         else {
             return drawn;
         };
-        let Some(made) = self.ways_3d.targets(target.size, scene.msaa) else {
+        let Some(made) = self.ways_3d.targets((target.size, scene.msaa)) else {
             return drawn;
         };
         let Some(background) = pipelines.background(made.way) else {
             return drawn;
         };
         // Light says where there is nothing but that color: `tonemap_pass.wgsl`.
-        let a = if made.way.is_float() { 0.0 } else { 1.0 };
+        let a = f64::from(at_once(made.way));
         let clear = target.background.map(|color| wgpu::Color { a, ..color });
         let clear = clear.unwrap_or(wgpu::Color::BLACK);
         let mut pass = made.begin_pass(encoder, target.view, clear);
@@ -617,7 +623,7 @@ impl Renderer {
         target: &Target3D<'_>,
         scene: &RenderScene3D,
     ) {
-        let made = self.ways_3d.targets(target.size, scene.msaa);
+        let made = self.ways_3d.targets((target.size, scene.msaa));
         let (Support3D::Ready(pipelines), Some(canvas), Some(made)) =
             (&self.support_3d, &self.canvas.scene_3d, made)
         else {
@@ -751,19 +757,13 @@ mod tests {
         let ways: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
         let texture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
         let mut other = red_ball();
-        let view = rge_core::CanvasView {
-            size: vec2(30.0, 30.0),
-            scale: 1.0,
-            center: vec2(15.0, 15.0),
-            zoom: 1.0,
-        };
         warnings();
         for failing in 0..=ways.len() {
             renderer.test_3d(Way3D::ALL[0], &[]);
             renderer.ways_3d.no_room = Some(((20, 10), ways[..failing].to_vec()));
             for frame in 0..3 {
                 other.refresh();
-                tree.draw_scene(texture, &mut other, view);
+                tree.draw_scene(texture, &mut other, view(30.0, 30.0));
                 let rgba = picture(&mut renderer, &mut tree);
                 let expected = ways.get(failing).copied();
                 assert_eq!(renderer.way_3d(), expected);
@@ -789,24 +789,68 @@ mod tests {
         }
     }
 
+    /// Browsers with WebGPU tell of it when the targets are already in use.
+    #[test]
+    fn that_there_is_no_room_may_be_known_later() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        let ways: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
+        warnings();
+        for failing in 0..=ways.len() {
+            renderer.test_3d(Way3D::ALL[0], &[]);
+            renderer.ways_3d.refused_later = ways[..failing].to_vec();
+            let mut drawn = Vec::new();
+            for _ in 0..12 {
+                picture(&mut renderer, &mut tree);
+                drawn.push(renderer.way_3d());
+            }
+            // Each is drawn until the answer comes, and is not tried again.
+            let mut expected: Vec<_> = ways[..failing].iter().flat_map(|w| [Some(*w); 2]).collect();
+            expected.resize(12, ways.get(failing).copied());
+            assert_eq!(drawn, expected);
+            assert_eq!(warnings(), failing);
+            let errors = renderer.take_errors();
+            assert_eq!(errors.len(), usize::from(failing == ways.len()));
+        }
+    }
+
     /// What GL has to do, tried with a driver that tells what is wrong.
     #[test]
-    fn a_float_target_proves_itself() {
+    fn ways_prove_themselves() {
+        use Way3D::{Float1, Float4, Simple1, Simple4};
         let Some((_guard, mut renderer)) = renderer() else {
             return;
         };
         let mut tree = red_ball();
         let all: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
         assert_eq!(all, Way3D::ALL, "this driver can do everything");
-        for (msaa, float, simple) in [
-            (Msaa::X4, Way3D::Float4, Way3D::Simple4),
-            (Msaa::Disabled, Way3D::Float1, Way3D::Simple1),
+        // Those that are wrong, what is drawn before that is known, and after.
+        for (msaa, wrong, before, after) in [
+            (Msaa::X4, &[][..], Simple4, Float4),
+            (Msaa::X4, &[Float4], Simple4, Simple4),
+            (Msaa::X4, &[Simple4], Simple4, Float4),
+            // Nothing with four samples works.
+            (Msaa::X4, &[Float4, Simple4], Simple4, Float1),
+            (Msaa::X4, &[Float4, Simple4, Float1], Simple4, Simple1),
+            (Msaa::Disabled, &[], Simple1, Float1),
+            (Msaa::Disabled, &[Float1], Simple1, Simple1),
         ] {
             tree.msaa_3d = msaa;
-            for is_wrong in [false, true] {
-                renderer.test_3d(Way3D::ALL[0], &[]);
+            // Without float targets there is one way less to try.
+            for first in [all[0], Simple4] {
+                if msaa == Msaa::Disabled && first == Simple4 {
+                    continue;
+                }
+                let after = match (first, after) {
+                    (Simple4, Float4) if wrong.contains(&Simple4) => Float1,
+                    (Simple4, Float4) => Simple4,
+                    _ => after,
+                };
+                renderer.test_3d(first, &[]);
                 renderer.ways_3d.prove_all();
-                renderer.ways_3d.is_answer_wrong = is_wrong;
+                renderer.ways_3d.wrong = wrong.to_vec();
                 renderer.ways_3d.is_answer_late = true;
                 warnings();
                 let mut frames = Vec::new();
@@ -818,10 +862,10 @@ mod tests {
                     assert_eq!(two_pixels(&rgba), [[255, 0, 0], [0, 255, 0]]);
                     frames.push(renderer.way_3d());
                 }
-                let after = Some(if is_wrong { simple } else { float });
-                assert_eq!(frames[..3], [Some(simple); 3], "no answer yet");
-                assert_eq!(frames[3..], [after; 3], "wrong: {is_wrong}");
-                assert_eq!(warnings(), usize::from(is_wrong));
+                assert_eq!(frames[..3], [Some(before); 3], "no answer yet");
+                assert_eq!(frames[3..], [Some(after); 3], "{first:?}, wrong: {wrong:?}");
+                let tried = wrong.iter().filter(|way| **way >= first);
+                assert_eq!(warnings(), tried.count(), "{first:?}, wrong: {wrong:?}");
                 assert!(renderer.take_errors().is_empty());
             }
         }
@@ -835,6 +879,28 @@ mod tests {
         }
     }
 
+    fn view(width: f32, height: f32) -> rge_core::CanvasView {
+        rge_core::CanvasView {
+            size: vec2(width, height),
+            scale: 1.0,
+            center: vec2(width, height) / 2.0,
+            zoom: 1.0,
+        }
+    }
+
+    fn target_sizes(renderer: &Renderer) -> Vec<(u32, u32)> {
+        let all = renderer.ways_3d.sizes().into_iter();
+        let mut sizes: Vec<_> = all.map(|(size, _)| size).collect();
+        sizes.sort();
+        sizes
+    }
+
+    /// Tells one set of targets from another.
+    fn depth(renderer: &Renderer, shape: Shape) -> Option<wgpu::Texture> {
+        let made = renderer.ways_3d.targets(shape);
+        made.map(|made| made.depth.texture().clone())
+    }
+
     /// One set of targets for each size, made once and dropped when unused.
     #[test]
     fn targets_are_shared_and_do_not_pile_up() {
@@ -844,27 +910,14 @@ mod tests {
         let mut tree = red_ball();
         let mut other = red_ball();
         let texture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
-        let sizes = |renderer: &Renderer| -> Vec<_> {
-            let all = renderer.ways_3d.sizes().into_iter();
-            all.map(|(size, _)| size).collect()
-        };
-        let view = |width: f32, height: f32| rge_core::CanvasView {
-            size: vec2(width, height),
-            scale: 1.0,
-            center: vec2(width, height) / 2.0,
-            zoom: 1.0,
-        };
-        let depth = |renderer: &Renderer, msaa| {
-            let made = renderer.ways_3d.targets((20, 10), msaa);
-            made.map(|made| made.depth.texture().clone())
-        };
+        let window = ((20, 10), Msaa::X4);
         let mut last = None;
         for frame in 0..3 {
             other.refresh();
             tree.draw_scene(texture, &mut other, view(20.0, 10.0));
             picture(&mut renderer, &mut tree);
-            assert_eq!(sizes(&renderer), [(20, 10)], "both have the same");
-            let depth = depth(&renderer, Msaa::X4);
+            assert_eq!(target_sizes(&renderer), [(20, 10)], "both have the same");
+            let depth = depth(&renderer, window);
             assert!(depth.is_some() && (frame == 0 || depth == last), "{frame}");
             last = depth;
         }
@@ -872,28 +925,105 @@ mod tests {
         other.msaa_3d = Msaa::Disabled;
         tree.draw_scene(texture, &mut other, view(20.0, 10.0));
         picture(&mut renderer, &mut tree);
-        assert_eq!(sizes(&renderer), [(20, 10), (20, 10)]);
-        assert_eq!(depth(&renderer, Msaa::X4), last);
-        let single = depth(&renderer, Msaa::Disabled).expect("made");
+        assert_eq!(target_sizes(&renderer), [(20, 10), (20, 10)]);
+        assert_eq!(depth(&renderer, window), last);
+        let single = depth(&renderer, ((20, 10), Msaa::Disabled)).expect("made");
         assert_eq!(single.sample_count(), 1);
         tree.draw_scene(texture, &mut other, view(12.0, 12.0));
         picture(&mut renderer, &mut tree);
-        assert_eq!(sizes(&renderer), [(12, 12), (20, 10)]);
-        // Not drawn again.
-        picture(&mut renderer, &mut tree);
-        assert_eq!(sizes(&renderer), [(20, 10)]);
+        assert_eq!(target_sizes(&renderer), [(12, 12), (20, 10)]);
+        // Not drawn again: it could be, but not for ever.
+        for _ in 0..ways::KEPT_FRAMES {
+            assert_eq!(target_sizes(&renderer), [(12, 12), (20, 10)]);
+            picture(&mut renderer, &mut tree);
+        }
+        assert_eq!(target_sizes(&renderer), [(20, 10)]);
+        assert_eq!(depth(&renderer, window), last);
         for (width, height) in [(30, 20), (40, 5), (20, 10)] {
             renderer.resize(width, height);
             tree.set_window_size(vec2(width as f32, height as f32), 1.0);
             picture(&mut renderer, &mut tree);
-            assert_eq!(sizes(&renderer), [(width, height)]);
+            assert_eq!(target_sizes(&renderer), [(width, height)]);
         }
-        // A hidden window comes back soon.
-        renderer.ways_3d.end_frame(true);
-        assert_eq!(sizes(&renderer), [(20, 10)]);
+        // A hidden window comes back some time.
+        for _ in 0..2 * ways::KEPT_FRAMES {
+            renderer.ways_3d.end_frame(true);
+        }
+        assert_eq!(target_sizes(&renderer), [(20, 10)]);
+        // A suspended app may not, and should be small.
+        renderer.suspend();
+        assert_eq!(target_sizes(&renderer), []);
+        let rgba = picture(&mut renderer, &mut tree);
+        assert_eq!(two_pixels(&rgba)[0], [255, 0, 0]);
+        assert_eq!(target_sizes(&renderer), [(20, 10)]);
         tree.disable_3d = true;
         picture(&mut renderer, &mut tree);
-        assert_eq!((sizes(&renderer), renderer.way_3d()), (Vec::new(), None));
+        assert_eq!((target_sizes(&renderer), renderer.way_3d()), (vec![], None));
+    }
+
+    /// Large ones for the old size of the window and for the new one would be too
+    /// much at once, and drivers keep the room that they had.
+    #[test]
+    fn old_targets_go_before_there_are_new_ones() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        picture(&mut renderer, &mut tree);
+        let picture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
+        let (small, large) = (((20, 10), Msaa::X4), ((30, 10), Msaa::X4));
+        // Somebody else still wants them.
+        renderer.ways_3d.want(Some(picture), Some(small));
+        renderer.ways_3d.want(None, Some(large));
+        assert_eq!(target_sizes(&renderer), [(20, 10)]);
+        renderer.ways_3d.want(Some(picture), Some(large));
+        assert_eq!(target_sizes(&renderer), []);
+    }
+
+    /// Neither the targets nor what is known about their size.
+    #[test]
+    fn pictures_drawn_in_turns_keep_their_targets() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        let mut others = [red_ball(), red_ball()];
+        let textures = [0; 2].map(|_| tree.textures.create_rgba(1, 1, vec![0; 4], true));
+        let sizes = [(30, 30), (40, 30)];
+        let ways: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
+        warnings();
+        for failing in 0..=ways.len() {
+            renderer.test_3d(Way3D::ALL[0], &[]);
+            renderer.ways_3d.no_room = Some((sizes[0], ways[..failing].to_vec()));
+            let mut seen = [const { Vec::new() }; 2];
+            for frame in 0..12 {
+                let i = frame % 2;
+                let (width, height) = sizes[i];
+                others[i].refresh();
+                tree.draw_scene(
+                    textures[i],
+                    &mut others[i],
+                    view(width as f32, height as f32),
+                );
+                picture(&mut renderer, &mut tree);
+                seen[i].push(depth(&renderer, (sizes[i], Msaa::X4)));
+            }
+            for (i, seen) in seen.iter().enumerate() {
+                assert!(seen.iter().all(|depth| *depth == seen[0]), "{failing}");
+                let is_there = i == 1 || failing < ways.len();
+                assert_eq!(seen[0].is_some(), is_there);
+            }
+            // Not even when they were not drawn for long.
+            for frame in 0..3 * ways::KEPT_FRAMES {
+                if frame % (ways::KEPT_FRAMES + 20) == 0 {
+                    tree.draw_scene(textures[0], &mut others[0], view(30.0, 30.0));
+                }
+                picture(&mut renderer, &mut tree);
+            }
+            assert_eq!(warnings(), failing);
+            let errors = renderer.take_errors().len();
+            assert_eq!(errors, usize::from(failing == ways.len()));
+        }
     }
 
     /// Graphics memory is not kept for what is gone.
