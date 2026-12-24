@@ -1,0 +1,163 @@
+//! Materials of 3D meshes: `StandardMaterial3D`, and the registry that keeps
+//! them.
+
+use glam::Vec3;
+
+use crate::resources_3d::Registry;
+use crate::{Color, TextureId};
+
+/// Identifies a material in [`Materials3D`]. [`Material3DId::NONE`] is the
+/// default material, white and lit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Material3DId(pub u32);
+
+impl Material3DId {
+    pub const NONE: Material3DId = Material3DId(0);
+}
+
+/// Whether light counts for a [`StandardMaterial3D`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ShadingMode {
+    /// It has its color, whatever light there is.
+    Unshaded,
+    #[default]
+    PerPixel,
+}
+
+/// What the alpha of a [`StandardMaterial3D`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Transparency {
+    /// Nothing.
+    #[default]
+    Disabled,
+    /// What is behind shines through. These are drawn after all others, the
+    /// farthest first: whole surfaces are sorted, by the middle of their box, so
+    /// two that go through each other may look wrong.
+    Alpha,
+}
+
+/// Which side of a triangle is not drawn. (`CullMode` is that of 2D shadows.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CullMode3D {
+    /// The inside of a closed mesh.
+    #[default]
+    Back,
+    Front,
+    /// Both sides are drawn, and lit from the side that is seen.
+    Disabled,
+}
+
+/// How a texture looks in 3D when its pixels are larger or smaller than those of
+/// the screen. Names as in Godot.
+///
+/// There are no mipmaps yet: `NearestWithMipmaps` looks like `Nearest`, and
+/// `LinearWithMipmaps` like `Linear`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TextureFilter3D {
+    /// Crisp pixels.
+    Nearest,
+    Linear,
+    NearestWithMipmaps,
+    #[default]
+    LinearWithMipmaps,
+}
+
+/// How the surface of a mesh looks. Defaults match Godot.
+///
+/// ```
+/// use rge_core::prelude::*;
+/// let mut tree = SceneTree::new();
+/// let brick = tree.materials_3d.add(StandardMaterial3D {
+///     albedo_color: Color::hex(0xaa5544),
+///     ..Default::default()
+/// });
+/// let wall = tree.meshes.add(BoxMesh {
+///     size: vec3(4.0, 3.0, 0.2),
+///     material: brick,
+///     ..Default::default()
+/// });
+/// # assert!(tree.meshes.get(wall).is_some());
+/// ```
+///
+/// Later versions add fields: end with `..Default::default()`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StandardMaterial3D {
+    /// Its alpha only counts with a `transparency`.
+    pub albedo_color: Color,
+    /// Multiplied with `albedo_color`. It repeats beyond its edges, as with
+    /// Godot's `texture_repeat`.
+    pub albedo_texture: TextureId,
+    pub shading_mode: ShadingMode,
+    pub transparency: Transparency,
+    pub cull_mode: CullMode3D,
+    /// Only this decides in 3D: whether the texture is `pixelated` counts in 2D.
+    pub texture_filter: TextureFilter3D,
+    /// The UV of the mesh is multiplied with this first. `z` does nothing yet.
+    pub uv1_scale: Vec3,
+    /// Then this is added.
+    pub uv1_offset: Vec3,
+    /// Multiplies with the colors of the vertices, too.
+    pub vertex_color_use_as_albedo: bool,
+}
+
+impl Default for StandardMaterial3D {
+    fn default() -> Self {
+        Self {
+            albedo_color: Color::WHITE,
+            albedo_texture: TextureId::WHITE,
+            shading_mode: ShadingMode::PerPixel,
+            transparency: Transparency::Disabled,
+            cull_mode: CullMode3D::Back,
+            texture_filter: TextureFilter3D::LinearWithMipmaps,
+            uv1_scale: Vec3::ONE,
+            uv1_offset: Vec3::ZERO,
+            vertex_color_use_as_albedo: false,
+        }
+    }
+}
+
+/// The 3D materials of a scene tree ([`SceneTree::materials_3d`]).
+///
+/// Whoever has the id of a material uses the same one: a change shows on all
+/// meshes with it. Nothing counts who does, so one that is no longer needed
+/// stays until it is removed.
+///
+/// [`SceneTree::materials_3d`]: crate::SceneTree::materials_3d
+#[derive(Debug, Default)]
+pub struct Materials3D {
+    pub(crate) all: Registry<StandardMaterial3D>,
+}
+
+impl Materials3D {
+    /// Ids are never given twice.
+    pub fn add(&mut self, material: StandardMaterial3D) -> Material3DId {
+        Material3DId(self.all.add(material))
+    }
+
+    pub fn get(&self, id: Material3DId) -> Option<&StandardMaterial3D> {
+        self.all.get(id.0).map(|e| &e.value)
+    }
+
+    /// To change it, for all that use it.
+    pub fn get_mut(&mut self, id: Material3DId) -> Option<&mut StandardMaterial3D> {
+        self.all.get_mut(id.0)
+    }
+
+    /// A copy with its own id, to change it for one node only.
+    /// [`Material3DId::NONE`] for an unknown id.
+    pub fn duplicate(&mut self, id: Material3DId) -> Material3DId {
+        match self.get(id).cloned() {
+            Some(material) => self.add(material),
+            None => Material3DId::NONE,
+        }
+    }
+
+    /// What uses it shows its next material: that of the mesh, or the default
+    /// one. Returns whether there was one.
+    pub fn remove(&mut self, id: Material3DId) -> bool {
+        self.all.remove(id.0)
+    }
+}

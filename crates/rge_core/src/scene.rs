@@ -116,6 +116,10 @@ pub struct SceneTree {
     pub fonts: Fonts,
     /// Shaders and materials (Godot's `CanvasItemMaterial` / `ShaderMaterial`).
     pub materials: crate::Materials,
+    /// What `MeshInstance3D` nodes show (Godot's `Mesh` resources).
+    pub meshes: crate::Meshes,
+    /// How the surfaces of meshes look (Godot's `StandardMaterial3D`).
+    pub materials_3d: crate::Materials3D,
     /// Themes for controls (see [`crate::Theme`]).
     pub themes: crate::Themes,
     /// The navigation map built from `NavigationRegion2D` nodes.
@@ -260,6 +264,8 @@ impl SceneTree {
             textures: Textures::default(),
             fonts: Fonts::default(),
             materials: crate::Materials::default(),
+            meshes: crate::Meshes::default(),
+            materials_3d: crate::Materials3D::default(),
             themes: crate::Themes::default(),
             navigation: crate::NavigationServer::default(),
             default_theme: None,

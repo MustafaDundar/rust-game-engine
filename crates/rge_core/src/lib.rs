@@ -44,7 +44,9 @@ mod joints;
 mod lights;
 mod lists;
 mod material;
+mod material_3d;
 mod math;
+mod mesh;
 mod msdf;
 mod names;
 mod navigation;
@@ -55,9 +57,11 @@ mod order;
 mod particles;
 mod pass;
 mod physics;
+mod primitives;
 mod properties_3d;
 mod raycast;
 mod render_list;
+mod resources_3d;
 mod rich_text;
 pub mod rigid;
 mod scene;
@@ -130,7 +134,15 @@ pub use material::{
     BlendMode, LightMode, Material, MaterialId, Materials, RenderMaterials, Shader, ShaderId,
     ShaderUniform, ShaderValue, UniformType,
 };
+pub use material_3d::{
+    CullMode3D, Material3DId, Materials3D, ShadingMode, StandardMaterial3D, TextureFilter3D,
+    Transparency,
+};
 pub use math::{Color, Rect2, Transform2D};
+pub use mesh::{
+    Aabb, ArrayMesh, BoxMesh, CapsuleMesh, CylinderMesh, Mesh, MeshData, MeshId, MeshSurface,
+    Meshes, PlaneMesh, PlaneOrientation, SphereMesh, SurfaceData,
+};
 pub use msdf::{MSDF_PIXEL_RANGE, MSDF_SIZE};
 pub use navigation::{
     NavigationAgent, NavigationObstacle, NavigationPolygon, NavigationRegion, NavigationServer,
@@ -182,13 +194,15 @@ pub use watch::FileWatcher;
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Affine3, Animation, AnimationNode, AnimationPlayer, AnimationTree, BlendSpace1D,
-        BlendSpace2D, BlendTree, Camera, Camera3D, CameraView3D, Color, ConfigFile, ContentScale,
-        Ctx, CullMode, Curve2D, Ease, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign, IVec2,
-        Input, KeepAspect, Key, LineCap, LineJoint, LoopMode, Mat4, MouseButton, Node, NodeId,
-        NodeKind, OneShot, OneShotRequest, Projection, Quat, RayHit, RayQuery, Rect2, ScaleMode,
-        SceneTree, Script, Shape2D, SoundId, StateMachine, StateMachineTransition, StretchAspect,
-        StretchMode, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D, Transform3D,
-        Variant, Vec2, Vec3, ivec2, synth, vec2, vec3,
+        Affine3, Animation, AnimationNode, AnimationPlayer, AnimationTree, ArrayMesh, BlendSpace1D,
+        BlendSpace2D, BlendTree, BoxMesh, Camera, Camera3D, CameraView3D, CapsuleMesh, Color,
+        ConfigFile, ContentScale, Ctx, CullMode, Curve2D, CylinderMesh, Ease, EulerRot, FontId,
+        GamepadAxis, GamepadButton, HAlign, IVec2, Input, KeepAspect, Key, LineCap, LineJoint,
+        LoopMode, Mat4, Material3DId, Mesh, MeshId, MeshSurface, MouseButton, Node, NodeId,
+        NodeKind, OneShot, OneShotRequest, PlaneMesh, Projection, Quat, RayHit, RayQuery, Rect2,
+        ScaleMode, SceneTree, Script, Shape2D, SoundId, SphereMesh, StandardMaterial3D,
+        StateMachine, StateMachineTransition, StretchAspect, StretchMode, TextureId, TouchPhase,
+        TouchVisibility, Trans, Transform2D, Transform3D, Variant, Vec2, Vec3, ivec2, synth, vec2,
+        vec3,
     };
 }
