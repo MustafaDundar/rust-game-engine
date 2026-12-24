@@ -123,6 +123,15 @@ pub struct SceneTree {
     /// Draws nothing 3D, whatever cameras there are (Godot's
     /// `Viewport.disable_3d`).
     pub disable_3d: bool,
+    /// Smooth edges in 3D (Godot's `Viewport.msaa_3d`, which is off there). It
+    /// can change at any time. A picture of [`Self::draw_scene`] has that of its
+    /// own tree.
+    ///
+    /// What is 2D and the inside of textures are not smoothed, and the edges of
+    /// things much brighter than white stay hard. It costs graphics memory (up
+    /// to 56 bytes in place of 12 for each pixel) and time, most of all on
+    /// phones: `Msaa::Disabled` is the first thing to try where a game is slow.
+    pub msaa_3d: crate::Msaa,
     pub(crate) drawn_3d: crate::render_3d::Drawn3D,
     /// The meshes and 3D materials that instances of the same file share.
     #[cfg(feature = "scene")]
@@ -274,6 +283,7 @@ impl SceneTree {
             meshes: crate::Meshes::default(),
             materials_3d: crate::Materials3D::default(),
             disable_3d: false,
+            msaa_3d: Default::default(),
             drawn_3d: Default::default(),
             #[cfg(feature = "scene")]
             resources_of_files: Default::default(),
