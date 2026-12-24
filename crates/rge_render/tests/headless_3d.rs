@@ -271,6 +271,26 @@ fn light_from_all_sides() {
     assert_near(by_sky, [0x33, 0x66, 0x99], "lit by the background");
 }
 
+/// A model in millimetres is lit like one in metres.
+#[test]
+fn a_small_scale_makes_nothing_darker() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for scale in [1000.0, 1.0, 0.1, 0.001, 1e-5] {
+        let mut tree = scene();
+        let mesh = tree.meshes.add(BoxMesh {
+            size: Vec3::splat(1.0 / scale),
+            ..Default::default()
+        });
+        let node = Node::mesh_instance_3d("Box", mesh);
+        add(&mut tree, node.with_scale_3d(Vec3::splat(scale)));
+        add(&mut tree, sun(0.5));
+        let what = format!("scale {scale}");
+        assert_near(middle(&mut renderer, &mut tree), [188; 3], &what);
+    }
+}
+
 #[test]
 fn normals_of_an_uneven_scale() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
@@ -402,6 +422,85 @@ fn transparent_ones_are_blended_from_back_to_front() {
     let node = square(&mut tree, unshaded(RED.with_alpha(0.2)));
     add(&mut tree, node);
     assert_near(middle(&mut renderer, &mut tree), [255, 0, 0], "opaque");
+}
+
+/// A tint: the same mesh at the same place once more, with a glass material.
+#[test]
+fn glass_shows_on_what_is_at_the_same_place() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let transform = Transform3D {
+        position: vec3(0.1, -0.1, 0.3),
+        scale: vec3(1.1, 0.9, 1.3),
+        ..turned(Quat::from_euler(EulerRot::XYZ, 0.4, 0.7, 0.2))
+    };
+    for glass_first in [false, true] {
+        let mut tree = scene();
+        let node = cube(&mut tree, unshaded(Color::WHITE));
+        let model = add(&mut tree, node);
+        let mesh = tree.mesh_instance_3d(model).unwrap().mesh;
+        let glass = tree.materials_3d.add(StandardMaterial3D {
+            transparency: Transparency::Alpha,
+            ..unshaded(RED.with_alpha(0.5))
+        });
+        let tint = Node::mesh_instance_3d("Tint", mesh).with_material_override(glass);
+        let tint = add(&mut tree, tint);
+        if glass_first {
+            tree.move_child(tint, 0);
+        }
+        tree.set_transform_3d(model, transform);
+        tree.set_transform_3d(tint, transform);
+        let image = draw(&mut renderer, &mut tree);
+        assert_near(pixel(&image, 50, 50), [255, 188, 188], "half red");
+        assert_eq!(count(&image, [255; 3]), 0, "all of it");
+    }
+}
+
+/// Cut-out pictures and soft edges.
+#[test]
+fn alpha_is_that_of_the_color_the_texture_and_the_vertices() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let half = tree
+        .textures
+        .create_rgba(1, 1, vec![255, 255, 255, 128], true);
+    let corner = |x: f32, y: f32| vec3(x, y, 0.0);
+    let mesh = tree.meshes.add(ArrayMesh::new(vec![MeshSurface {
+        vertices: vec![corner(-1.0, -1.0), corner(0.0, 1.0), corner(1.0, -1.0)],
+        colors: vec![Color::WHITE.with_alpha(0.5); 3],
+        ..Default::default()
+    }]));
+    let id = add(&mut tree, Node::mesh_instance_3d("Mesh", mesh));
+    // White over black: 188 for a half of it, 137 for a quarter, 99 for an
+    // eighth.
+    for (color_alpha, texture, by_vertex, value) in [
+        (1.0, TextureId::WHITE, false, 255),
+        (0.5, TextureId::WHITE, false, 188),
+        (1.0, half, false, 188),
+        (1.0, TextureId::WHITE, true, 188),
+        (0.5, half, false, 137),
+        (1.0, half, true, 137),
+        (0.5, half, true, 99),
+    ] {
+        for transparency in [Transparency::Alpha, Transparency::Disabled] {
+            let material = tree.materials_3d.add(StandardMaterial3D {
+                albedo_texture: texture,
+                transparency,
+                vertex_color_use_as_albedo: by_vertex,
+                ..unshaded(Color::WHITE.with_alpha(color_alpha))
+            });
+            tree.mesh_instance_3d_mut(id).unwrap().material_override = material;
+            let value = match transparency {
+                Transparency::Alpha => value,
+                _ => 255,
+            };
+            let what = format!("{transparency:?}, {color_alpha}, {texture:?}, {by_vertex}");
+            assert_near(middle(&mut renderer, &mut tree), [value; 3], &what);
+        }
+    }
 }
 
 #[test]

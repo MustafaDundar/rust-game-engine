@@ -195,6 +195,12 @@ impl Pipelines3D {
         look: Look,
         format: wgpu::TextureFormat,
     ) -> wgpu::RenderPipeline {
+        // Transparent ones hide nothing, but what is in front hides them. What is
+        // at the same place does not: a tint over a model has its mesh.
+        let compare = match look.is_transparent {
+            true => wgpu::CompareFunction::LessEqual,
+            false => wgpu::CompareFunction::Less,
+        };
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("rge mesh pipeline"),
             layout: Some(&self.mesh_layout),
@@ -211,8 +217,7 @@ impl Pipelines3D {
                 cull_mode: look.culled,
                 ..Default::default()
             },
-            // Transparent ones hide nothing, but what is in front hides them.
-            depth_stencil: Some(depth(!look.is_transparent, wgpu::CompareFunction::Less)),
+            depth_stencil: Some(depth(!look.is_transparent, compare)),
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &self.module,
