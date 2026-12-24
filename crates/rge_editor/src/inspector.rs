@@ -5,6 +5,7 @@
 //! what cannot be used stays in its field, marked red, and the scene is as it
 //! was.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -60,7 +61,8 @@ struct Spec {
     widget: Widget,
     /// The text in the file.
     value: Option<String>,
-    default: Option<&'static str>,
+    /// What it is without the field, if that is known.
+    default: Option<Cow<'static, str>>,
     /// Writes values that are the default, too: an instance has others.
     explicit: bool,
 }
@@ -272,7 +274,8 @@ fn read(spec: &Spec, typed: &[String]) -> Result<Option<String>, String> {
         Widget::Numbers { .. } | Widget::Color | Widget::File(_) | Widget::Ron if empty => Ok(None),
         Widget::Numbers { parts, whole } => {
             // Parts that were not given are as they are without the field.
-            let default = spec.default.and_then(numbers).unwrap_or_default();
+            let default = spec.default.as_deref().and_then(numbers);
+            let default = default.unwrap_or_default();
             let mut all = Vec::new();
             for (i, text) in typed.iter().enumerate() {
                 all.push(match text.trim().is_empty() {
@@ -298,7 +301,7 @@ fn read(spec: &Spec, typed: &[String]) -> Result<Option<String>, String> {
         }
         Widget::File(_) => Ok(Some(quote(first.trim()))),
         Widget::Text | Widget::LongText => {
-            let plain = matches!(spec.default, None | Some("\"\""));
+            let plain = matches!(spec.default.as_deref(), None | Some("\"\""));
             let old = spec.value.as_deref().and_then(unquote);
             let text = with_line_breaks(first.to_owned(), &old.unwrap_or_default());
             Ok((!(text.is_empty() && plain)).then(|| quote(&text)))
@@ -330,18 +333,22 @@ fn value(node: &NodeText, field: &str) -> Option<String> {
 }
 
 /// The rows for the `properties` of a 3D node.
-fn specs_3d(node: &NodeText, node_type: &NodeType3D, explicit: bool) -> Vec<Spec> {
+///
+/// What an instance has without them is in its own file.
+fn specs_3d(node: &NodeText, node_type: &NodeType3D, instances: &Instances) -> Vec<Spec> {
+    let explicit = node.desc().instance.is_some();
+    let of_file = |name: &str| instances.property(node, name).filter(|_| explicit);
     let has = |name: &str| node.entry("properties", name).is_some();
     let in_files = node_type.properties.iter().filter(|p| p.in_files);
     let row = |p: &Property3D| {
         let value = node.entry("properties", p.name).map(str::to_owned);
         // The angles are not the default if there is a quaternion.
         let turned = match p.name {
-            "quaternion" => has("rotation_degrees"),
-            "rotation_degrees" => has("quaternion"),
+            "quaternion" => has("rotation_degrees") || of_file("rotation_degrees").is_some(),
+            "rotation_degrees" => has("quaternion") || of_file("quaternion").is_some(),
             _ => false,
         };
-        let flag = p.kind == Property3DKind::Bool;
+        let default = of_file(p.name).map_or(Cow::Borrowed(p.default), Cow::Owned);
         Spec {
             section: match explicit {
                 true => CHANGES.to_owned(),
@@ -350,7 +357,7 @@ fn specs_3d(node: &NodeText, node_type: &NodeType3D, explicit: bool) -> Vec<Spec
             name: format!("{PROPERTIES}{}", p.name),
             widget: widget_3d(p.kind, value.as_deref()),
             value,
-            default: ((!explicit || flag) && !turned).then_some(p.default),
+            default: (!turned).then_some(default),
             explicit,
         }
     };
@@ -374,7 +381,7 @@ fn specs(node: &NodeText, instances: &Instances) -> Vec<Spec> {
     }];
     let explicit = desc.instance.is_some();
     let type_3d = instances.type_of(node).and_then(|t| node_type_3d(&t));
-    let mut rows_3d = type_3d.map_or(Vec::new(), |t| specs_3d(node, t, explicit));
+    let mut rows_3d = type_3d.map_or(Vec::new(), |t| specs_3d(node, t, instances));
     if !explicit {
         out.append(&mut rows_3d);
     }
@@ -387,7 +394,10 @@ fn specs(node: &NodeText, instances: &Instances) -> Vec<Spec> {
             widget: widget(info.kind, value.as_deref()),
             value,
             // What an instance has without the field is in its own file.
-            default: info.default.filter(|_| !explicit || flag),
+            default: info
+                .default
+                .filter(|_| !explicit || flag)
+                .map(Cow::Borrowed),
             explicit,
         }
     };
@@ -688,7 +698,7 @@ impl Inspector {
             return;
         }
         row.error = None;
-        let value = row.spec.value.as_deref().or(row.spec.default);
+        let value = row.spec.value.as_deref().or(row.spec.default.as_deref());
         row.texts = texts(&row.spec.widget, value)
             .or_else(|| texts(&row.spec.widget, None))
             .unwrap_or_default();
@@ -1289,7 +1299,7 @@ impl Editor {
         };
         if let Some(value) = value {
             // The default need not be in the file.
-            let default = spec.default.filter(|_| !spec.explicit);
+            let default = spec.default.as_deref().filter(|_| !spec.explicit);
             let value = value.filter(|v| Some(&**v) != default);
             if let Err(text) = self.set_row(ctx, i, value) {
                 self.inspector.rows[i].error = Some(text.clone());
@@ -1318,7 +1328,7 @@ mod tests {
             name: "x".to_owned(),
             widget: widget(kind, value),
             value: value.map(str::to_owned),
-            default,
+            default: default.map(Cow::Borrowed),
             explicit: false,
         }
     }
@@ -1380,6 +1390,45 @@ mod tests {
         assert_eq!(typed(&text, &[""]), Ok(None));
         let text = spec(PropertyKind::Text, None, Some("\"Master\""));
         assert_eq!(typed(&text, &[""]), Ok(Some("\"\"".into())));
+    }
+
+    /// An instance shows what its file says, through other instances too.
+    #[test]
+    fn instances_show_the_values_of_their_file() {
+        let folder = std::env::temp_dir().join(format!("rge_inspector_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).expect(name);
+        write(
+            "eye.ron",
+            r#"(name: "Eye", type: "Camera3D",
+                properties: {"current": true, "scale": (2, 3, 4), "quaternion": (0, 1, 0, 0)})"#,
+        );
+        write(
+            "more.ron",
+            r#"(instance: "eye.ron",
+                properties: {"rotation_degrees": (1, 2, 3), "fov": 50, "near": 0.1})"#,
+        );
+        let text = r#"(name: "A", instance: "more.ron", properties: {"fov": 60})"#;
+        let document = from_text(text).expect("a scene");
+        let specs = specs(document.scene().root(), &Instances::new(&folder));
+        let _ = std::fs::remove_dir_all(&folder);
+        let find = |name: &str| {
+            let name = format!("{PROPERTIES}{name}");
+            specs.iter().find(|s| s.name == name).expect("a row")
+        };
+        let shown = |name: &str| {
+            let s = find(name);
+            texts(&s.widget, s.value.as_deref().or(s.default.as_deref())).expect("fits")
+        };
+        assert_eq!(shown("current"), ["true"]);
+        assert_eq!(shown("scale"), ["2", "3", "4"]);
+        assert_eq!(shown("rotation_degrees"), ["1", "2", "3"]);
+        assert_eq!(shown("quaternion"), [""; 4]);
+        assert_eq!(shown("near"), ["0.1"]);
+        assert_eq!(shown("fov"), ["60"]);
+        assert_eq!(shown("position"), ["0", "0", "0"]);
+        let typed = typed(find("scale"), &["4", "", ""]);
+        assert_eq!(typed, Ok(Some("(4, 3, 4)".to_owned())));
     }
 
     #[test]

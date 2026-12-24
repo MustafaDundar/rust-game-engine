@@ -304,11 +304,13 @@ impl Document {
             notes,
             ..
         } = work;
-        if scene.print() == old.print() {
+        let mut text = scene.print();
+        if text == old.print() {
             return Ok(notes);
         }
-        raise_format(&mut scene)?;
-        let text = scene.print();
+        if raise_format(&mut scene)? {
+            text = scene.print();
+        }
         if structure {
             let read = read_scene(&text).map_err(|e| {
                 format!(
@@ -346,14 +348,15 @@ impl Document {
 }
 
 /// Gives the scene the version of the format that its nodes need, unless it has a
-/// higher one.
-fn raise_format(scene: &mut SceneText) -> Result<(), String> {
+/// higher one. Returns whether that changed it.
+fn raise_format(scene: &mut SceneText) -> Result<bool, String> {
     let needed = scene.nodes().filter_map(|n| n.desc().needed_format()).max();
     let root = scene.root();
-    if let Some(needed) = needed.filter(|_| needed > root.desc().format) {
-        scene.set_field(root.uid(), "format", Some(&needed.to_string()))?;
-    }
-    Ok(())
+    let Some(needed) = needed.filter(|_| needed > root.desc().format) else {
+        return Ok(false);
+    };
+    scene.set_field(root.uid(), "format", Some(&needed.to_string()))?;
+    Ok(true)
 }
 
 /// Whether two descriptions are the same. `NaN` is the same as `NaN`.
@@ -408,6 +411,13 @@ impl Work<'_> {
     }
 
     fn set(&mut self, changes: Vec<FieldChange>) -> Done {
+        // Nodes that become others, as they are now.
+        let mut others = Vec::new();
+        for c in &changes {
+            if matches!(&*c.field, "type" | "instance") {
+                others.push(self.node(c.node)?);
+            }
+        }
         for c in changes {
             let node = self.node(c.node)?;
             let error = |message: String| EditError {
@@ -434,9 +444,9 @@ impl Work<'_> {
                 {
                     return Err(error("cannot be changed on an instanced scene".to_owned()));
                 }
-                if self.instances.is_3d(&node) == Some(true)
+                if PLACE_2D.contains(&&*c.field)
+                    && self.instances.is_3d(&node) == Some(true)
                     && !has_field(&node, &c.field, &self.instances)
-                    && PLACE_2D.contains(&&*c.field)
                 {
                     let name = self.instances.type_of(&node).unwrap_or_default();
                     return Err(error(format!("is for 2D nodes, and this is a {name}")));
@@ -448,6 +458,16 @@ impl Work<'_> {
             }
             let set = self.scene.set_field(c.node, &c.field, value.as_deref());
             set.map_err(|e| error(without_position(&e).to_owned()))?;
+        }
+        // Not if the file had such a mistake before.
+        for old in others {
+            if check_fit(&old, &self.instances).is_ok() {
+                let node = self.node(old.uid())?;
+                check_fit(&node, &self.instances).map_err(|e| EditError {
+                    node: Some(old.uid()),
+                    ..e
+                })?;
+            }
         }
         Ok(())
     }
@@ -614,7 +634,7 @@ impl Work<'_> {
             self.scene.insert(parent, index + i, piece)?;
             self.selection.push(uid);
             let node = self.node(uid)?;
-            check_new(&node)?;
+            check_new(&node, &self.instances)?;
             let desc = node.desc();
             let file = desc.instance.as_ref().map(Path::new);
             let name = match (&*desc.name, file.and_then(Path::file_stem)) {
@@ -730,7 +750,7 @@ fn check_property(type_name: &str, name: &str, value: &str) -> Result<Option<Str
 
 /// Checks an added node and those inside of it. Numbers that nobody could type
 /// here may have come from a file, where the engine takes them.
-fn check_new(node: &NodeText) -> Done {
+fn check_new(node: &NodeText, instances: &Instances) -> Done {
     for field in node.field_names() {
         let value = node.field(field).unwrap_or_default();
         let info = node_type(type_name(node)).and_then(|t| t.property(field));
@@ -744,30 +764,48 @@ fn check_new(node: &NodeText) -> Done {
             })?;
         }
     }
-    // The engine does not load a 3D node with what it does not know.
-    let name = type_name(node);
-    if node.desc().instance.is_none() && node_type(name).is_some() {
-        let is_3d = node_type_3d(name).is_some();
-        let wrong = |field: String, message: String| EditError {
+    check_fit(node, instances)?;
+    node.children().try_for_each(|c| check_new(c, instances))
+}
+
+/// Whether the engine loads a node with what it has: a 3D node cannot have what
+/// is for 2D nodes or for other 3D nodes. An instance is what its root is.
+fn check_fit(node: &NodeText, instances: &Instances) -> Done {
+    let places = PLACE_2D.iter().find(|f| node.field(f).is_some());
+    let entries = node.entries("properties");
+    let wrong = |field: &str, message: String| {
+        Err(EditError {
             node: None,
-            field: Some(field),
+            field: Some(field.to_owned()),
             message,
-        };
-        let mut places = PLACE_2D.iter().filter(|f| node.field(f).is_some());
-        if let Some(field) = places.next().filter(|_| is_3d) {
-            let message = format!("is for 2D nodes, and this is a {name}");
-            return Err(wrong((*field).to_owned(), message));
+        })
+    };
+    let has = |name: &str| entries.iter().any(|(k, _)| k == name);
+    if has("quaternion") && has("rotation_degrees") {
+        let message = "is there beside quaternion: one of them is enough";
+        return wrong("properties/rotation_degrees", message.to_owned());
+    }
+    // The file of an instance is only read if that makes a difference.
+    if places.is_none() && entries.is_empty() && node.desc().instance.is_some() {
+        return Ok(());
+    }
+    let Some(is_3d) = instances.is_3d(node) else {
+        return Ok(());
+    };
+    let name = instances.type_of(node).unwrap_or_default();
+    if let Some(field) = places.filter(|_| is_3d) {
+        return wrong(field, format!("is for 2D nodes, and this is a {name}"));
+    }
+    for (key, value) in entries {
+        if !is_3d {
+            let message = format!("is for 3D nodes, and this is a {name}");
+            return wrong("properties", message);
         }
-        for (key, value) in node.entries("properties") {
-            if !is_3d {
-                let message = format!("is for 3D nodes, and this is a {name}");
-                return Err(wrong("properties".to_owned(), message));
-            }
-            check_property(name, &key, value)
-                .map_err(|m| wrong(format!("{PROPERTIES}{key}"), m))?;
+        if let Err(message) = check_property(&name, &key, value) {
+            return wrong(&format!("{PROPERTIES}{key}"), message);
         }
     }
-    node.children().try_for_each(|c| check_new(c))
+    Ok(())
 }
 
 fn unquoted_type_exists(value: &str) -> bool {

@@ -1450,6 +1450,14 @@ fn numbers_of_3d_nodes_are_edited_at_the_right() {
     w.retype("8");
     w.key(Key::Enter);
     assert_eq!(entry(&mut w, &[2], "position").unwrap(), "(8, 0, 0)");
+    // What is not typed is as its file says.
+    let scale = w.editor().inspector().field("properties/scale").unwrap()[1];
+    assert_eq!(w.tree.line_edit_text(scale), Some("0.5"));
+    let at = w.field("properties/scale", 0);
+    w.click(at);
+    w.retype("4");
+    w.key(Key::Enter);
+    assert_eq!(entry(&mut w, &[2], "scale").unwrap(), "(4, 0.5, 0.5)");
 
     w.save();
     let saved = read(&path);
