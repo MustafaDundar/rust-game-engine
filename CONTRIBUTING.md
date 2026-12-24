@@ -50,7 +50,7 @@ cargo test --workspace
   `web-golden-differences` artifact).
   Another driver puts edges on other pixels, so give textures there soft contrast.
 - `NAME.simple.png` is how a 3D scene looks on a GPU without float targets, where that is not the same as
-  `NAME.png`: only light brighter than white may differ, at edges and behind glass. The other scenes
+  `NAME.png`: only light brighter than white may differ, at edges, on glass and behind it. The other scenes
   must look alike both ways. The tests in `headless_3d.rs` run both ways too: add new ones to the list at
   its top.
 - Claims about speed need numbers: see [docs/benchmarks.md](docs/benchmarks.md).

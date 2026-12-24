@@ -1344,7 +1344,8 @@ without. Choose that for a texture that you replace in each frame with `update_r
 its mipmaps would be made again each time.
 
 **Bright light**: what is brighter than white is cut off, as in Godot, until the `WorldEnvironment` has a
-`tonemap_mode`. This one line turns soft highlights on:
+`tonemap_mode`. Glass is blended before that, so the brighter its light, the more it covers. This one line turns
+soft highlights on:
 
 ```rust
 let environment = Environment { tonemap_mode: ToneMapper::Agx, ..Default::default() };
@@ -1364,13 +1365,15 @@ tree.msaa_3d = Msaa::Disabled;
 ```
 
 They need graphics memory: up to 56 bytes for each pixel of the window instead of 12, which is 116 MB instead of
-25 at 1920 x 1080. Phones may keep most of it in the memory of their tiles. Press M in the `meshes_3d` example
-to compare. The edges of things much brighter than white stay hard, as in Godot.
+25 at 1920 x 1080. Apps on phones may keep most of it in the memory of their tiles. Games in a browser cannot:
+there it always needs all of it. Press M in the `meshes_3d` example to compare. The edges of things much brighter
+than white stay hard, as in Godot.
 
 > **On a GPU or browser without float targets** 3D is drawn in a simpler way by itself, and the log says
-> `3D: simple (no float target)`. Colors are the same, with two exceptions: glass in front of things brighter than
-> white looks darker, and with a `tonemap_mode` glass is blended a bit differently. Edges of very bright things
-> are smooth there.
+> `3D: simple (no float target)`. Colors are the same, but not those of glass where light is brighter than white:
+> it is cut off before the glass is blended, so glass looks darker if it is lit that brightly itself (a sun and
+> some ambient light on white glass are enough) or if such things are behind it. With a `tonemap_mode` all glass is
+> blended a bit differently. Edges of very bright things are smooth there.
 
 Nodes are moved with methods of their own:
 
@@ -1605,9 +1608,9 @@ Desteklenenler:
   - Ağlar ve materyaller **paylaşılır**: aynı sahne dosyasının kopyaları da aynı materyali kullanır, birinde yapılan değişiklik hepsinde görünür. Tek bir düğüm için `duplicate` ile kopya alın; bölüm değişince kullanılmayanları `remove_unused_resources_3d()` siler
   - Aynı ağı ve aynı materyali kullanan bütün düğümler, ağın her yüzeyi (surface) için tek çizim çağrısıyla (draw call) çizilir (eksi ölçekle aynalananlar ayrı çizilir), kameranın görmediği ağlar atlanır: 1.000 kasa için tek ağ ve tek materyal yeter
   - 3B'deki resimlerin küçük kopyaları (mipmap) kendiliğinden hazırlanır, uzaktaki yüzeyler titreşmez; bunlar üçte bir oranında daha fazla bellek ister, 2B'yi etkilemez. Her karede `update_rgba` ile değişen bir resim (örneğin video) için materyalde `TextureFilter3D::Linear` seçin, yoksa kopyalar her seferinde yeniden hazırlanır
-  - 3B'nin kenarları yumuşaktır (4 örnekli MSAA). `tree.msaa_3d = Msaa::Disabled;` satırı bunu kapatır: zayıf telefonlarda daha hızlıdır ve daha az bellek ister (1920 x 1080'de 116 MB yerine 25 MB). `meshes_3d` örneğinde M tuşuyla karşılaştırın
+  - 3B'nin kenarları yumuşaktır (4 örnekli MSAA). `tree.msaa_3d = Msaa::Disabled;` satırı bunu kapatır: zayıf telefonlarda daha hızlıdır ve daha az bellek ister (1920 x 1080'de 116 MB yerine 25 MB; telefon uygulamalarında bunun çoğu ekran kartının kendi küçük belleğinde kalabilir, tarayıcıda kalamaz). `meshes_3d` örneğinde M tuşuyla karşılaştırın
   - Beyazdan parlak ışık, Godot'daki gibi, düz beyaz olarak kesilir. Yumuşak parlaklık için tek satır yeter: `Environment { tonemap_mode: ToneMapper::Agx, ..Default::default() }`. `Filmic`, `Aces` ve `Reinhardt` için `tonemap_white` değerini 6 ya da daha büyük yapın. 2B'nin renkleri değişmez
-  - Float hedefi olmayan ekran kartlarında ve tarayıcılarda 3B kendiliğinden daha basit bir yolla çizilir; renkler aynıdır, yalnızca beyazdan parlak şeylerin önündeki cam daha koyu görünür, `tonemap_mode` seçiliyken de cam biraz farklı karışır
+  - Float hedefi olmayan ekran kartlarında ve tarayıcılarda 3B kendiliğinden daha basit bir yolla çizilir; renkler aynıdır, yalnızca cam farklıdır: kendisi beyazdan parlak aydınlanıyorsa (beyaz cama güneş ve biraz ortam ışığı yeter) ya da arkasında beyazdan parlak bir şey varsa daha koyu görünür, `tonemap_mode` seçiliyken de cam biraz farklı karışır
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır

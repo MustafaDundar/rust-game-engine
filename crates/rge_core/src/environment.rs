@@ -67,9 +67,10 @@ pub enum AmbientLightSource {
 /// brighter than white (Godot's `Environment.ToneMapper`). For everything 3D,
 /// also the background, never for 2D.
 ///
-/// What is brighter than the `tonemap_white` of the [`Environment`] is white.
-/// With the default of 1 all but `Agx` still cut highlights off there: **use 6
-/// or more for soft ones**.
+/// For `Reinhardt`, `Filmic` and `Aces` the `tonemap_white` of the
+/// [`Environment`] is the light that becomes white. With its default of 1 they
+/// still cut highlights off: **use 6 or more for soft ones**. It does nothing for
+/// `Linear` and `Agx`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ToneMapper {
