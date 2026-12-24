@@ -1427,12 +1427,9 @@ impl Renderer {
         let Some(surface) = &self.surface else {
             return;
         };
-        let frame = match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                surface.configure(&self.device, &self.config);
-                frame
-            }
+        let (frame, suboptimal) = match surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 surface.configure(&self.device, &self.config);
                 return;
@@ -1445,6 +1442,10 @@ impl Renderer {
         };
         let readback = self.draw_frame(list, &frame.texture, false);
         self.queue.present(frame);
+        // Not before: a frame that is still being drawn would be lost.
+        if let (true, Some(surface)) = (suboptimal, &self.surface) {
+            surface.configure(&self.device, &self.config);
+        }
         if let Some(readback) = readback {
             self.captured = self.read_frame(readback);
         }
