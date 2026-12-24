@@ -897,6 +897,13 @@ impl SceneText {
     }
 }
 
+/// Maps inside of each other with these keys, down to the value.
+fn new_map(path: &[&str], value: &str) -> String {
+    path.iter().rev().fold(value.to_owned(), |value, key| {
+        format!("{{{}: {value}}}", quote(key))
+    })
+}
+
 /// A map with texts as keys, taken apart as if it was a node with these fields.
 fn read_map(text: &str) -> Result<NodeText, String> {
     let mut parser = Parser {
@@ -1343,32 +1350,117 @@ impl SceneText {
         key: &str,
         value: Option<&str>,
     ) -> TextResult {
+        self.set_in_entry(node, field, &[key], value)
+    }
+
+    /// The same for an entry of a map inside of such a map, and so on: `path` has
+    /// the key of each. Maps on the way that are not there are made.
+    pub fn set_in_entry(
+        &mut self,
+        node: NodeUid,
+        field: &str,
+        path: &[&str],
+        value: Option<&str>,
+    ) -> TextResult {
         let there = self.node(node).ok_or("the node is not there any more")?;
         let Some(old) = there.field(field) else {
             let Some(value) = value else {
                 return Ok(());
             };
-            let map = format!("{{{}: {}}}", quote(key), single_value(value)?);
-            return self.set_field(node, field, Some(&map));
+            return self.set_field(node, field, Some(&new_map(path, single_value(value)?)));
         };
-        let mut map = read_map(old)?;
-        let place = |map: &NodeText| map.fields.iter().rposition(|f| *f.name == *key);
+        let value = value.map(single_value).transpose()?;
+        let value = value.map(|v| convert_breaks(v, self.format.line_break));
+        let new = self.set_in_map(old, path, value.as_deref(), self.new_line(node))?;
+        self.set_field(node, field, new.as_deref())
+    }
+
+    /// A map with the entry at `path` set or taken away. `None`: nothing is left
+    /// of it. `line` is a line break with the indentation of the field it is in.
+    fn set_in_map(
+        &self,
+        map: &str,
+        path: &[&str],
+        value: Option<&str>,
+        line: String,
+    ) -> TextResult<Option<String>> {
+        let [key, inside @ ..] = path else {
+            return Err("a key is missing".to_owned());
+        };
+        let mut map = read_map(map)?;
+        let place = |map: &NodeText| map.fields.iter().rposition(|f| *f.name == **key);
+        let line = line + if self.format.tabs { "\t" } else { "    " };
+        let value = match (inside, place(&map).map(|i| &map.fields[i].value), value) {
+            ([], _, value) => value.map(str::to_owned),
+            (_, Some(Value::Raw(old)), _) => self.set_in_map(old, inside, value, line.clone())?,
+            (_, _, value) => value.map(|v| new_map(inside, v)),
+        };
         if let Some(value) = value {
-            let value = convert_breaks(single_value(value)?, self.format.line_break);
-            let new_line = self.new_line(node) + if self.format.tabs { "\t" } else { "    " };
-            map.put(place(&map), key, &quote(key), &value, &new_line);
+            map.put(place(&map), key, &quote(key), &value, &line);
         } else {
             // It may be there twice.
             while let Some(i) = place(&map) {
                 if map.fields.len() == 1 {
-                    return self.set_field(node, field, None);
+                    return Ok(None);
                 }
                 map.take_out(i);
             }
         }
+        Ok(Some(self.print_map(&map)))
+    }
+
+    /// Adds entries with keys that are not there yet, each on a line of its own if
+    /// the field is new. Their values have no indentation.
+    pub(crate) fn add_entries(
+        &mut self,
+        node: NodeUid,
+        field: &str,
+        entries: &[(String, String)],
+    ) -> TextResult {
+        let end = self.new_line(node);
+        let line = format!("{end}{}", if self.format.tabs { "\t" } else { "    " });
+        let by = line.trim_start_matches(['\r', '\n']);
+        let there = self.node(node).is_some_and(|n| n.field(field).is_some());
+        let mut map = "{".to_owned();
+        for (key, value) in entries {
+            let value = crate::literal::indent(value, by);
+            let value = convert_breaks(&value, self.format.line_break);
+            match there {
+                true => self.set_in_entry(node, field, &[key], Some(&value))?,
+                false => map += &format!("{line}{}: {value},", quote(key)),
+            }
+        }
+        match there || entries.is_empty() {
+            true => Ok(()),
+            false => self.set_field(node, field, Some(&format!("{map}{end}}}"))),
+        }
+    }
+
+    fn print_map(&self, map: &NodeText) -> String {
         let mut p = Printer::new(self.format.line_break);
-        p.node(&map, &|_| false);
-        self.set_field(node, field, Some(&p.out))
+        p.node(map, &|_| false);
+        p.out
+    }
+
+    /// A map with another `"type"`, and only those other entries that `keeps`
+    /// says yes to. Its comments stay.
+    pub(crate) fn with_type(
+        &self,
+        map: &str,
+        name: &str,
+        keeps: impl Fn(&str, &str) -> bool,
+    ) -> TextResult<String> {
+        let mut map = read_map(map)?;
+        let goes = |f: &Field| match &f.value {
+            Value::Raw(value) => *f.name != *"type" && !keeps(&f.name, value),
+            Value::Children { .. } => false,
+        };
+        while let Some(i) = map.fields.iter().position(goes) {
+            map.take_out(i);
+        }
+        let place = map.fields.iter().rposition(|f| *f.name == *"type");
+        map.put(place, "type", &quote("type"), &quote(name), " ");
+        Ok(self.print_map(&map))
     }
 
     /// A line break with the indentation for a field on a line of its own.

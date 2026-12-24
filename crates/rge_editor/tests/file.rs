@@ -603,3 +603,63 @@ fn copied_nodes_keep_their_files() {
     let text = b.pasted(&copy.replace('\n', "\r\n")).expect("works").0;
     assert!(text.contains("\"../a/enemy.ron\""), "{text}");
 }
+
+const ROOM: &str = r##"(
+    format: 3,
+    name: "Room",
+    type: "Node3D",
+    resources: {
+        "wood": {"type": "StandardMaterial3D", "albedo_texture": "wood.png"}, // oak
+        "crate": {"type": "BoxMesh", "material": "#wood"},
+    },
+    children: [
+        (name: "A", type: "MeshInstance3D", properties: {"mesh": "#crate"}),
+        (name: "B", type: "MeshInstance3D", properties: {
+            "mesh": {"type": "BoxMesh", "material": {
+                "type": "StandardMaterial3D", "albedo_texture": "wood.png", // red
+            }},
+            "material_override": {"type": "StandardMaterial3D", "albedo_texture": "wood.png"},
+        }),
+        (name: "Wood", type: "Label", text: "wood.png"),
+    ],
+)
+"##;
+
+/// Textures of materials, in the nodes and in the `resources`.
+#[test]
+fn materials_keep_their_files() {
+    let folder = Folder::new("materials");
+    let path = folder.write("a/room.ron", ROOM);
+    let mut a = open(&path).expect("opens");
+    let b = folder.write("b/b.ron", "(name: \"B\", type: \"Node3D\")");
+    let mut b = open(b).expect("opens");
+    for name in ["A", "B"] {
+        let copy = a.copy(&[find(&a, name)]).expect("a text");
+        // Windows changes the line breaks of the clipboard.
+        for copy in [copy.replace('\n', "\r\n"), copy] {
+            let (text, notes) = b.pasted(&copy).expect("works");
+            assert!(notes.is_empty());
+            assert!(!text.contains("\"wood.png") && !text.contains("\\\"wood.png"));
+            assert!(text.contains("../a/wood.png"), "{text}");
+            let edit = Edit::Add {
+                parent: b.scene().root().uid(),
+                index: 0,
+                text,
+            };
+            b.apply(edit, "Paste", None, 0.0).expect("fits");
+            let scene = PackedScene::parse(&b.scene().print(), b.base_dir()).expect("loads");
+            let files = scene.dependencies();
+            assert!(!files.is_empty());
+            for file in files {
+                assert_eq!(rge_fs::normalize(&file), folder.0.join("a/wood.png"));
+            }
+        }
+    }
+    assert_eq!(b.scene().print().matches("\"crate\":").count(), 1);
+
+    let target = folder.0.join("c.ron");
+    let notes = a.save_as(&target).expect("saves");
+    assert!(notes.is_empty(), "{notes:?}");
+    let expected = ROOM.replace("texture\": \"wood.png", "texture\": \"a/wood.png");
+    assert_eq!(read(&target), expected);
+}

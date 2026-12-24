@@ -9,6 +9,7 @@ use crate::document::Document;
 use crate::editor::{Command, Editor, Event, file_name};
 use crate::file::OnDisk;
 use crate::icons::group_color;
+use crate::resources::field_value;
 use crate::scene_panel::shown_name;
 use crate::settings::Project;
 use crate::text::NodeUid;
@@ -507,8 +508,8 @@ impl Editor {
             (kind, document)
         {
             // Where the file is that it has now.
-            let value = document.scene().node(*node).and_then(|n| n.field(field));
-            let path = value.and_then(crate::literal::unquote);
+            let value = field_value(document.scene(), *node, field);
+            let path = value.and_then(|v| crate::literal::unquote(&v));
             let path = path.map(|p| fs::normalize(document.base_dir().join(p)));
             let above = path.and_then(|p| Some(p.parent()?.to_path_buf()));
             folder = above.filter(|p| p.is_dir()).or(folder);

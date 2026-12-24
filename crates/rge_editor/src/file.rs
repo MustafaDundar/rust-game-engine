@@ -8,11 +8,12 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use rge::PackedScene;
-use rge::rge_core::fs;
 use rge::rge_core::scene_file::NodeDesc;
+use rge::rge_core::{Property3DKind, fs};
 
 use crate::document::{Document, Note, State, same};
 use crate::literal::{quote, unquote};
+use crate::resources::{copy_line, each_property, line, split_line};
 use crate::text::{Key, NodeText, NodeUid, SceneText, each_value, read_scene, replace_ranges};
 
 /// Why a file was not opened.
@@ -258,12 +259,17 @@ impl Document {
     }
 
     /// Nodes as text for the clipboard. If they use files, the text says from
-    /// where, so that [`Self::pasted`] can find them from another folder.
+    /// where, so that [`Self::pasted`] can find them from another folder. A line
+    /// has the `resources` they use.
     pub fn copy(&self, nodes: &[NodeUid]) -> Option<String> {
-        let text = self.scene().copy(nodes)?;
+        let text = copy_line(self.scene(), nodes) + &self.scene().copy(nodes)?;
         let copied = nodes.iter().filter_map(|&n| self.scene().node(n));
+        let mut uses = copied.into_iter().any(|n| uses_files(n));
+        if let (Some(resources), _) = split_line(&text) {
+            uses |= paths_in("resources", &resources).iter().any(is_relative);
+        }
         let folder = self.folder().ok();
-        match folder.filter(|_| copied.into_iter().any(|n| uses_files(n))) {
+        match folder.filter(|_| uses) {
             Some(folder) => {
                 let folder = quote(&folder.to_string_lossy());
                 Some(format!("{COPY_NOTE}{folder}\n{text}"))
@@ -273,7 +279,8 @@ impl Document {
     }
 
     /// The nodes in a text of [`Self::copy`], with paths from this scene's
-    /// folder to the same files. Other texts stay as they are.
+    /// folder to the same files. Other texts stay as they are, and so does the
+    /// line with the `resources`, for [`Edit::Add`](crate::document::Edit::Add).
     pub fn pasted(&self, text: &str) -> Result<(String, Vec<Note>), String> {
         let note = text.split_once('\n').and_then(|(line, nodes)| {
             let folder = line.trim_end().strip_prefix(COPY_NOTE)?;
@@ -289,6 +296,10 @@ impl Document {
         // In a scene of their own for as long as their paths change.
         let mut scene = SceneText::parse("()")?;
         let mut copied = Vec::new();
+        let (resources, nodes) = split_line(nodes);
+        if resources.is_some() {
+            scene.set_field(scene.root().uid(), "resources", resources.as_deref())?;
+        }
         for (i, piece) in scene.pieces(nodes)?.into_iter().enumerate() {
             copied.push(piece.uid());
             scene.insert(scene.root().uid(), i, piece)?;
@@ -301,7 +312,9 @@ impl Document {
             done: HashMap::new(),
         };
         let scene = rebase.scene(&scene)?;
-        let text = scene.copy(&copied).ok_or("the nodes are gone")?;
+        let resources = scene.root().field("resources");
+        let resources = resources.map(line).unwrap_or_default();
+        let text = resources + &scene.copy(&copied).ok_or("the nodes are gone")?;
         let mut notes = rebase.notes;
         notes.iter_mut().for_each(|n| n.node = None);
         Ok((text, notes))
@@ -415,8 +428,28 @@ fn backup_path(path: &Path) -> PathBuf {
 
 /// The paths of files in a field: where they are in its value.
 fn file_paths(node: &NodeText, field: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    paths_in(field, node.field(field).unwrap_or_default())
+}
+
+/// The same for the text of a field.
+fn paths_in(field: &str, text: &str) -> Vec<(std::ops::Range<usize>, String)> {
     let mut out = Vec::new();
-    let text = node.field(field).unwrap_or_default();
+    let mut found = |range: std::ops::Range<usize>| {
+        if let Some(path) = unquote(&text[range.clone()])
+            && !path.is_empty()
+            && !path.starts_with(fs::USER_PREFIX)
+        {
+            out.push((range, path));
+        }
+    };
+    if matches!(field, "properties" | "resources") {
+        each_property(field, text, &mut |kind, range| {
+            if kind == Property3DKind::Texture {
+                found(range);
+            }
+        });
+        return out;
+    }
     // The engine has read it, so there are no errors.
     let _ = each_value(text, &mut |way, range| {
         let is_file = match field {
@@ -428,15 +461,15 @@ fn file_paths(node: &NodeText, field: &str) -> Vec<(std::ops::Range<usize>, Stri
             "tree_items" | "tree_root_item" => way.ends_with(&[Key::Field("icon")]),
             _ => false,
         };
-        if is_file
-            && let Some(path) = unquote(&text[range.clone()])
-            && !path.is_empty()
-            && !path.starts_with(fs::USER_PREFIX)
-        {
-            out.push((range, path));
+        if is_file {
+            found(range);
         }
     });
     out
+}
+
+fn is_relative((_, path): &(std::ops::Range<usize>, String)) -> bool {
+    !Path::new(path).is_absolute()
 }
 
 const COPY_NOTE: &str = "// Copied from ";
@@ -444,10 +477,7 @@ const COPY_NOTE: &str = "// Copied from ";
 /// Whether a node or one inside of it has a path that depends on the scene's
 /// folder.
 fn uses_files(node: &NodeText) -> bool {
-    let relative = |field: &str| {
-        let paths = file_paths(node, field);
-        paths.iter().any(|(_, p)| !Path::new(p).is_absolute())
-    };
+    let relative = |field: &str| file_paths(node, field).iter().any(is_relative);
     node.field_names().any(relative) || node.children().any(|c| uses_files(c))
 }
 

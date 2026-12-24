@@ -11,6 +11,7 @@ use std::path::Path;
 
 use rge::rge_core::{
     INSTANCE_OVERRIDES, NodeType3D, Property3D, Property3DKind, PropertyInfo, PropertyKind,
+    ResourceKind3D, resource_type_3d, resource_types_3d,
 };
 use rge::rge_core::{TextEvent, node_type_3d, node_types};
 use rge::{Ctx, HAlign, Key, MouseButton, Node, NodeId, NodeKind, Rect2, SceneTree};
@@ -20,10 +21,11 @@ use crate::dialogs::{Kind, Purpose, Typed};
 use crate::document::{Edit, FieldChange, PROPERTIES};
 use crate::editor::{Command, Editor};
 use crate::layout::HEADER;
-use crate::literal::{indent, numbers, outdent, quote, to_color, unquote};
+use crate::literal::{check_3d, indent, numbers, outdent, quote, to_color, unquote};
 use crate::refs::{Instances, type_name};
+use crate::resources::{RESOURCES, check_name, entry_at, field_value, name_in, type_in};
 use crate::scene_panel::shown_name;
-use crate::text::{NodeText, NodeUid, SceneText};
+use crate::text::{NodeText, NodeUid, SceneText, map_entries};
 use crate::ui::{self, FIELD, button, label, place, set_text, show};
 use crate::view::has_field;
 
@@ -51,6 +53,9 @@ enum Widget {
     Text,
     LongText,
     Ron,
+    /// The type of a mesh or material, or the name of a shared one. The choices
+    /// are in the [`Spec`].
+    Resource(ResourceKind3D),
 }
 
 /// A row as the scene has it.
@@ -65,6 +70,10 @@ struct Spec {
     default: Option<Cow<'static, str>>,
     /// Writes values that are the default, too: an instance has others.
     explicit: bool,
+    /// What a [`Widget::Resource`] offers. The first is to have no value.
+    choices: Vec<String>,
+    /// How far inside of others it is.
+    depth: usize,
 }
 
 /// A row in the window.
@@ -168,6 +177,7 @@ fn widget_3d(kind: Property3DKind, value: Option<&str>) -> Widget {
             Some(PropertyKind::File(extensions)) => Widget::File(extensions),
             _ => Widget::Text,
         },
+        Property3DKind::Resource(of) => Widget::Resource(of),
         Property3DKind::Enum(names) => Widget::Options {
             names,
             quoted: true,
@@ -222,6 +232,11 @@ fn texts(widget: &Widget, value: Option<&str>) -> Option<Vec<String>> {
         }
         Widget::LongText => one(unquote(value)?),
         Widget::Ron => one(outdent(value).0),
+        // Whether there is one with this name, the scene knows.
+        Widget::Resource(of) => match name_in(value) {
+            Some(name) => one(format!("#{name}")),
+            None => one(type_in(value).filter(|t| t.of == *of)?.name.to_owned()),
+        },
     }
 }
 
@@ -317,6 +332,8 @@ fn read(spec: &Spec, typed: &[String]) -> Result<Option<String>, String> {
             let by = if old.contains('\n') { &*by } else { "        " };
             Ok(Some(with_line_breaks(indent(first.trim(), by), old)))
         }
+        // It is chosen, not typed.
+        Widget::Resource(_) => Ok(spec.value.clone()),
     }
 }
 
@@ -326,21 +343,132 @@ fn override_info(name: &str) -> Option<&'static PropertyInfo> {
 }
 
 /// The value of a row as [`specs`] has it.
-fn value(node: &NodeText, field: &str) -> Option<String> {
+fn value(scene: &SceneText, node: &NodeText, field: &str) -> Option<String> {
     match field {
         "name" => Some(shown_name(node)),
-        _ => match field.strip_prefix(PROPERTIES) {
-            Some(name) => node.entry("properties", name),
-            None => node.field(field),
-        }
-        .map(str::to_owned),
+        _ => field_value(scene, owner(scene, node.uid(), field), field),
     }
 }
+
+/// The node that has the field of a row: shared ones are in the root.
+fn owner(scene: &SceneText, node: NodeUid, field: &str) -> NodeUid {
+    match field.starts_with(RESOURCES) {
+        true => scene.root().uid(),
+        false => node,
+    }
+}
+
+/// Makes the rows of properties that may be meshes or materials.
+struct Rows<'a> {
+    /// The `resources` of the root.
+    resources: &'a str,
+    out: Vec<Spec>,
+    /// The names of the shared ones that are used.
+    shared: Vec<String>,
+}
+
+impl Rows<'_> {
+    /// Adds the row of a property, and one for each value in a mesh or material.
+    /// `unset` is what the first choice for one is called.
+    fn add(&mut self, mut row: Spec, unset: &str) {
+        let Widget::Resource(of) = row.widget else {
+            self.out.push(row);
+            return;
+        };
+        let types = resource_types_3d().iter().filter(|t| t.of == of);
+        let types = types.map(|t| t.name.to_owned());
+        let names = map_entries(self.resources).into_iter();
+        let names = names.filter(|(_, r)| {
+            let entry = type_in(&self.resources[r.clone()]);
+            entry.is_some_and(|t| t.of == of)
+        });
+        let names = names.map(|(name, _)| format!("#{name}"));
+        let all = std::iter::once(unset.to_owned()).chain(types).chain(names);
+        row.choices = all.collect();
+        let choice = texts(&row.widget, row.value.as_deref()).and_then(|mut t| t.pop());
+        let is_there = choice.is_some_and(|c| c.is_empty() || row.choices.contains(&c));
+        if !is_there {
+            // A name of nothing.
+            row.widget = Widget::Ron;
+        }
+        let (name, section, depth) = (row.name.clone(), row.section.clone(), row.depth);
+        let value = row.value.clone().filter(|_| is_there);
+        self.out.push(row);
+        let Some(value) = value else {
+            return;
+        };
+        match name_in(&value) {
+            Some(name) if !self.shared.contains(&name) => self.shared.push(name),
+            Some(_) => {}
+            None => self.inside(&value, &name, &section, depth + 1),
+        }
+    }
+
+    /// The values in a mesh or material.
+    fn inside(&mut self, map: &str, above: &str, section: &str, depth: usize) {
+        let Some(resource_type) = type_in(map) else {
+            return;
+        };
+        let row = |name: &str| Spec {
+            section: section.to_owned(),
+            name: format!("{above}/{name}"),
+            widget: Widget::Ron,
+            value: entry_at(map, &[name]),
+            default: None,
+            explicit: false,
+            choices: Vec::new(),
+            depth,
+        };
+        for p in resource_type.properties {
+            let mut row = row(p.name);
+            row.widget = widget_3d(p.kind, row.value.as_deref());
+            row.default = Some(Cow::Borrowed(p.default));
+            self.add(row, NONE);
+        }
+        // So that nothing is hidden.
+        for (name, _) in map_entries(map) {
+            if name != "type" && resource_type.property(&name).is_none() {
+                self.out.push(row(&name));
+            }
+        }
+    }
+
+    /// The rows of the shared ones that were used up to now, and of those that
+    /// they use themselves.
+    fn add_shared(&mut self) {
+        let mut next = 0;
+        while let Some(name) = self.shared.get(next).cloned() {
+            next += 1;
+            if check_name(&name).is_err() {
+                continue; // no field can lead to it
+            }
+            let above = format!("{RESOURCES}{name}");
+            if self
+                .out
+                .iter()
+                .any(|s| s.name.starts_with(&format!("{above}/")))
+            {
+                continue;
+            }
+            if let Some(map) = entry_at(self.resources, &[&name]) {
+                self.inside(&map, &above, &format!("Shared: {name}"), 0);
+            }
+        }
+    }
+}
+
+/// What a list says for no mesh and no material.
+const NONE: &str = "(none)";
 
 /// The rows for the `properties` of a 3D node.
 ///
 /// What an instance has without them is in its own file.
-fn specs_3d(node: &NodeText, node_type: &NodeType3D, instances: &Instances) -> Vec<Spec> {
+fn specs_3d(
+    scene: &SceneText,
+    node: &NodeText,
+    node_type: &NodeType3D,
+    instances: &Instances,
+) -> Vec<Spec> {
     let explicit = node.desc().instance.is_some();
     let of_file = |name: &str| instances.property(node, name).filter(|_| explicit);
     let has = |name: &str| node.entry("properties", name).is_some();
@@ -353,27 +481,58 @@ fn specs_3d(node: &NodeText, node_type: &NodeType3D, instances: &Instances) -> V
             "rotation_degrees" => has("quaternion") || of_file("quaternion").is_some(),
             _ => false,
         };
-        let default = of_file(p.name).map_or(Cow::Borrowed(p.default), Cow::Owned);
+        let widget = widget_3d(p.kind, value.as_deref());
+        let of_file = match widget {
+            Widget::Resource(_) => None,
+            _ => of_file(p.name),
+        };
+        let default = of_file.map_or(Cow::Borrowed(p.default), Cow::Owned);
         Spec {
             section: match explicit {
                 true => CHANGES.to_owned(),
                 false => p.section.to_owned(),
             },
             name: format!("{PROPERTIES}{}", p.name),
-            widget: widget_3d(p.kind, value.as_deref()),
+            widget,
             value,
             default: (!turned).then_some(default),
             explicit,
+            choices: Vec::new(),
+            depth: 0,
         }
     };
-    in_files.map(row).collect()
+    let mut rows = Rows {
+        resources: scene.root().field("resources").unwrap_or_default(),
+        out: Vec::new(),
+        shared: Vec::new(),
+    };
+    let mut section = "";
+    for p in in_files {
+        if p.section != section && !explicit {
+            rows.add_shared();
+        }
+        section = p.section;
+        // Its names and paths mean nothing here, so only the type is shown.
+        let unset = instances.resource_type(node, p.name).filter(|_| explicit);
+        let unset = unset.map(|t| format!("({t})"));
+        rows.add(row(p), unset.as_deref().unwrap_or(NONE));
+    }
+    rows.add_shared();
+    rows.out
+}
+
+/// Whether the root shows its `resources`, also to make the first one.
+fn has_resources(scene: &SceneText, node: &NodeText) -> bool {
+    let shows_meshes = |n: &NodeText| type_name(n) == "MeshInstance3D";
+    node.uid() == scene.root().uid()
+        && (node.field("resources").is_some() || scene.nodes().any(|n| shows_meshes(n)))
 }
 
 /// The section for what an instance has in place of what its file says.
 const CHANGES: &str = "Changes to the instance";
 
 /// The rows for a node.
-fn specs(node: &NodeText, instances: &Instances) -> Vec<Spec> {
+fn specs(scene: &SceneText, node: &NodeText, instances: &Instances) -> Vec<Spec> {
     let desc = node.desc();
     let own = |name: &str| node.field(name).map(str::to_owned);
     let mut out = vec![Spec {
@@ -383,10 +542,12 @@ fn specs(node: &NodeText, instances: &Instances) -> Vec<Spec> {
         value: Some(shown_name(node)),
         default: None,
         explicit: true,
+        choices: Vec::new(),
+        depth: 0,
     }];
     let explicit = desc.instance.is_some();
     let type_3d = instances.type_of(node).and_then(|t| node_type_3d(&t));
-    let mut rows_3d = type_3d.map_or(Vec::new(), |t| specs_3d(node, t, instances));
+    let mut rows_3d = type_3d.map_or(Vec::new(), |t| specs_3d(scene, node, t, instances));
     if !explicit {
         out.append(&mut rows_3d);
     }
@@ -404,6 +565,8 @@ fn specs(node: &NodeText, instances: &Instances) -> Vec<Spec> {
                 .filter(|_| !explicit || flag)
                 .map(Cow::Borrowed),
             explicit,
+            choices: Vec::new(),
+            depth: 0,
         }
     };
     if explicit {
@@ -413,18 +576,34 @@ fn specs(node: &NodeText, instances: &Instances) -> Vec<Spec> {
             default: None,
         };
         out.push(row("Instance", &file));
+        let shared = rows_3d.iter().position(|s| s.name.starts_with(RESOURCES));
+        let mut shared = rows_3d.split_off(shared.unwrap_or(rows_3d.len()));
         out.append(&mut rows_3d);
         for name in INSTANCE_OVERRIDES {
             if let Some(info) = override_info(name).filter(|_| has_field(node, name, instances)) {
                 out.push(row(CHANGES, info));
             }
         }
+        out.append(&mut shared);
     } else if let Some(info) = rge::rge_core::node_type(type_name(node)) {
         for section in info.sections {
             for property in section.properties {
                 out.push(row(section.title, property));
             }
         }
+    }
+    let ron = |section: &str, name: String| Spec {
+        section: section.to_owned(),
+        widget: Widget::Ron,
+        value: value(scene, node, &name),
+        name,
+        default: None,
+        explicit: true,
+        choices: Vec::new(),
+        depth: 0,
+    };
+    if has_resources(scene, node) {
+        out.push(ron("Shared meshes and materials", "resources".to_owned()));
     }
     // Everything else in the file, so that nothing is hidden.
     let known: HashSet<String> = out.iter().map(|s| s.name.clone()).collect();
@@ -439,14 +618,7 @@ fn specs(node: &NodeText, instances: &Instances) -> Vec<Spec> {
     });
     let others: Vec<String> = fields.chain(entries.iter().cloned()).collect();
     for name in others.into_iter().filter(|name| !known.contains(name)) {
-        out.push(Spec {
-            section: "Other fields in the file".to_owned(),
-            widget: Widget::Ron,
-            value: value(node, &name),
-            name,
-            default: None,
-            explicit: true,
-        });
+        out.push(ron("Other fields in the file", name));
     }
     out
 }
@@ -458,7 +630,27 @@ fn specs(node: &NodeText, instances: &Instances) -> Vec<Spec> {
 impl Spec {
     /// What the row is called.
     fn title(&self) -> &str {
-        self.name.strip_prefix(PROPERTIES).unwrap_or(&self.name)
+        let after = self.name.rfind('/').map_or(0, |i| i + 1);
+        &self.name[after..]
+    }
+
+    /// Its value after one of the choices for a mesh or a material was made.
+    fn chosen(&self, scene: &SceneText, choice: &str) -> Result<Option<String>, String> {
+        if choice.starts_with('#') {
+            return Ok(Some(quote(choice)));
+        }
+        let Some(new) = resource_type_3d(choice) else {
+            return Ok(None);
+        };
+        let old = self.value.as_deref().filter(|v| v.starts_with('{'));
+        // What both types have stays.
+        let keeps = |name: &str, value: &str| {
+            let property = new.property(name);
+            property.is_some_and(|p| check_3d(p, value).is_ok())
+        };
+        scene
+            .with_type(old.unwrap_or("{}"), choice, keeps)
+            .map(Some)
     }
 }
 
@@ -542,7 +734,7 @@ impl Inspector {
         });
         let mut drafts = self.drafts.iter().filter(|d| {
             let node = scene.node(d.node);
-            node.is_some_and(|n| value(n, &d.field) == d.value)
+            node.is_some_and(|n| value(scene, n, &d.field) == d.value)
         });
         let draft = || drafts.next().map(|d| (d.node, &d.field, &d.error));
         let (node, field, error) = row.or_else(draft)?;
@@ -646,6 +838,10 @@ impl Inspector {
                 Widget::Options { names, .. } => {
                     vec![add(Node::option_button("Value", names.to_vec(), size))]
                 }
+                Widget::Resource(_) => {
+                    let choices = spec.choices.clone();
+                    vec![add(Node::option_button("Value", choices, size))]
+                }
                 Widget::Color => {
                     extra = Some(add(Node::rect("Swatch", size, ui::NOTHING)));
                     vec![add(line("Value"))]
@@ -664,7 +860,7 @@ impl Inspector {
             tree.connect(reset, "pressed", me, &method("reset"));
             match &spec.widget {
                 Widget::Check => tree.connect(parts[0], "pressed", me, &method("toggle")),
-                Widget::Options { .. } => {
+                Widget::Options { .. } | Widget::Resource(_) => {
                     tree.connect(parts[0], "item_selected", me, &method("choose"));
                 }
                 _ => {}
@@ -791,9 +987,10 @@ impl Inspector {
                     Vec2::new(w.max(8.0).round(), FIELD),
                 )
             };
-            let name = ui::fit(tree, row.spec.title(), ui::FONT_SIZE, middle - left - 6.0);
+            let start = left + 12.0 * row.spec.depth as f32;
+            let name = ui::fit(tree, row.spec.title(), ui::FONT_SIZE, middle - start - 6.0);
             set_text(tree, row.label, &name);
-            place(tree, row.label, box_at(left, y, middle - left));
+            place(tree, row.label, box_at(start, y, middle - start));
             place(tree, row.reset, box_at(end + 2.0, y, RESET - 6.0));
             let field = end - middle;
             match row.spec.widget {
@@ -879,7 +1076,7 @@ impl Row {
             line.or_else(|| tree.text_edit_text(id))
         };
         match self.spec.widget {
-            Widget::Check | Widget::Options { .. } => self.texts.clone(),
+            Widget::Check | Widget::Options { .. } | Widget::Resource(_) => self.texts.clone(),
             _ => self.parts.iter().filter_map(text).collect(),
         }
     }
@@ -898,6 +1095,10 @@ impl Row {
                 Widget::Options { names, .. } => {
                     let index = names.iter().position(|n| n == text);
                     tree.select_option(id, index.map_or(-1, |i| i as i32));
+                }
+                Widget::Resource(_) => {
+                    let index = self.spec.choices.iter().position(|c| c == text);
+                    tree.select_option(id, index.unwrap_or(0) as i32);
                 }
                 Widget::LongText | Widget::Ron => {
                     if tree.text_edit_text(id).as_ref() != Some(text) {
@@ -933,7 +1134,7 @@ impl Row {
         for &id in &self.parts {
             let name = match self.spec.widget {
                 Widget::Check => continue,
-                Widget::Options { .. } => style("", "DimOption", ""),
+                Widget::Options { .. } | Widget::Resource(_) => style("", "DimOption", ""),
                 Widget::LongText | Widget::Ron => style("", "DimText", "BadText"),
                 _ => style("", "DimField", "BadField"),
             };
@@ -953,10 +1154,16 @@ impl Editor {
         let node = self.selected();
         let text = document.and_then(|d| d.scene().node(node?));
         let instances = Instances::new(document.map_or(Path::new(""), |d| d.base_dir()));
-        let specs = text.map(|t| specs(t, &instances)).unwrap_or_default();
+        let specs = document
+            .zip(text)
+            .map(|(d, t)| specs(d.scene(), t, &instances));
+        let specs = specs.unwrap_or_default();
         let panel = &mut self.inspector;
         panel.rect = self.rects.inspector;
-        let shape = |s: &Spec| (s.section.clone(), s.name.clone(), s.widget);
+        let shape = |s: &Spec| {
+            let (section, name) = (s.section.clone(), s.name.clone());
+            (section, name, s.widget, s.choices.clone())
+        };
         let same = panel.rows.len() == specs.len()
             && panel
                 .rows
@@ -1203,8 +1410,9 @@ impl Editor {
                 (Edit::Rename { node, name }, "Rename".to_owned())
             }
             _ => {
+                let scene = self.document.as_ref().map(|d| d.scene());
                 let change = FieldChange {
-                    node,
+                    node: scene.map_or(node, |s| owner(s, node, &name)),
                     field: name.clone(),
                     value,
                 };
@@ -1214,10 +1422,12 @@ impl Editor {
         let done = self.try_apply(ctx, edit, &label, None);
         done.map_err(|e| e.message)?;
         // The field shows what the scene has now: it may have been limited.
-        let document = self.document.as_ref();
-        let text = document.and_then(|d| d.scene().node(node));
-        let instances = Instances::new(document.map_or(Path::new(""), |d| d.base_dir()));
-        let spec = text.and_then(|t| specs(t, &instances).into_iter().find(|s| s.name == name));
+        let Some(document) = &self.document else {
+            return Ok(());
+        };
+        let (scene, instances) = (document.scene(), Instances::new(document.base_dir()));
+        let specs = scene.node(node).map(|n| specs(scene, n, &instances));
+        let spec = specs.and_then(|s| s.into_iter().find(|s| s.name == name));
         if let Some(spec) = spec.filter(|s| s.widget == self.inspector.rows[i].spec.widget) {
             self.inspector.fill(ctx.tree, i, spec, true);
         }
@@ -1282,16 +1492,27 @@ impl Editor {
             }
             "choose" => {
                 let index = args.first().and_then(Variant::as_int);
-                let Widget::Options { names, .. } = spec.widget else {
+                let Some(index) = index.and_then(|i| usize::try_from(i).ok()) else {
                     return;
                 };
-                let name = index.and_then(|i| names.get(i as usize));
-                name.and_then(|n| read(&spec, &[(*n).to_owned()]).ok())
+                match (spec.widget, &self.document) {
+                    (Widget::Options { names, .. }, _) => {
+                        let name = names.get(index);
+                        name.and_then(|n| read(&spec, &[(*n).to_owned()]).ok())
+                    }
+                    (Widget::Resource(_), Some(document)) => {
+                        let choice = spec.choices.get(index);
+                        choice.and_then(|c| spec.chosen(document.scene(), c).ok())
+                    }
+                    _ => return,
+                }
             }
             "browse" => {
-                if let (Some(node), Widget::File(extensions)) = (self.inspector.node, spec.widget) {
+                if let (Some(node), Widget::File(extensions), Some(document)) =
+                    (self.inspector.node, spec.widget, &self.document)
+                {
                     let purpose = Purpose::Property {
-                        node,
+                        node: owner(document.scene(), node, &spec.name),
                         field: spec.name,
                         extensions,
                     };
@@ -1335,6 +1556,8 @@ mod tests {
             value: value.map(str::to_owned),
             default: default.map(Cow::Borrowed),
             explicit: false,
+            choices: Vec::new(),
+            depth: 0,
         }
     }
 
@@ -1415,7 +1638,8 @@ mod tests {
         );
         let text = r#"(name: "A", instance: "more.ron", properties: {"fov": 60})"#;
         let document = from_text(text).expect("a scene");
-        let specs = specs(document.scene().root(), &Instances::new(&folder));
+        let scene = document.scene();
+        let specs = specs(scene, scene.root(), &Instances::new(&folder));
         let _ = std::fs::remove_dir_all(&folder);
         let find = |name: &str| {
             let name = format!("{PROPERTIES}{name}");
@@ -1460,7 +1684,7 @@ mod tests {
         .expect("a scene");
         let root = document.scene().root();
         let names = |node: &NodeText| {
-            let specs = specs(node, &Instances::new(Path::new("")));
+            let specs = specs(document.scene(), node, &Instances::new(Path::new("")));
             let set = specs.into_iter().filter(|s| s.value.is_some());
             set.map(|s| (s.name, s.widget == Widget::Ron))
                 .collect::<Vec<_>>()

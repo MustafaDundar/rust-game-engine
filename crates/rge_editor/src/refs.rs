@@ -64,6 +64,8 @@ struct Root {
     type_name: String,
     /// What the file says of a 3D node.
     properties: BTreeMap<String, PropertyValue>,
+    /// The types of those that are meshes or materials.
+    resource_types: BTreeMap<String, String>,
 }
 
 /// The root of a scene file alone.
@@ -73,6 +75,7 @@ struct FileRoot {
     type_name: Option<String>,
     instance: Option<String>,
     properties: BTreeMap<String, PropertyValue>,
+    resource_types: BTreeMap<String, String>,
 }
 
 /// The time and size of a file, which change with it.
@@ -96,12 +99,26 @@ fn file_root(path: &Path) -> Option<Rc<FileRoot>> {
         return known;
     }
     let scene = PackedScene::load(path).ok()?;
+    // What `"#name"` is, only this file knows.
+    let types = scene.root.properties.iter().filter_map(|(name, value)| {
+        let desc = match value {
+            PropertyValue::Map(desc) => Some(desc),
+            PropertyValue::Str(text) => scene.root.resources.get(text.strip_prefix('#')?),
+            _ => None,
+        };
+        match desc?.get("type")? {
+            PropertyValue::Str(type_name) => Some((name.clone(), type_name.clone())),
+            _ => None,
+        }
+    });
+    let resource_types = types.collect();
     let root = Rc::new(FileRoot {
         base_dir: scene.base_dir,
         name: scene.root.name,
         type_name: scene.root.type_name,
         instance: scene.root.instance,
         properties: scene.root.properties,
+        resource_types,
     });
     // Just after a file was written, it may change again at the same time.
     let old = |time: &SystemTime| time.elapsed().is_ok_and(|t| t > Duration::from_secs(2));
@@ -127,12 +144,14 @@ impl Instances {
         let read = || {
             let file = file_root(&path)?;
             let mut properties = file.properties.clone();
+            let mut resource_types = file.resource_types.clone();
             let Some(instance) = &file.instance else {
                 let type_name = file.type_name.as_deref();
                 return Some(Rc::new(Root {
                     name: non_empty(&file.name).unwrap_or("Node").to_owned(),
                     type_name: type_name.unwrap_or("Node2D").to_owned(),
                     properties,
+                    resource_types,
                 }));
             };
             // An instance itself. They cannot go round in circles.
@@ -141,6 +160,11 @@ impl Instances {
             // Both say how it is turned.
             let turns = ["quaternion", "rotation_degrees"];
             let is_turned = turns.iter().any(|t| properties.contains_key(*t));
+            for (name, value) in &inner.resource_types {
+                if !properties.contains_key(name) {
+                    resource_types.insert(name.clone(), value.clone());
+                }
+            }
             for (name, value) in &inner.properties {
                 if !(is_turned && turns.contains(&&**name)) {
                     let entry = properties.entry(name.clone());
@@ -151,6 +175,7 @@ impl Instances {
                 name: non_empty(&file.name).unwrap_or(&inner.name).to_owned(),
                 type_name: inner.type_name.clone(),
                 properties,
+                resource_types,
             }))
         };
         let found = read();
@@ -184,6 +209,11 @@ impl Instances {
     /// A value in the `properties` of the root of an instanced scene, in RON.
     pub(crate) fn property(&self, node: &NodeText, name: &str) -> Option<String> {
         ron::to_string(self.of(node)?.properties.get(name)?).ok()
+    }
+
+    /// The type of a mesh or a material that the root of an instanced scene has.
+    pub(crate) fn resource_type(&self, node: &NodeText, name: &str) -> Option<String> {
+        self.of(node)?.resource_types.get(name).cloned()
     }
 
     /// The type of the root of a scene file.

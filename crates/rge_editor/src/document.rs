@@ -4,10 +4,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use rge::rge_core::{INSTANCE_OVERRIDES, PropertyKind, node_type, node_type_3d};
+use rge::rge_core::{INSTANCE_OVERRIDES, Property3DKind, PropertyKind, node_type, node_type_3d};
 
-use crate::literal::{check, check_3d, check_finite, quote, without_position};
+use crate::literal::{check, check_3d, check_finite, check_resource, quote, without_position};
 use crate::refs::{Instances, dangling_with, follow, own_name, type_name};
+use crate::resources::{
+    Merge, check_name, check_names, check_resources, check_value, property_at, split_field,
+    split_line, type_in,
+};
 use crate::text::{NodeText, NodeUid, SceneText, read_scene, single_value};
 use crate::view::{PLACE_2D, has_field};
 
@@ -372,20 +376,23 @@ fn existing(scene: &SceneText, nodes: &[NodeUid]) -> Vec<NodeUid> {
     nodes.iter().copied().filter(|n| all.contains(n)).collect()
 }
 
-/// A free name like `name`: "Coin2" after "Coin", "Coin3" after "Coin2".
+/// A free name like `name`.
 fn free_name(name: &str, taken: &HashSet<String>) -> String {
-    if !taken.contains(name) {
-        return name.to_owned();
-    }
+    let mut names = free_names(name);
+    let free = names.find(|n| !taken.contains(n));
+    free.expect("a free name exists")
+}
+
+/// A name and what to call others like it: "Coin2" after "Coin", "Coin3" after
+/// "Coin2".
+pub(crate) fn free_names(name: &str) -> impl Iterator<Item = String> {
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
     let (stem, first) = match name[stem.len()..].parse::<u32>() {
         Ok(n) if !stem.is_empty() && n < u32::MAX => (stem, n + 1),
         _ => (name, 2),
     };
-    (u64::from(first)..)
-        .map(|i| format!("{stem}{i}"))
-        .find(|n| !taken.contains(n))
-        .expect("a free name exists")
+    let numbered = (u64::from(first)..).map(move |i| format!("{stem}{i}"));
+    std::iter::once(name.to_owned()).chain(numbered)
 }
 
 /// An edit on its way. `old` stays as it is.
@@ -430,8 +437,8 @@ impl Work<'_> {
             {
                 return Err(error("is not changed this way".to_owned()));
             }
-            if let Some(name) = c.field.strip_prefix(PROPERTIES) {
-                let set = self.set_property(&node, name, c.value.as_deref());
+            if let Some((field, way)) = split_field(&c.field) {
+                let set = self.set_inside(&node, field, &way, c.value.as_deref());
                 set.map_err(|e| error(without_position(&e).to_owned()))?;
                 continue;
             }
@@ -439,7 +446,7 @@ impl Work<'_> {
             if let Some(v) = &c.value {
                 let v = single_value(v).map_err(error)?;
                 if node.desc().instance.is_some()
-                    && c.field != "instance"
+                    && !matches!(&*c.field, "instance" | "resources")
                     && !INSTANCE_OVERRIDES.contains(&&*c.field)
                 {
                     return Err(error("cannot be changed on an instanced scene".to_owned()));
@@ -457,6 +464,9 @@ impl Work<'_> {
             }
             let set = self.scene.set_field(c.node, &c.field, value.as_deref());
             set.map_err(|e| error(without_position(&e).to_owned()))?;
+            if c.field == "resources" {
+                self.note_missing_resources();
+            }
         }
         // Not if the file had such a mistake before.
         for old in others {
@@ -471,45 +481,111 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// Sets one of the `properties` of a 3D node, or takes it away.
-    fn set_property(
+    /// Sets one of the `properties` of a 3D node or of the `resources` of the root
+    /// or something inside of them, or takes it away. `way` has the names.
+    fn set_inside(
         &mut self,
         node: &NodeText,
-        name: &str,
+        field: &str,
+        way: &[&str],
         value: Option<&str>,
     ) -> Result<(), String> {
         let uid = node.uid();
+        let is_shared = field == "resources";
+        if is_shared && uid != self.scene.root().uid() {
+            return Err(ONLY_ROOT.to_owned());
+        }
         let Some(value) = value else {
-            return self.scene.set_entry(uid, "properties", name, None);
+            return self.scene.set_in_entry(uid, field, way, None);
         };
         let mut value = single_value(value)?.to_owned();
         check_finite(&value)?;
-        // Of a type that nobody knows, the engine says what it can read.
-        if let Some(is_3d) = self.instances.is_3d(node) {
-            let type_name = self.instances.type_of(node).unwrap_or_default();
-            if !is_3d {
-                return Err(format!("is for 3D nodes, and this is a {type_name}"));
+        let type_name = match is_shared {
+            true => None,
+            false => self.instances.type_of(node),
+        };
+        if !is_shared && self.instances.is_3d(node) == Some(false) {
+            let type_name = type_name.unwrap_or_default();
+            return Err(format!("is for 3D nodes, and this is a {type_name}"));
+        }
+        let kind = match way {
+            [name] if is_shared => {
+                check_name(name)?;
+                let own = type_in(&value).ok_or("needs a \"type\" of a mesh or material")?;
+                Some(Property3DKind::Resource(own.of))
             }
-            if let Some(other) = check_property(&type_name, name, &value)? {
-                let text = format!("{name}: {value} is out of range, {other} is used");
-                self.note(uid, text);
+            // Of a type that nobody knows, the engine says what it can read.
+            _ if !is_shared && self.instances.is_3d(node).is_none() => None,
+            _ => {
+                let type_name = type_name.as_deref();
+                let property = property_at(type_name, field, node.field(field), way)?;
+                if let Some(other) = check_3d(property, &value)? {
+                    self.note_range(uid, way[way.len() - 1], &value, &other);
+                    value = other;
+                }
+                Some(property.kind)
+            }
+        };
+        if let Some(kind) = kind {
+            if let (true, [name], Property3DKind::Resource(of)) = (is_shared, way, kind)
+                && let Some(other) = check_resource(of, &value)?
+            {
+                self.note_range(uid, name, &value, &other);
                 value = other;
             }
+            check_value(self.scene.root().field("resources"), kind, &value)?;
         }
         // Both say how it is turned.
-        let other = match name {
-            "quaternion" => Some("rotation_degrees"),
-            "rotation_degrees" => Some("quaternion"),
+        let other = match way {
+            ["quaternion"] => Some("rotation_degrees"),
+            ["rotation_degrees"] => Some("quaternion"),
             _ => None,
         };
-        let mut set = |name, value| self.scene.set_entry(uid, "properties", name, value);
-        set(name, Some(&value))?;
-        other.map_or(Ok(()), |other| set(other, None))
+        self.scene.set_in_entry(uid, field, way, Some(&value))?;
+        let Some(other) = other.filter(|_| !is_shared) else {
+            return Ok(());
+        };
+        self.scene.set_entry(uid, field, other, None)
+    }
+
+    fn note_range(&mut self, node: NodeUid, name: &str, value: &str, other: &str) {
+        let text = match value.starts_with('{') {
+            true => format!("{name}: a number in it is out of range, the nearest one is used"),
+            false => format!("{name}: {value} is out of range, {other} is used"),
+        };
+        self.note(node, text);
+    }
+
+    /// Tells which nodes use a mesh or material that is not there any more.
+    fn note_missing_resources(&mut self) {
+        let scene = self.scene.clone();
+        for node in scene.nodes() {
+            let uses = |scene: &SceneText| {
+                let resources = scene.root().field("resources");
+                let text = node.field("properties").unwrap_or_default();
+                check_names(resources, "properties", text)
+            };
+            if let Err(e) = uses(&scene)
+                && uses(self.old).is_ok()
+            {
+                self.note(node.uid(), e);
+            }
+        }
     }
 
     /// A value for a field, moved into the range of its property.
     fn checked(&mut self, node: &NodeText, field: &str, value: &str) -> Result<String, String> {
         check_finite(value)?;
+        if field == "resources" {
+            if node.uid() != self.scene.root().uid() {
+                return Err(ONLY_ROOT.to_owned());
+            }
+            let other = check_resources(value)?;
+            if let Some(other) = &other {
+                self.note_range(node.uid(), field, value, other);
+            }
+            return Ok(other.unwrap_or_else(|| value.to_owned()));
+        }
         let info = node_type(type_name(node)).and_then(|t| t.property(field));
         let Some(info) = info else {
             return Ok(value.to_owned());
@@ -623,6 +699,7 @@ impl Work<'_> {
 
     fn add(&mut self, parent: NodeUid, index: usize, text: &str) -> Done {
         self.node(parent)?;
+        let (copied, text) = split_line(text);
         let pieces = self
             .scene
             .pieces(text)
@@ -630,10 +707,14 @@ impl Work<'_> {
         self.selection.clear();
         for (i, piece) in pieces.into_iter().enumerate() {
             let uid = piece.uid();
+            // The root of another scene has its own.
+            let own = piece.node().field("resources").map(str::to_owned);
             self.scene.insert(parent, index + i, piece)?;
             self.selection.push(uid);
+            self.add_resources(uid, own.as_deref().or(copied.as_deref()))?;
             let node = self.node(uid)?;
-            check_new(&node, &self.instances)?;
+            let resources = self.scene.root().field("resources");
+            check_new(&node, &self.instances, resources)?;
             let desc = node.desc();
             let file = desc.instance.as_ref().map(Path::new);
             let name = match (&*desc.name, file.and_then(Path::file_stem)) {
@@ -648,6 +729,39 @@ impl Work<'_> {
         }
         self.follow()?;
         self.follow_pages()
+    }
+
+    /// Puts the meshes and materials that copied nodes use into the `resources`
+    /// of the root, and gives the nodes the names that these have here.
+    fn add_resources(&mut self, new: NodeUid, copied: Option<&str>) -> Done {
+        let root = self.scene.root().clone();
+        let merge = match copied {
+            Some(copied) => Merge::new(root.field("resources"), copied)?,
+            None => Merge::default(),
+        };
+        let scene = &mut self.scene;
+        scene.add_entries(root.uid(), "resources", &merge.add)?;
+        let mut names: Vec<_> = merge.names.iter().collect();
+        names.sort();
+        // Once for those that are new, not for each node.
+        names.retain(|(_, new)| merge.add.iter().any(|(name, _)| name == *new));
+        for (old, new_name) in names {
+            let text = format!("\"#{old}\" is another one here: it is called \"#{new_name}\"");
+            self.note(new, text);
+        }
+        if self.node(new)?.field("resources").is_some() {
+            self.scene.set_field(new, "resources", None)?;
+        }
+        let mut next = vec![self.node(new)?];
+        while let Some(node) = next.pop() {
+            next.extend(node.children().cloned());
+            let properties = node.field("properties").unwrap_or_default();
+            if let Some(text) = merge.renamed_properties(properties) {
+                self.scene
+                    .set_field(node.uid(), "properties", Some(&text))?;
+            }
+        }
+        Ok(())
     }
 
     /// `nodes` without those inside of others, in the order of the scene.
@@ -736,6 +850,8 @@ impl Work<'_> {
 /// Fields that start with this are entries in the `properties` of 3D nodes.
 pub(crate) const PROPERTIES: &str = "properties/";
 
+const ONLY_ROOT: &str = "belongs into the root of the scene";
+
 /// Checks a value of a property as scene files have it. Returns another value
 /// to use if this one is out of range.
 fn check_property(type_name: &str, name: &str, value: &str) -> Result<Option<String>, String> {
@@ -749,7 +865,7 @@ fn check_property(type_name: &str, name: &str, value: &str) -> Result<Option<Str
 
 /// Checks an added node and those inside of it. Numbers that nobody could type
 /// here may have come from a file, where the engine takes them.
-fn check_new(node: &NodeText, instances: &Instances) -> Done {
+fn check_new(node: &NodeText, instances: &Instances, resources: Option<&str>) -> Done {
     for field in node.field_names() {
         let value = node.field(field).unwrap_or_default();
         let info = node_type(type_name(node)).and_then(|t| t.property(field));
@@ -764,7 +880,13 @@ fn check_new(node: &NodeText, instances: &Instances) -> Done {
         }
     }
     check_fit(node, instances)?;
-    node.children().try_for_each(|c| check_new(c, instances))
+    if node.field("resources").is_some() {
+        return Err(format!("resources: {ONLY_ROOT}").into());
+    }
+    let properties = node.field("properties").unwrap_or_default();
+    check_names(resources, "properties", properties)?;
+    let mut children = node.children();
+    children.try_for_each(|c| check_new(c, instances, resources))
 }
 
 /// Whether the engine loads a node with what it has: a 3D node cannot have what
