@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use rge::PackedScene;
 use rge::rge_core::scene_file::NodeDesc;
-use rge::rge_core::{PropertyKind, node_type, node_types};
+use rge::rge_core::{PropertyKind, node_type, node_type_3d, node_types};
 
 use crate::literal::{quote, unquote};
 use crate::text::{Key, NodeText, NodeUid, SceneText, each_value, replace_ranges};
@@ -116,13 +116,32 @@ impl Instances {
         }
     }
 
+    /// The type of a node. That of an instance is the one of its root. `None`:
+    /// its file cannot be read.
+    pub(crate) fn type_of(&self, node: &NodeText) -> Option<String> {
+        match node.desc().instance {
+            Some(_) => self.of(node).map(|r| r.type_name.clone()),
+            None => Some(type_name(node).to_owned()),
+        }
+    }
+
+    /// The type of the root of a scene file.
+    pub(crate) fn root_type(&self, file: &Path) -> Option<String> {
+        let root = self.root(self.base.join(file), 0)?;
+        Some(root.type_name.clone())
+    }
+
+    /// Whether a node is a 3D node. `None`: nobody knows its type.
+    pub(crate) fn is_3d(&self, node: &NodeText) -> Option<bool> {
+        let name = self.type_of(node)?;
+        node_type(&name)?;
+        Some(node_type_3d(&name).is_some())
+    }
+
     /// Whether a node is laid out by containers.
     fn is_control(&self, node: &NodeText) -> bool {
-        let is_control = |name: &str| node_type(name).is_some_and(|t| t.is_control());
-        match node.desc().instance {
-            Some(_) => self.of(node).is_some_and(|r| is_control(&r.type_name)),
-            None => is_control(type_name(node)),
-        }
+        let info = self.type_of(node);
+        info.is_some_and(|t| node_type(&t).is_some_and(|t| t.is_control()))
     }
 
     /// The pages of a tab container.

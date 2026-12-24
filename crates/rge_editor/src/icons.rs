@@ -80,6 +80,8 @@ fn shapes(name: &str) -> &'static str {
             "l 2 6 4.5 6 8 3 8 13 4.5 10 2 10 2 6;l 10.5 6 11.5 8 10.5 10;l 12.8 4 14.3 8 12.8 12"
         }
         "AudioListener2D" => "l 4 9 4 6 6 3 10 3 12 6 11 9 9 11 8.5 13.5 6 13.5",
+        "Node3D" => "l 8 2 13 5 13 11 8 14 3 11 3 5 8 2;l 3 5 8 8 13 5;l 8 8 8 14",
+        "Camera3D" => "r 2 6 9 12;l 9 8.5 14 6 14 12 9 9.8;l 2 6 4.5 3 11.5 3 9 6",
         "scene" => "r 2 6 14 13;l 2 6 13 2.5;l 6 5 7.5 9;l 10 4 11.5 8",
         "folder" => "l 2 13 2 3.5 6.5 3.5 8 5.5 14 5.5 14 13 2 13",
         "shown" => {
@@ -97,6 +99,7 @@ fn shapes(name: &str) -> &'static str {
 pub fn group_color(group: &str) -> Color {
     Color::hex(match group {
         "2D" => 0x8da5f3,
+        "3D" => 0xfc7f9c,
         "Interface" => 0x8eef97,
         "Physics" => 0xfc8f7f,
         "Navigation" => 0x6fd6c8,

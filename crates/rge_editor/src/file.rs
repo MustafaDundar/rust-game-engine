@@ -126,8 +126,11 @@ fn keep_layout(text: &str, engine: &NodeDesc) -> Result<SceneText, String> {
 
 /// The engine's own text for a scene, checked.
 fn plain_text(scene: &NodeDesc) -> Result<String, String> {
+    let mut root = scene.clone();
+    // It is written with the version that it needs.
+    root.format = root.format.max(root.needed_format());
     let scene = PackedScene {
-        root: scene.clone(),
+        root,
         base_dir: PathBuf::new(),
     };
     let text = scene.to_ron().map_err(|e| e.to_string())? + "\n";
@@ -138,7 +141,8 @@ fn plain_text(scene: &NodeDesc) -> Result<String, String> {
 }
 
 fn without_layout(scene: &NodeDesc) -> Result<SceneText, String> {
-    keep_layout(&plain_text(scene)?, scene)
+    let text = plain_text(scene)?;
+    keep_layout(&text, &read_scene(&text)?)
 }
 
 impl Document {
