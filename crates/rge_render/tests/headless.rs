@@ -235,20 +235,24 @@ fn shaders_the_gpu_refuses_draw_plainly() {
     let Some((_guard, mut renderer)) = renderer(32, 32) else {
         return;
     };
-    // Valid WGSL, but nothing is bound there.
-    let mut tree = shaded(
-        "@group(3) @binding(7) var<uniform> nothing: vec4<f32>;\n\
-         fn fragment(f: Fragment) -> vec4<f32> { return nothing; }",
-    );
-    tree.set_window_size(vec2(32.0, 32.0), 1.0);
-    for _ in 0..2 {
-        let image = renderer.render_to_image(&tree.draw_list(), Vec::new());
-        assert_eq!(pixel(&image.expect("a frame"), 8, 8), [255; 4]);
+    // Valid WGSL, but nothing is bound there, and there are only four groups.
+    for binding in ["@group(3) @binding(7)", "@group(4) @binding(0)"] {
+        let mut tree = shaded(&format!(
+            "{binding} var<uniform> nothing: vec4<f32>;\n\
+             fn fragment(f: Fragment) -> vec4<f32> {{ return nothing; }}",
+        ));
+        tree.set_window_size(vec2(32.0, 32.0), 1.0);
+        for _ in 0..2 {
+            let image = renderer.render_to_image(&tree.draw_list(), Vec::new());
+            assert_eq!(pixel(&image.expect("a frame"), 8, 8), [255; 4]);
+        }
+        let errors = renderer.take_errors();
+        assert_eq!(errors.len(), 1, "once: {errors:?}");
+        assert!(errors[0].contains("shader 0 cannot be used"), "{errors:?}");
+        assert!(renderer.take_errors().is_empty());
+        // Shader 0 of the next tree is another one.
+        renderer = pollster::block_on(Renderer::new_headless(32, 32, true)).expect("as before");
     }
-    let errors = renderer.take_errors();
-    assert_eq!(errors.len(), 1, "once: {errors:?}");
-    assert!(errors[0].contains("shader 0 cannot be used"), "{errors:?}");
-    assert!(renderer.take_errors().is_empty());
 }
 
 #[test]
