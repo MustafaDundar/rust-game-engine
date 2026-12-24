@@ -9,12 +9,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use glam::{Affine3A, Mat4, Vec3, Vec4};
+use glam::{Affine3A, Mat4, Vec3, Vec3A, Vec4, Vec4Swizzles, vec4};
 
 use crate::resources_3d::next_version;
 use crate::transforms::Role;
 use crate::{
-    AmbientLightSource, BackgroundMode, CameraView3D, Color, Material3DId, MeshData, MeshId,
+    Aabb, AmbientLightSource, BackgroundMode, CameraView3D, Color, Material3DId, MeshData, MeshId,
     MeshInstance3D, NodeId, SceneTree, StandardMaterial3D, Transparency,
 };
 
@@ -224,32 +224,54 @@ impl RenderWorld3D {
         (has_changed, has_layout_changed | is_one_lost)
     }
 
-    /// What to draw for a view, in the right order. `out` is kept for the next
-    /// frame of the same view: an order that still holds is not made again.
+    /// What to draw for a view, in the right order and without what lies outside
+    /// of it. `out` is kept for the next frame of the same view: an order that
+    /// still holds is not made again.
     pub fn batches(&self, view: &Frustum3D, out: &mut Batches3D) {
         if out.layout != self.layout {
             out.layout = self.layout;
-            self.sort_opaque(out);
+            self.sort(out);
         }
-        out.instances.truncate(out.opaque.len());
+        let transform = |instance: u32| &self.instances[instance as usize].transform;
+        out.instances.clear();
+        out.opaque.clear();
+        for Group { batch, aabb } in &out.groups {
+            let first = out.instances.len() as u32;
+            let all = &out.order[batch.first as usize..][..batch.count as usize];
+            let seen = |&i: &u32| view.is_visible(aabb, transform(i));
+            out.instances.extend(all.iter().copied().filter(seen));
+            let count = out.instances.len() as u32 - first;
+            if count > 0 {
+                out.opaque.push(Batch3D {
+                    first,
+                    count,
+                    ..*batch
+                });
+            }
+        }
         // Whole surfaces, by the middle of their box. Among equal ones the order
         // stays that of the tree.
-        let order = sorted(out.blended.iter().map(|s| {
-            let transform = self.instances[s.instance as usize].transform;
-            farthest_first(view.depth(transform.transform_point3(s.middle))).into()
+        let all = out.blended.iter();
+        let seen = all.filter(|s| view.is_visible(&s.aabb, transform(s.instance)));
+        let seen: Vec<&Surface> = seen.collect();
+        let order = sorted(seen.iter().map(|s| {
+            let middle = transform(s.instance).transform_point3(s.aabb.center());
+            farthest_first(view.depth(middle)).into()
         }));
         out.transparent.clear();
         for i in order {
-            let s = &out.blended[i];
-            let first = out.instances.len() as u32;
-            out.transparent.push(Batch3D { first, ..s.batch });
+            let (s, first) = (seen[i], out.instances.len() as u32);
+            match out.transparent.last_mut() {
+                Some(last) if last.is_like(&s.batch) => last.count += 1,
+                _ => out.transparent.push(Batch3D { first, ..s.batch }),
+            }
             out.instances.push(s.instance);
         }
     }
 
     /// Finds all surfaces, puts the opaque ones into groups that need the same
     /// things on the GPU and keeps the others for [`Self::batches`].
-    fn sort_opaque(&self, out: &mut Batches3D) {
+    fn sort(&self, out: &mut Batches3D) {
         // With what comes first in the order in the highest bits.
         let (mut opaque, mut keys) = (Vec::new(), Vec::new());
         out.blended.clear();
@@ -270,7 +292,7 @@ impl RenderWorld3D {
                 let surface = Surface {
                     batch,
                     instance: i as u32,
-                    middle: data.aabb.center(),
+                    aabb: data.aabb,
                 };
                 let material = self.materials.get(&material).map(|(_, m)| m);
                 match material.map_or(Transparency::Disabled, |m| m.transparency) {
@@ -287,12 +309,18 @@ impl RenderWorld3D {
                 }
             }
         }
-        out.instances.clear();
-        out.opaque.clear();
+        out.order.clear();
+        out.groups.clear();
         for i in sorted(keys.into_iter()) {
-            let (s, first) = (&opaque[i], out.instances.len() as u32);
-            out.opaque.push(Batch3D { first, ..s.batch });
-            out.instances.push(s.instance);
+            let (s, first) = (&opaque[i], out.order.len() as u32);
+            match out.groups.last_mut() {
+                Some(last) if last.batch.is_like(&s.batch) => last.batch.count += 1,
+                _ => out.groups.push(Group {
+                    batch: Batch3D { first, ..s.batch },
+                    aabb: s.aabb,
+                }),
+            }
+            out.order.push(s.instance);
         }
     }
 }
@@ -341,6 +369,39 @@ impl Frustum3D {
     pub fn depth(&self, point: Vec3) -> f32 {
         self.depth.dot(point.extend(1.0))
     }
+
+    /// Whether something in this box can be seen, which `transform` moves to the
+    /// world. Also `true` for some boxes that are just outside, near an edge.
+    pub fn is_visible(&self, aabb: &Aabb, transform: &Affine3A) -> bool {
+        // The box around it in the world: its middle, and from there to its
+        // sides.
+        let (m, t) = (transform.matrix3, transform.translation);
+        let (middle, half) = (Vec3A::from(aabb.center()), Vec3A::from(aabb.size * 0.5));
+        let axes = [m.x_axis.abs(), m.y_axis.abs(), m.z_axis.abs()];
+        let reach = |v: Vec3A| axes[0] * v.x + axes[1] * v.y + axes[2] * v.z;
+        let half = reach(half);
+        // The largest numbers in all this, for what rounding does to them.
+        let most = (reach(middle.abs()) + t.abs() + half).extend(1.0);
+        let middle = (m * middle + t).extend(1.0);
+
+        // Of a point p in clip space -p.w <= x, y <= p.w and 0 <= z <= p.w. The
+        // last lane never leaves out anything that the others do not.
+        let c = self.clip;
+        let middle = c * middle;
+        let mut error = c.x_axis.abs() * most.x + c.y_axis.abs() * most.y;
+        error += c.z_axis.abs() * most.z + c.w_axis.abs();
+        error = (error + error.wwww()) * (8.0 * f32::EPSILON);
+        let is_outside = |side: fn(Vec4) -> Vec4| {
+            // How far inside the middle is, and how much farther a corner.
+            let mut most = side(middle) + error;
+            most += side(c.x_axis).abs() * half.x;
+            most += side(c.y_axis).abs() * half.y;
+            most += side(c.z_axis).abs() * half.z;
+            most.cmplt(Vec4::ZERO).any()
+        };
+        // Left, bottom and near; right, top and far.
+        !is_outside(|v| vec4(v.w, v.w, 0.0, v.w) + v) && !is_outside(|v| v.wwww() - v)
+    }
 }
 
 impl CameraView3D {
@@ -366,6 +427,14 @@ pub struct Batch3D {
     pub count: u32,
 }
 
+impl Batch3D {
+    /// Whether one call can draw both.
+    fn is_like(&self, other: &Self) -> bool {
+        let what = |b: &Self| (b.mesh, b.surface, b.material, b.mirrored);
+        what(self) == what(other)
+    }
+}
+
 /// What a view draws: first `opaque`, then `transparent`, both in this order.
 /// From [`RenderWorld3D::batches`], one for each view.
 #[derive(Clone, Debug, Default)]
@@ -376,10 +445,21 @@ pub struct Batches3D {
     pub opaque: Vec<Batch3D>,
     /// The farthest first.
     pub transparent: Vec<Batch3D>,
-    /// The layout that `opaque` and `blended` were made for.
+    /// The layout that all below was made for, whatever the view sees of it.
     layout: u64,
-    /// Those of `transparent`, in tree order.
+    /// What `opaque` is made of, with instances in `order`.
+    groups: Vec<Group>,
+    order: Vec<u32>,
+    /// What `transparent` is made of, in tree order.
     blended: Vec<Surface>,
+}
+
+/// One surface of all instances that can be drawn at once.
+#[derive(Clone, Debug)]
+struct Group {
+    batch: Batch3D,
+    /// Around the surface, in the space of the mesh.
+    aabb: Aabb,
 }
 
 /// One surface of one instance.
@@ -388,8 +468,8 @@ struct Surface {
     /// Without its place in the list.
     batch: Batch3D,
     instance: u32,
-    /// Of its box, in the space of the mesh.
-    middle: Vec3,
+    /// In the space of the mesh.
+    aabb: Aabb,
 }
 
 /// What [`SceneTree::draw_list`] meets on its way through the tree: the visible
