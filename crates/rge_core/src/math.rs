@@ -94,6 +94,20 @@ impl Color {
         )
     }
 
+    /// From `"#rrggbb"` or `"#rrggbbaa"`, as scene files have it.
+    pub(crate) fn from_text(text: &str) -> Option<Self> {
+        let hex = text.trim_start_matches('#');
+        if !hex.is_ascii() || (hex.len() != 6 && hex.len() != 8) {
+            return None;
+        }
+        let part = |i: usize| {
+            let part = u8::from_str_radix(hex.get(i..i + 2)?, 16);
+            part.ok().map(|v| v as f32 / 255.0)
+        };
+        let a = if hex.len() == 8 { part(6)? } else { 1.0 };
+        Some(Self::rgba(part(0)?, part(2)?, part(4)?, a))
+    }
+
     /// Mixes toward black by `amount` (0..1), like Godot's `Color.darkened`.
     pub fn darkened(self, amount: f32) -> Color {
         let k = 1.0 - amount.clamp(0.0, 1.0);

@@ -1,12 +1,18 @@
 //! Properties of 3D nodes by name: `node_types_3d` against the nodes.
 
 use rge_core::prelude::*;
-use rge_core::{Property3D, Property3DKind, node_type_3d, node_types_3d};
+use rge_core::{
+    MeshInstance3D, Property3D, Property3DKind, ResourceKind3D, node_type_3d, node_types_3d,
+    resource_type_3d, resource_types_3d,
+};
 
 fn add(tree: &mut SceneTree, type_name: &str) -> NodeId {
     let kind = match type_name {
         "Node3D" => NodeKind::Node3D,
         "Camera3D" => NodeKind::Camera3D(Camera3D::default()),
+        "MeshInstance3D" => NodeKind::MeshInstance3D(MeshInstance3D::default()),
+        "DirectionalLight3D" => NodeKind::DirectionalLight3D(DirectionalLight3D::default()),
+        "WorldEnvironment" => NodeKind::WorldEnvironment(Box::default()),
         other => panic!("{other} is not tested"),
     };
     tree.add_child(tree.root(), Node::new(type_name, kind))
@@ -23,6 +29,12 @@ fn sample(p: &Property3D) -> Variant {
             let quoted = |n: &&&str| format!("\"{n}\"") != p.default;
             (*names.iter().find(quoted).expect("two names")).into()
         }
+        Property3DKind::Color => Color::rgba(0.45, 0.1, 0.9, 0.5).into(),
+        Property3DKind::Int { max, .. } => max.into(),
+        Property3DKind::Vec2 { .. } => vec2(0.25, 0.5).into(),
+        Property3DKind::Texture => TextureId(7).into(),
+        Property3DKind::Resource(ResourceKind3D::Mesh) => MeshId(7).into(),
+        Property3DKind::Resource(ResourceKind3D::Material) => Material3DId(7).into(),
         other => panic!("{other:?} is not tested"),
     }
 }
@@ -134,4 +146,93 @@ fn the_same_value_is_no_change() {
     tree.set_property_3d(id, "position:x", 0.0);
     tree.update_transforms();
     assert_eq!(tree.counters().since(before).transforms_updated, 0);
+}
+
+/// Colors in every form that files have, and ids.
+#[test]
+fn lights_meshes_and_environments_have_properties() {
+    let mut tree = SceneTree::new();
+    let light = add(&mut tree, "DirectionalLight3D");
+    for (value, expected) in [
+        (Variant::from("#ff8000"), Color::hex(0xff8000)),
+        ("#ff800080".into(), {
+            let half = 128.0 / 255.0;
+            Color::rgba(1.0, half, 0.0, half)
+        }),
+        (vec3(0.45, 0.1, 0.9).into(), Color::rgb(0.45, 0.1, 0.9)),
+        (
+            Quat::from_xyzw(0.1, 0.2, 0.3, 0.4).into(),
+            Color::rgba(0.1, 0.2, 0.3, 0.4),
+        ),
+        (Color::RED.into(), Color::RED),
+    ] {
+        assert!(tree.set_property_3d(light, "light_color", value.clone()));
+        let color = tree.directional_light_3d(light).unwrap().light_color;
+        assert_eq!(color, expected, "{value:?}");
+        assert_eq!(
+            tree.property_3d(light, "light_color"),
+            Some(expected.into())
+        );
+    }
+    assert!(tree.set_property_3d(light, "position:y", 2.0));
+    let wrong: [(&str, Variant); 5] = [
+        ("light_color", "red".into()),
+        ("light_color", 1.0.into()),
+        ("light_color:x", 1.0.into()),
+        ("light_energy", Color::RED.into()),
+        ("mesh", MeshId(1).into()),
+    ];
+    for (name, value) in wrong {
+        let old = *tree.directional_light_3d(light).unwrap();
+        assert!(!tree.set_property_3d(light, name, value), "{name}");
+        assert_eq!(*tree.directional_light_3d(light).unwrap(), old);
+    }
+
+    let shown = add(&mut tree, "MeshInstance3D");
+    let mesh = tree.meshes.add(BoxMesh::default());
+    let material = tree.materials_3d.add(StandardMaterial3D::default());
+    assert!(tree.set_property_3d(shown, "mesh", mesh));
+    assert!(tree.set_property_3d(shown, "material_override", material));
+    let expected = MeshInstance3D {
+        mesh,
+        material_override: material,
+    };
+    assert_eq!(*tree.mesh_instance_3d(shown).unwrap(), expected);
+    assert!(!tree.set_property_3d(shown, "mesh", material));
+    assert!(!tree.set_property_3d(shown, "mesh", "#crate"));
+    assert_eq!(tree.property_3d(shown, "mesh"), Some(mesh.into()));
+
+    // It has properties, but no place.
+    let world = add(&mut tree, "WorldEnvironment");
+    assert!(tree.set_property_3d(world, "background_mode", "color"));
+    assert!(tree.set_property_3d(world, "ambient_light_energy", 2));
+    let environment = tree.environment(world).unwrap();
+    assert_eq!(environment.background_mode, rge_core::BackgroundMode::Color);
+    assert_eq!(environment.ambient_light_energy, 2.0);
+    assert!(!tree.set_property_3d(world, "position", Vec3::ONE));
+    assert_eq!(tree.property_3d(world, "position"), None);
+}
+
+#[test]
+fn types_of_resources_are_listed() {
+    let names: Vec<_> = resource_types_3d().iter().map(|t| t.name).collect();
+    let mut once = names.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), names.len());
+    for t in resource_types_3d() {
+        assert_eq!(resource_type_3d(t.name).unwrap().name, t.name);
+        assert!(t.name.ends_with("Mesh") == (t.of == ResourceKind3D::Mesh));
+        for p in t.properties {
+            assert_eq!(t.property(p.name).unwrap().name, p.name);
+            assert!(p.name != "type" && p.in_files);
+        }
+        // Each mesh but an `ArrayMesh` has one material.
+        assert_eq!(
+            t.of == ResourceKind3D::Mesh,
+            t.property("material").is_some()
+        );
+    }
+    assert!(resource_type_3d("ArrayMesh").is_none());
+    assert!(node_type_3d("BoxMesh").is_none());
 }

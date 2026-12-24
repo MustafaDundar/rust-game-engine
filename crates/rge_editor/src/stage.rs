@@ -111,7 +111,7 @@ impl Stage {
         let wrong = |n: &Rc<NodeText>| {
             let live = self.node(n.uid()).and_then(|id| self.tree.node(id));
             let d = n.desc();
-            live.is_some_and(|n| n.kind.is_3d())
+            live.is_some_and(|n| n.kind.has_properties_3d())
                 && (d.position.is_some() || d.rotation_degrees.is_some() || d.scale.is_some())
         };
         if how == Sync::Patch && scene.nodes().any(wrong) {

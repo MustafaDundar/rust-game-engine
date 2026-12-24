@@ -35,6 +35,47 @@
 //!     ],
 //! )
 //! ```
+//!
+//! Meshes and materials are maps with a `"type"` of [`resource_types_3d`], and
+//! of their properties those that are not the default. What several nodes use
+//! has a name in the `resources` of the root, and `"#name"` stands for it:
+//!
+//! ```
+//! # let text = r##"
+//! (
+//!     format: 3,
+//!     name: "Room",
+//!     type: "Node3D",
+//!     resources: {
+//!         "wood": {"type": "StandardMaterial3D", "albedo_color": "#aa7744"},
+//!         "crate": {"type": "BoxMesh", "size": (1, 1, 1), "material": "#wood"},
+//!     },
+//!     children: [
+//!         (name: "Crate", type: "MeshInstance3D", properties: {"mesh": "#crate"}),
+//!         (name: "Floor", type: "MeshInstance3D", properties: {
+//!             "mesh": {"type": "PlaneMesh", "size": (20, 20)},
+//!             "material_override": {"type": "StandardMaterial3D", "albedo_color": "#667755"},
+//!         }),
+//!         (name: "Sun", type: "DirectionalLight3D", properties: {"rotation_degrees": (-50, 30, 0)}),
+//!     ],
+//! )
+//! # "##;
+//! # use rge_core::prelude::*;
+//! # let scene = rge_core::PackedScene::parse(text, "").unwrap();
+//! # let mut tree = SceneTree::new();
+//! # tree.instantiate_scene(tree.root(), &scene).unwrap();
+//! # let floor = tree.get_node("Room/Floor").unwrap();
+//! # assert!(tree.meshes.get(tree.mesh_instance_3d(floor).unwrap().mesh).is_some());
+//! ```
+//!
+//! As in Godot, all instances of a file share its meshes and materials: a script
+//! that changes the mesh of one with [`Meshes::get_mut`](crate::Meshes::get_mut)
+//! changes all. To change one alone, give it a copy first
+//! ([`Meshes::duplicate`](crate::Meshes::duplicate),
+//! [`Materials3D::duplicate`](crate::Materials3D::duplicate)). What was changed
+//! stays so for new instances as long as a node shows it. After a change of
+//! level, [`SceneTree::remove_unused_resources_3d`] frees what is left over.
+//! Meshes that code made ([`ArrayMesh`](crate::ArrayMesh)) cannot be saved.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -43,11 +84,16 @@ use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::properties_3d::{properties_for_file, set_from_file};
+use crate::resources_of_files::{FileState, Reader, ResourceDesc, Writer, check_name};
 use crate::{
     AnimatedSprite, Button, CharacterBody, Color, EmissionShape, FontId, HAlign, Node, NodeId,
-    NodeKind, NodeType3D, Particles, SceneTree, Shape2D, TextureId, TileChoice, TileCollision,
-    TileMapLayer, TileSet, Variant, node_type_3d, node_types_3d,
+    NodeKind, NodeType3D, Particles, Property3D, Property3DKind, ResourceType3D, SceneTree,
+    Shape2D, TextureId, TileChoice, TileCollision, TileMapLayer, TileSet, Variant, node_type_3d,
+    node_types_3d, resource_type_3d, resource_types_3d,
 };
+
+#[doc(hidden)]
+pub use crate::resources_of_files::SceneOrigin;
 
 /// Everything that can go wrong loading or saving a scene.
 #[derive(Debug)]
@@ -127,29 +173,10 @@ impl ColorValue {
         match self {
             ColorValue::Rgb(r, g, b) => Ok(Color::rgb(*r, *g, *b)),
             ColorValue::Rgba(r, g, b, a) => Ok(Color::rgba(*r, *g, *b, *a)),
-            ColorValue::Hex(s) => {
-                let hex = s.trim_start_matches('#');
-                let parse =
-                    |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map(|v| v as f32 / 255.0);
-                let bad = || SceneError::Parse {
-                    path: PathBuf::from(node),
-                    message: format!("invalid color '{s}'"),
-                };
-                if !hex.is_ascii() || (hex.len() != 6 && hex.len() != 8) {
-                    return Err(bad());
-                }
-                let a = if hex.len() == 8 {
-                    parse(6).map_err(|_| bad())?
-                } else {
-                    1.0
-                };
-                Ok(Color::rgba(
-                    parse(0).map_err(|_| bad())?,
-                    parse(2).map_err(|_| bad())?,
-                    parse(4).map_err(|_| bad())?,
-                    a,
-                ))
-            }
+            ColorValue::Hex(s) => Color::from_text(s).ok_or_else(|| SceneError::Parse {
+                path: PathBuf::from(node),
+                message: format!("invalid color '{s}'"),
+            }),
         }
     }
 
@@ -235,8 +262,11 @@ pub enum KeyValueDesc {
 impl KeyValueDesc {
     /// The value for a key of a track that animates `property`.
     fn to_value(&self, node: &str, property: &str) -> Result<crate::TweenValue, SceneError> {
-        let is_color =
-            crate::TweenProperty::parse(property) == Some(crate::TweenProperty::Modulate);
+        let is_color = match crate::TweenProperty::parse(property) {
+            Some(crate::TweenProperty::Modulate) => true,
+            Some(crate::TweenProperty::In3D(path)) => path.is_color(),
+            _ => false,
+        };
         Ok(match self {
             Self::Float(f) => (*f).into(),
             Self::Vec2(x, y) => Vec2::new(*x, *y).into(),
@@ -367,8 +397,8 @@ impl KeyframeAnimationDesc {
                     path: PathBuf::from(node),
                     message: format!(
                         "track '{}': not an animatable property (use {ANIMATED_2D}, or a \
-                         number or rotation of a 3D node such as position:z, \
-                         rotation_degrees, quaternion or fov)",
+                         number, rotation or color of a 3D node such as position:z, \
+                         rotation_degrees, quaternion, fov or light_color)",
                         t.path
                     ),
                 });
@@ -809,13 +839,13 @@ impl MetaValue {
             Variant::Vec2(v) => MetaValue::Vec2(v.x, v.y),
             Variant::Vec3(v) => MetaValue::Vec3(v.x, v.y, v.z),
             Variant::Quat(q) => MetaValue::Quat(q.x, q.y, q.z, q.w),
-            Variant::Nil | Variant::Node(_) | Variant::Array(_) => return None,
+            _ => return None,
         })
     }
 }
 
 /// A value in a node's `properties`: `true`, `3`, `2.5`, `"text"`, `(x, y)`,
-/// `(x, y, z)` or a quaternion `(x, y, z, w)`.
+/// `(x, y, z)`, a quaternion `(x, y, z, w)` or a map, for a mesh or a material.
 ///
 /// More will come, so a `match` on it needs a `_` arm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -829,8 +859,10 @@ pub enum PropertyValue {
     Vec2((f32, f32)),
     Vec3((f32, f32, f32)),
     Quat((f32, f32, f32, f32)),
+    Map(BTreeMap<String, PropertyValue>),
 }
 
+/// `Nil` for a map.
 impl From<&PropertyValue> for Variant {
     fn from(v: &PropertyValue) -> Self {
         match v {
@@ -841,12 +873,13 @@ impl From<&PropertyValue> for Variant {
             PropertyValue::Vec2(v) => Variant::Vec2(v2(*v)),
             PropertyValue::Vec3((x, y, z)) => Variant::Vec3(Vec3::new(*x, *y, *z)),
             PropertyValue::Quat((x, y, z, w)) => Variant::Quat(Quat::from_xyzw(*x, *y, *z, *w)),
+            PropertyValue::Map(_) => Variant::Nil,
         }
     }
 }
 
 impl PropertyValue {
-    fn from_variant(v: &Variant) -> Option<Self> {
+    pub(crate) fn from_variant(v: &Variant) -> Option<Self> {
         Some(match v {
             Variant::Bool(b) => Self::Bool(*b),
             Variant::Int(i) => Self::Int(*i),
@@ -856,7 +889,12 @@ impl PropertyValue {
             Variant::Vec2(v) => Self::Vec2(t2(*v)),
             Variant::Vec3(v) => Self::Vec3((*v).into()),
             Variant::Quat(q) => Self::Quat((*q).into()),
-            Variant::Nil | Variant::Node(_) | Variant::Array(_) => return None,
+            Variant::Color(c) => match ColorValue::from_color(*c) {
+                ColorValue::Hex(text) => Self::Str(text),
+                ColorValue::Rgb(r, g, b) => Self::Vec3((r, g, b)),
+                ColorValue::Rgba(r, g, b, a) => Self::Quat((r, g, b, a)),
+            },
+            _ => return None,
         })
     }
 }
@@ -1102,10 +1140,17 @@ fn align_name(align: HAlign) -> Option<String> {
 #[serde(default, deny_unknown_fields)]
 pub struct NodeDesc {
     /// In the root node: the version of the file format that the scene needs.
-    /// `None` is 1. Scenes with 3D nodes need 2, and get it when they are
-    /// written. Other nodes may have it too, where it means nothing.
+    /// `None` is 1. Scenes with 3D nodes need 2 or more, and get it when they
+    /// are written. Other nodes may have it too, where it means nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<u32>,
+    /// In the root node: meshes and 3D materials that several nodes use, by the
+    /// names they have in `properties` as `"#name"`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub resources: BTreeMap<String, BTreeMap<String, PropertyValue>>,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub origin: SceneOrigin,
     pub name: String,
     /// Node type such as `"Node2D"`, `"Sprite2D"`, `"CharacterBody2D"`. Defaults to `Node2D`.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
@@ -1718,7 +1763,8 @@ pub struct NodeDesc {
 
 impl NodeDesc {
     /// The version of the file format that this node and those below it need, if
-    /// that is not the first one: the newest of their 3D types and properties.
+    /// that is not the first one: the newest of their 3D types and properties,
+    /// and of their `resources`.
     pub fn needed_format(&self) -> Option<u32> {
         let types = node_types_3d();
         let own = types
@@ -1735,19 +1781,33 @@ impl NodeDesc {
             let since = known.filter_map(|t| t.property(name)).map(|p| p.since);
             since.min().unwrap_or(2)
         });
+        let resources = self.resources.values().map(|desc| {
+            let of_type = |t: &&ResourceType3D| {
+                matches!(desc.get("type"), Some(PropertyValue::Str(name)) if t.name == name)
+            };
+            let known = resource_types_3d().iter().find(of_type);
+            let since = |t: &'static ResourceType3D| {
+                let properties = desc.keys().filter_map(|name| t.property(name));
+                properties.map(|p| p.since).chain([t.since]).max()
+            };
+            known.and_then(since).unwrap_or(3)
+        });
         let below = self.children.iter().filter_map(Self::needed_format);
-        own.chain(properties).chain(below).max()
+        own.chain(properties).chain(resources).chain(below).max()
     }
 }
 
 /// The newest version of the file format that can be read.
 fn newest_format() -> u32 {
-    let of_type = |t: &NodeType3D| t.properties.iter().map(|p| p.since).chain([t.since]).max();
-    node_types_3d()
-        .iter()
-        .filter_map(of_type)
-        .max()
-        .unwrap_or(1)
+    let newest = |since: u32, properties: &[Property3D]| {
+        let properties = properties.iter().map(|p| p.since);
+        properties.fold(since, u32::max)
+    };
+    let nodes = node_types_3d().iter();
+    let nodes = nodes.map(|t| newest(t.since, t.properties));
+    let resources = resource_types_3d().iter();
+    let resources = resources.map(|t| newest(t.since, t.properties));
+    nodes.chain(resources).max().unwrap_or(1)
 }
 
 /// An error if a scene is of a newer format than can be read.
@@ -1772,7 +1832,7 @@ fn t2(v: Vec2) -> (f32, f32) {
     (v.x, v.y)
 }
 
-fn ron_options() -> ron::Options {
+pub(crate) fn ron_options() -> ron::Options {
     ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
 }
 
@@ -1814,10 +1874,15 @@ impl PackedScene {
         })?;
         let mut scene = Self::parse(&text, path.parent().unwrap_or(Path::new(".")))?;
         scene.base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        // Whoever loads the file shares its meshes and materials.
+        scene.root.origin = SceneOrigin::file(path);
         Ok(scene)
     }
 
     /// Parses scene text. Relative paths in it resolve against `base_dir`.
+    ///
+    /// Keep the scene and instance it often: its instances share their meshes and
+    /// materials, while the same text, parsed again, makes new ones.
     pub fn parse(text: &str, base_dir: impl Into<PathBuf>) -> Result<Self, SceneError> {
         /// What a newer format has cannot be known, but this stays.
         #[derive(Default, Deserialize)]
@@ -1826,7 +1891,7 @@ impl PackedScene {
             format: Option<u32>,
         }
         let base_dir = base_dir.into();
-        let root = match ron_options().from_str::<NodeDesc>(text) {
+        let mut root = match ron_options().from_str::<NodeDesc>(text) {
             Ok(root) => root,
             Err(e) => {
                 let only: OnlyFormat = ron_options().from_str(text).unwrap_or_default();
@@ -1838,6 +1903,7 @@ impl PackedScene {
             }
         };
         check_format(root.format, &base_dir)?;
+        root.origin = SceneOrigin::new();
         Ok(Self { root, base_dir })
     }
 
@@ -1911,6 +1977,12 @@ impl PackedScene {
             add(&tiles.filter(|t| !t.is_empty()));
             add(&d.material.as_ref().and_then(|m| m.shader.clone()));
             add(&d.theme);
+            for value in d.properties.values() {
+                textures_in(value, &mut |file| out.push(base.join(file)));
+            }
+            for desc in d.resources.values() {
+                textures_in_resource(desc, &mut |file| out.push(base.join(file)));
+            }
             if let Some(inst) = &d.instance {
                 let path = base.join(inst);
                 // Each file once, whatever way leads to it.
@@ -1939,7 +2011,7 @@ impl PackedScene {
     /// Builds a [`Node`] tree ready for `SceneTree::add_child`, loading assets and creating scripts.
     pub fn instantiate(&self, tree: &mut SceneTree) -> Result<Node, SceneError> {
         let mut state = Building {
-            has_format: self.root.format.is_some(),
+            file: FileState::new(&self.root),
             ..Building::default()
         };
         let node = build(&self.root, tree, &self.base_dir, &mut state)?;
@@ -1955,7 +2027,7 @@ impl PackedScene {
     pub fn instantiate_lenient(&self, tree: &mut SceneTree) -> (Node, Vec<SceneProblem>) {
         let mut state = Building {
             problems: Some(Vec::new()),
-            has_format: self.root.format.is_some(),
+            file: FileState::new(&self.root),
             ..Building::default()
         };
         let node = build(&self.root, tree, &self.base_dir, &mut state)
@@ -1967,8 +2039,13 @@ impl PackedScene {
     /// Captures the live subtree at `id` as a scene. Asset paths are written relative to `base_dir`.
     pub fn pack(tree: &SceneTree, id: NodeId, base_dir: impl Into<PathBuf>) -> Option<Self> {
         let base_dir = base_dir.into();
-        let mut root = describe(tree, id, id, &base_dir)?;
+        let mut nodes = Vec::new();
+        collect(tree, id, &mut nodes);
+        let writer = Writer::new(tree, &nodes, &base_dir);
+        let mut root = describe(tree, id, id, &base_dir, &writer)?;
+        root.resources = writer.resources();
         root.format = root.needed_format();
+        root.origin = SceneOrigin::new();
         Some(Self { root, base_dir })
     }
 }
@@ -2030,16 +2107,15 @@ pub struct SceneProblem {
 
 /// The state of building one scene.
 #[derive(Default)]
-struct Building {
+pub(crate) struct Building {
     /// The instanced files being built, to notice a scene inside itself.
     files: Vec<PathBuf>,
     /// Problems so far. `None`: the first one ends the building.
     problems: Option<Vec<SceneProblem>>,
     /// Child indexes of the node being built.
     path: Vec<usize>,
-    /// Whether the file being built says which format it has. Then it may be
-    /// from an engine that knows more.
-    has_format: bool,
+    /// The file that the node being built is in.
+    pub(crate) file: FileState,
     /// Whether an animation has a track that only a 3D node can have.
     has_3d_tracks: bool,
     /// The paths of nodes that stand in for others, as in [`SceneProblem`].
@@ -2048,7 +2124,7 @@ struct Building {
 
 impl Building {
     /// Notes the problem, or returns it if problems are not accepted.
-    fn report(&mut self, error: SceneError) -> Result<(), SceneError> {
+    pub(crate) fn report(&mut self, error: SceneError) -> Result<(), SceneError> {
         let Some(problems) = &mut self.problems else {
             return Err(error);
         };
@@ -2092,9 +2168,12 @@ fn build(
     if is_stand_in {
         state.stand_ins.push(state.path.clone());
     }
-    let is_3d = node.kind.is_3d();
+    let is_3d = node.kind.has_properties_3d();
     if is_3d || !desc.properties.is_empty() {
-        apply_properties(desc, &mut node, state, is_stand_in)?;
+        apply_properties(desc, &mut node, tree, base, state, is_stand_in)?;
+    }
+    if !desc.resources.is_empty() {
+        check_resources(desc, state)?;
     }
 
     if let Some(p) = desc.position {
@@ -2177,7 +2256,9 @@ fn build(
         if !inside {
             state.path.push(i);
         }
+        state.file.place.push(i);
         node.children.push(build(child, tree, base, state)?);
+        state.file.place.pop();
         if !inside {
             state.path.pop();
         }
@@ -2213,7 +2294,7 @@ fn own_node(
         Err(e) => e,
     };
     state.report(match e {
-        SceneError::UnknownType { type_name, .. } if state.has_format => SceneError::Parse {
+        SceneError::UnknownType { type_name, .. } if state.file.has_format => SceneError::Parse {
             path: PathBuf::from(name),
             message: format!("unknown type '{type_name}'{NEWER}"),
         },
@@ -2225,12 +2306,14 @@ fn own_node(
 }
 
 /// What else can be wrong if a file with a `format` has something unknown.
-const NEWER: &str = ", or the scene was made with a newer RGE";
+pub(crate) const NEWER: &str = ", or the scene was made with a newer RGE";
 
 /// Gives a 3D node its `properties`, and says what is wrong with them.
 fn apply_properties(
     desc: &NodeDesc,
     node: &mut Node,
+    tree: &mut SceneTree,
+    base: &Path,
     state: &mut Building,
     is_stand_in: bool,
 ) -> Result<(), SceneError> {
@@ -2239,7 +2322,7 @@ fn apply_properties(
         path: PathBuf::from(&desc.name),
         message,
     };
-    if !node.kind.is_3d() {
+    if !node.kind.has_properties_3d() {
         return state.report(bad(format!(
             "'properties' are for 3D nodes, and this is a {type_name}: write its fields without \
              them"
@@ -2252,11 +2335,24 @@ fn apply_properties(
         ))?;
     }
     for (name, value) in &desc.properties {
-        let Err(mut message) = set_from_file(node, name, &value.into()) else {
+        let property = node_type_3d(type_name).and_then(|t| t.property(name));
+        let mut value = Variant::from(value);
+        if let Some(property) = property.filter(|p| p.in_files) {
+            let mut reader = Reader {
+                tree,
+                base,
+                state,
+                node: &desc.name,
+            };
+            match reader.value(property, &desc.properties[name])? {
+                Some(read) => value = read,
+                None => continue,
+            }
+        }
+        let Err(mut message) = set_from_file(node, name, &value) else {
             continue;
         };
-        let is_known = node_type_3d(type_name).is_some_and(|t| t.property(name).is_some());
-        if state.has_format && !is_known {
+        if state.file.has_format && property.is_none() {
             message.push_str(NEWER);
         }
         // Of what is only a stand-in, the properties are not known.
@@ -2272,6 +2368,7 @@ fn apply_properties(
     ];
     for (field, _) in of_2d.into_iter().filter(|(_, is_set)| *is_set) {
         let instead = match field {
+            _ if !node.kind.is_3d() => "it has no place".to_owned(),
             "anchor" => "a 3D node has none".to_owned(),
             _ => format!("write it into its 'properties': {{\"{field}\": ...}}"),
         };
@@ -2280,6 +2377,47 @@ fn apply_properties(
         )))?;
     }
     Ok(())
+}
+
+/// Says what is wrong with the `resources` of a node. Those that nobody uses are
+/// not looked into.
+fn check_resources(desc: &NodeDesc, state: &mut Building) -> Result<(), SceneError> {
+    let bad = |message: String| SceneError::Parse {
+        path: PathBuf::from(&desc.name),
+        message,
+    };
+    if !state.file.place.is_empty() {
+        let message = "'resources' belong into the root of the file: \"#name\" finds them there";
+        return state.report(bad(message.to_owned()));
+    }
+    for name in desc.resources.keys() {
+        if let Err(e) = check_name(name) {
+            state.report(bad(e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Calls `found` with the path of each picture that a mesh or material names.
+fn textures_in_resource(desc: &ResourceDesc, found: &mut impl FnMut(&str)) {
+    let resource_type = match desc.get("type") {
+        Some(PropertyValue::Str(name)) => resource_type_3d(name),
+        _ => None,
+    };
+    for (name, value) in desc {
+        let property = resource_type.and_then(|t| t.property(name));
+        match (property.map(|p| p.kind), value) {
+            (Some(Property3DKind::Texture), PropertyValue::Str(file)) => found(file),
+            _ => textures_in(value, found),
+        }
+    }
+}
+
+/// The same for the value of a property.
+fn textures_in(value: &PropertyValue, found: &mut impl FnMut(&str)) {
+    if let PropertyValue::Map(desc) = value {
+        textures_in_resource(desc, found);
+    }
 }
 
 /// The tracks of a node with animations that only a 3D node can have.
@@ -2377,7 +2515,7 @@ fn check_tracks(desc: &NodeDesc, root: &Node, state: &mut Building) -> Result<()
             if state.stand_ins.contains(&place(target)) {
                 continue;
             }
-            let instead = match kind.is_3d() {
+            let instead = match kind.has_properties_3d() {
                 true => String::new(),
                 false => format!(" to animate (use {ANIMATED_2D})"),
             };
@@ -2404,9 +2542,9 @@ fn instance(path: PathBuf, tree: &mut SceneTree, state: &mut Building) -> Result
     }
     let sub = PackedScene::load(&path)?;
     state.files.push(file);
-    let has_format = std::mem::replace(&mut state.has_format, sub.root.format.is_some());
+    let file = std::mem::replace(&mut state.file, FileState::new(&sub.root));
     let inner = build(&sub.root, tree, &sub.base_dir, state);
-    state.has_format = has_format;
+    state.file = file;
     state.files.pop();
     inner
 }
@@ -2499,6 +2637,9 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
         // Their settings are in `properties`.
         "Node3D" => NodeKind::Node3D,
         "Camera3D" => NodeKind::Camera3D(crate::Camera3D::default()),
+        "MeshInstance3D" => NodeKind::MeshInstance3D(crate::MeshInstance3D::default()),
+        "DirectionalLight3D" => NodeKind::DirectionalLight3D(crate::DirectionalLight3D::default()),
+        "WorldEnvironment" => NodeKind::WorldEnvironment(Box::default()),
         "Sprite2D" => {
             let tex = texture(&d.texture)?.unwrap_or(TextureId::WHITE);
             if let Some(normal) = texture(&d.normal_map)? {
@@ -3367,7 +3508,7 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
 }
 
 #[cfg(feature = "image")]
-fn load_texture(
+pub(crate) fn load_texture(
     tree: &mut SceneTree,
     path: &Path,
     pixelated: bool,
@@ -3381,7 +3522,7 @@ fn load_texture(
 }
 
 #[cfg(not(feature = "image"))]
-fn load_texture(
+pub(crate) fn load_texture(
     _tree: &mut SceneTree,
     path: &Path,
     _pixelated: bool,
@@ -3425,7 +3566,7 @@ fn parse_align(s: Option<&str>) -> HAlign {
 // Live tree -> file
 // ---------------------------------------------------------------------------
 
-fn relative_asset(path: Option<&Path>, base: &Path) -> Option<String> {
+pub(crate) fn relative_asset(path: Option<&Path>, base: &Path) -> Option<String> {
     let path = path?;
     let rel = path.strip_prefix(base).unwrap_or(path);
     Some(rel.to_string_lossy().replace('\\', "/"))
@@ -3456,14 +3597,24 @@ fn relative_path(tree: &SceneTree, root: NodeId, from: NodeId, to: NodeId) -> Op
     Some(parts.join("/"))
 }
 
-fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<NodeDesc> {
+fn describe(
+    tree: &SceneTree,
+    root: NodeId,
+    id: NodeId,
+    base: &Path,
+    writer: &Writer,
+) -> Option<NodeDesc> {
     let n = tree.node(id)?;
     // A 3D node may have a 2D transform left, which means nothing.
-    let local_3d = tree.local_3d(id);
-    let t = match local_3d {
-        Some(_) => &crate::Transform2D::IDENTITY,
-        None => &n.transform,
+    let is_3d = n.kind.has_properties_3d();
+    let t = match is_3d {
+        true => &crate::Transform2D::IDENTITY,
+        false => &n.transform,
     };
+    let properties = is_3d.then(|| {
+        let place = tree.local_3d(id).unwrap_or_default();
+        writer.values(properties_for_file(&place, &n.kind))
+    });
     let mut d = NodeDesc {
         name: n.name.clone(),
         type_name: Some(n.kind.class_name().to_owned()),
@@ -3471,11 +3622,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
             .script(id)
             .and_then(|s| tree.scripts.name_of(s))
             .map(str::to_owned),
-        properties: local_3d
-            .iter()
-            .flat_map(|local| properties_for_file(local, &n.kind))
-            .filter_map(|(k, v)| Some((k.to_owned(), PropertyValue::from_variant(&v)?)))
-            .collect(),
+        properties: properties.unwrap_or_default(),
         position: (t.position != Vec2::ZERO).then(|| t2(t.position)),
         rotation_degrees: (t.rotation != 0.0).then(|| t.rotation.to_degrees()),
         scale: (t.scale != Vec2::ONE).then(|| t2(t.scale)),
@@ -3526,7 +3673,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
                     .collect()
             })
             .unwrap_or_default(),
-        anchor: n.anchor.filter(|_| local_3d.is_none()).map(t2),
+        anchor: n.anchor.filter(|_| !is_3d).map(t2),
         groups: n.groups.clone(),
         meta: n
             .meta
@@ -4379,7 +4526,7 @@ fn describe(tree: &SceneTree, root: NodeId, id: NodeId, base: &Path) -> Option<N
     }
 
     for &c in n.children() {
-        d.children.push(describe(tree, root, c, base)?);
+        d.children.push(describe(tree, root, c, base, writer)?);
     }
     Some(d)
 }

@@ -1594,4 +1594,25 @@ const TYPES: &[NodeTypeInfo] = &[
         "",
         &[VISIBILITY_3D, NODE],
     ),
+    info(
+        "3D",
+        "MeshInstance3D",
+        "Shows a mesh: a box, a sphere or another shape",
+        "",
+        &[VISIBILITY_3D, NODE],
+    ),
+    info(
+        "3D",
+        "DirectionalLight3D",
+        "A sun: shines on everything from the same side",
+        "",
+        &[VISIBILITY_3D, NODE],
+    ),
+    info(
+        "3D",
+        "WorldEnvironment",
+        "The background of the 3D world and the light from all sides",
+        "",
+        &[VISIBILITY_3D, NODE],
+    ),
 ];

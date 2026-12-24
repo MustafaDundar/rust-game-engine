@@ -233,18 +233,18 @@ impl TweenValue {
             Variant::Float(v) => Some((*v as f32).into()),
             Variant::Vec3(v) => Some((*v).into()),
             Variant::Quat(v) => Some((*v).into()),
+            Variant::Color(v) => Some((*v).into()),
             _ => None,
         }
     }
 
-    /// `None` for colors.
-    fn to_variant(self) -> Option<Variant> {
+    fn to_variant(self) -> Variant {
         match self {
-            TweenValue::Float(v) => Some(v.into()),
-            TweenValue::Vec2(v) => Some(v.into()),
-            TweenValue::Vec3(v) => Some(v.into()),
-            TweenValue::Quat(v) => Some(v.into()),
-            TweenValue::Color(_) => None,
+            TweenValue::Float(v) => v.into(),
+            TweenValue::Vec2(v) => v.into(),
+            TweenValue::Vec3(v) => v.into(),
+            TweenValue::Quat(v) => v.into(),
+            TweenValue::Color(v) => v.into(),
         }
     }
 
@@ -320,9 +320,10 @@ pub enum TweenProperty {
     /// `"frame"` (float, rounded down): the frame of an `AnimatedSprite2D`. With no
     /// current animation it is the sheet cell, for frame-by-frame keyframe animation.
     Frame,
-    /// Any other number or rotation of 3D nodes, by its name in scene files:
-    /// `"position:z"`, `"rotation_degrees"`, `"rotation_degrees:y"` or `"fov"`
-    /// (see [`node_types_3d`](crate::node_types_3d)), and `"quaternion"` (Quat).
+    /// Any other number, rotation or color of 3D nodes, by its name in scene
+    /// files: `"position:z"`, `"rotation_degrees"`, `"rotation_degrees:y"`,
+    /// `"fov"` or `"light_color"` (see [`node_types_3d`](crate::node_types_3d)),
+    /// and `"quaternion"` (Quat).
     In3D(PropertyPath3D),
 }
 
@@ -617,7 +618,7 @@ impl TweenBuilder<'_> {
         duration: f32,
     ) -> Self {
         let to = to.into();
-        let is_3d = self.tree.is_3d(node);
+        let is_3d = self.tree.has_properties_3d(node);
         let parsed = TweenProperty::parse(property)
             .filter(|p| is_3d || !matches!(p, TweenProperty::In3D(_)));
         let Some(parsed) = parsed else {
@@ -809,11 +810,16 @@ impl SceneTree {
         self.tweens.retain(|t| t.bound != node);
     }
 
+    /// Whether its properties are those that `node_types_3d` lists.
+    fn has_properties_3d(&self, id: NodeId) -> bool {
+        self.node(id).is_some_and(|n| n.kind.has_properties_3d())
+    }
+
     /// A property that tweens and animations change. `None` if the node has none
     /// of that name.
     pub(crate) fn animated(&mut self, id: NodeId, property: TweenProperty) -> Option<TweenValue> {
         if let Some(path) = property.path_3d()
-            && self.is_3d(id)
+            && self.has_properties_3d(id)
         {
             return TweenValue::from_variant(&self.read_3d(id, path).ok()?);
         }
@@ -829,15 +835,18 @@ impl SceneTree {
     ) -> Result<(PropertyPath3D, Variant), String> {
         let path = property.path_3d();
         let path = path.ok_or_else(|| format!("no 3D node has a property {property:?}"))?;
-        let value = value.to_variant();
-        let value = value.ok_or_else(|| format!("'{path}' is no color"))?;
-        self.check_3d(id, path, &value)?;
-        Ok((path, value))
+        let fits = self.check_3d(id, path, &value.to_variant())?;
+        // Files write colors as three numbers too, but between the two there is
+        // nothing.
+        if fits.as_color().is_some() && !matches!(value, TweenValue::Color(_)) {
+            return Err(format!("'{path}' takes a Color, not {value:?}"));
+        }
+        Ok((path, fits))
     }
 
     pub(crate) fn set_animated(&mut self, id: NodeId, property: TweenProperty, value: TweenValue) {
         let Some(node) = self.node(id) else { return };
-        let is_3d = node.kind.is_3d();
+        let is_3d = node.kind.has_properties_3d();
         if !is_3d && !matches!(property, TweenProperty::In3D(_)) {
             if let Some(n) = self.node_mut(id) {
                 property.set(n, value);

@@ -14,14 +14,14 @@
 //! Godot recommends `ConfigFile` for settings; it is also fine for small game
 //! saves. Files Godot writes with `ConfigFile.save()` load here too (for the
 //! value types RGE knows: null, bools, ints, floats, strings, `Vector2`,
-//! `Vector3`, `Quaternion` and arrays).
+//! `Vector3`, `Quaternion`, `Color` and arrays).
 
 use std::fmt::Write as _;
 use std::path::Path;
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::Variant;
+use crate::{Color, Variant};
 
 /// Errors from [`ConfigFile::load`] and [`ConfigFile::parse`].
 #[derive(Debug)]
@@ -240,7 +240,12 @@ fn write_float(f: f64) -> String {
 
 fn write_value(v: &Variant) -> String {
     match v {
-        Variant::Nil | Variant::Node(_) => "null".into(),
+        // The ids mean nothing in another run.
+        Variant::Nil
+        | Variant::Node(_)
+        | Variant::Mesh(_)
+        | Variant::Material3D(_)
+        | Variant::Texture(_) => "null".into(),
         Variant::Bool(b) => b.to_string(),
         Variant::Int(i) => i.to_string(),
         Variant::Float(f) => write_float(*f),
@@ -263,6 +268,7 @@ fn write_value(v: &Variant) -> String {
         Variant::Vec2(v) => write_numbers("Vector2", &v.to_array()),
         Variant::Vec3(v) => write_numbers("Vector3", &v.to_array()),
         Variant::Quat(q) => write_numbers("Quaternion", &q.to_array()),
+        Variant::Color(c) => write_numbers("Color", &[c.r, c.g, c.b, c.a]),
         Variant::Array(items) => {
             let inner: Vec<String> = items.iter().map(write_value).collect();
             format!("[{}]", inner.join(", "))
@@ -417,6 +423,9 @@ impl Parser {
                         self.numbers().map(|n| Variant::Vec3(Vec3::from_array(n)))
                     }
                     "Quaternion" => self.numbers().map(|n| Variant::Quat(Quat::from_array(n))),
+                    "Color" => self
+                        .numbers()
+                        .map(|[r, g, b, a]| Variant::Color(Color::rgba(r, g, b, a))),
                     "" => Err(Incomplete::Bad(format!(
                         "unexpected `{}`",
                         self.peek().unwrap_or(' ')
@@ -426,7 +435,7 @@ impl Parser {
                         .map(Variant::Float)
                         .map_err(|_| Incomplete::Bad(format!("`{w}` is not a number"))),
                     w => w.parse().map(Variant::Int).map_err(|_| {
-                        Incomplete::Bad(format!("unknown value `{w}` (types RGE reads: null, bool, int, float, \"string\", Vector2(x, y), Vector3(x, y, z), Quaternion(x, y, z, w), [arrays])"))
+                        Incomplete::Bad(format!("unknown value `{w}` (types RGE reads: null, bool, int, float, \"string\", Vector2(x, y), Vector3(x, y, z), Quaternion(x, y, z, w), Color(r, g, b, a), [arrays])"))
                     }),
                 }
             }
@@ -514,9 +523,11 @@ mod tests {
         cfg.set_value("a", "at", Vec3::new(64.0, -0.1, 1e-9));
         cfg.set_value("a", "turn", turn);
         cfg.set_value("a", "none", Quat::IDENTITY);
+        cfg.set_value("a", "tint", Color::rgba(1.0, 0.45, 0.0, 0.5));
         let text = cfg.to_text();
         assert!(text.contains("none=Quaternion(0, 0, 0, 1)\n"), "{text}");
         assert!(text.contains("at=Vector3(64, -0.1"), "{text}");
+        assert!(text.contains("tint=Color(1, 0.4"), "{text}");
         assert_eq!(ConfigFile::parse(&text).unwrap(), cfg);
         // Godot's own for whole numbers.
         let cfg = ConfigFile::parse("cell=Vector3i(1, -2, 3)\n").unwrap();
@@ -526,6 +537,7 @@ mod tests {
             "Vector3(1, 2)",
             "Vector3(1, 2, 3, 4)",
             "Quaternion(1, 2, 3)",
+            "Color(1, 2, 3)",
         ] {
             let e = ConfigFile::parse(&format!("x={bad}\n")).unwrap_err();
             assert!(matches!(e, ConfigError::Parse { line: 1, .. }), "{e}");
@@ -546,7 +558,7 @@ mod tests {
         cfg.erase_section("a");
         assert!(!cfg.has_section("a"));
 
-        let err = ConfigFile::parse("[ok]\nx=1\ny=Color(1, 0, 0, 1)\n").unwrap_err();
+        let err = ConfigFile::parse("[ok]\nx=1\ny=Rect2(1, 0, 0, 1)\n").unwrap_err();
         assert!(matches!(err, ConfigError::Parse { line: 3, .. }), "{err}");
         assert!(ConfigFile::parse("x=\"open").is_err());
         assert!(ConfigFile::parse("[broken\n").is_err());
