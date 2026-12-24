@@ -65,6 +65,70 @@ pub fn moving_nodes(count: usize) -> SceneTree {
     tree
 }
 
+/// The same as [`idle_nodes`] in 3D.
+pub fn idle_nodes_3d(count: usize) -> SceneTree {
+    let mut tree = empty();
+    add_grouped_3d(&mut tree, count, |i| {
+        let at = vec3((i % 100) as f32, 0.0, (i / 100) as f32);
+        Node::new(format!("N{i}"), NodeKind::Node3D).with_position_3d(at)
+    });
+    tree
+}
+
+fn add_grouped_3d(tree: &mut SceneTree, count: usize, node: impl Fn(usize) -> Node) {
+    let root = tree.root();
+    for (g, first) in (0..count).step_by(100).enumerate() {
+        let children = (first..count.min(first + 100)).map(&node);
+        let group = Node::new(format!("Group{g}"), NodeKind::Node3D);
+        tree.add_child(root, group.with_children(children));
+    }
+}
+
+/// Turns around its starting point, on the ground.
+struct Orbit3D {
+    center: Vec3,
+    angle: f32,
+}
+
+impl Script for Orbit3D {
+    fn process(&mut self, ctx: &mut Ctx, delta: f32) {
+        self.angle += delta;
+        let (sin, cos) = self.angle.sin_cos();
+        ctx.transform_3d_mut().position = self.center + vec3(cos, 0.0, sin) * 10.0;
+    }
+}
+
+/// The same as [`moving_nodes`] in 3D.
+pub fn moving_nodes_3d(count: usize) -> SceneTree {
+    let mut tree = empty();
+    add_grouped_3d(&mut tree, count, |i| {
+        let center = vec3((i % 100) as f32 * 12.0, 0.0, (i / 100) as f32 * 7.0);
+        let angle = i as f32;
+        Node::new(format!("N{i}"), NodeKind::Node3D)
+            .with_position_3d(center)
+            .with_script(Orbit3D { center, angle })
+    });
+    tree
+}
+
+/// `count` 3D nodes that do nothing, below one that moves.
+pub fn moving_parent_3d(count: usize) -> SceneTree {
+    let mut tree = empty();
+    let children = (0..count).map(|i| {
+        let at = vec3((i % 100) as f32, 0.0, (i / 100) as f32);
+        Node::new(format!("N{i}"), NodeKind::Node3D).with_position_3d(at)
+    });
+    let parent = Node::new("Parent", NodeKind::Node3D)
+        .with_script(Orbit3D {
+            center: Vec3::ZERO,
+            angle: 0.0,
+        })
+        .with_children(children);
+    let root = tree.root();
+    tree.add_child(root, parent);
+    tree
+}
+
 /// An empty node that takes a crowd of children.
 pub fn crowd() -> (SceneTree, NodeId) {
     let mut tree = empty();

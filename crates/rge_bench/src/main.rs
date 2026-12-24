@@ -83,6 +83,15 @@ fn main() {
         300,
         || scenes::tile_map_characters(1_000, 100),
     );
+    bench.scene("Idle 3D nodes", "50,000", 300, || {
+        scenes::idle_nodes_3d(50_000)
+    });
+    bench.scene("Moving 3D nodes", "10,000", 300, || {
+        scenes::moving_nodes_3d(10_000)
+    });
+    bench.scene("3D nodes under one moving parent", "10,000", 300, || {
+        scenes::moving_parent_3d(10_000)
+    });
     if bench.rows.is_empty() {
         let only = bench.options.only.unwrap_or_default();
         let names = bench.left_out.join("\n  ");

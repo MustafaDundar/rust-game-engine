@@ -89,6 +89,12 @@ func _run() -> void:
 			func() -> Node: return Scenes.tile_map(1_000))
 	await _scene("Characters on a tile map", "100 on 1,000 x 1,000", 300,
 			func() -> Node: return Scenes.tile_map_characters(1_000, 100))
+	await _scene("Idle 3D nodes", "50,000", 300,
+			func() -> Node: return Scenes.idle_nodes_3d(50_000))
+	await _scene("Moving 3D nodes", "10,000", 300,
+			func() -> Node: return Scenes.moving_nodes_3d(10_000))
+	await _scene("3D nodes under one moving parent", "10,000", 300,
+			func() -> Node: return Scenes.moving_parent_3d(10_000))
 
 	if rows.is_empty():
 		printerr("no scenario has \"%s\" in its name; there are:\n  %s" % [
