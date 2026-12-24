@@ -11,7 +11,7 @@ use rge_core::{
 };
 use wgpu::util::DeviceExt;
 
-use crate::GpuTexture;
+use crate::{GpuTexture, uniform_block};
 
 /// A corner of a triangle. Layout must match `mesh.wgsl`.
 #[repr(C)]
@@ -183,23 +183,9 @@ impl Canvas3D {
     /// `globals` is the layout of a group with one uniform block, of `size` bytes
     /// here.
     pub fn new(device: &wgpu::Device, globals: &wgpu::BindGroupLayout, size: u64) -> Self {
-        let frame = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rge 3D frame"),
-            size,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rge 3D frame"),
-            layout: globals,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame.as_entire_binding(),
-            }],
-        });
         let places_capacity = 64;
         Self {
-            frame: (frame, group),
+            frame: uniform_block(device, globals, "rge 3D frame", size),
             batches: Batches3D::default(),
             meshes: HashMap::new(),
             materials: HashMap::new(),

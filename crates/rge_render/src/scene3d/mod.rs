@@ -4,15 +4,13 @@
 //!
 //! Nothing here exists before the first list with a `Camera3D` is drawn.
 
-use std::collections::HashMap;
-
 use bytemuck::{Pod, Zeroable};
 use rge_core::{
     Batch3D, Batches3D, BlendMode, CullMode3D, Material3DId, RenderScene3D, RenderWorld3D,
     Transparency,
 };
 
-use crate::Renderer;
+use crate::{PipelineParts, Renderer};
 
 mod resources;
 
@@ -56,7 +54,7 @@ impl Frame3D {
 
 /// What needs a pipeline of its own: which triangles are not drawn, and whether
 /// what is behind shines through.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Look {
     culled: Option<wgpu::Face>,
     is_transparent: bool,
@@ -87,8 +85,8 @@ pub(crate) struct Pipelines3D {
     material_layout: wgpu::BindGroupLayout,
     mesh_layout: wgpu::PipelineLayout,
     background: wgpu::RenderPipeline,
-    /// Made when they are first needed.
-    meshes: HashMap<Look, wgpu::RenderPipeline>,
+    /// Made when they are first needed. There are at most six.
+    meshes: Vec<(Look, wgpu::RenderPipeline)>,
 }
 
 /// Whether 3D can be drawn.
@@ -159,34 +157,29 @@ impl Pipelines3D {
             &[Some(globals_layout), Some(&material_layout)],
         );
         let background_layout = layout("rge 3D background layout", &[Some(globals_layout)]);
-        let background = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rge 3D background"),
+        let background = PipelineParts {
+            label: "rge 3D background",
             layout: Some(&background_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_background"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
+            module: &module,
+            entries: ["vs_background", "fs_background"],
+            buffers: &[],
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(depth(false, wgpu::CompareFunction::Always)),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_background"),
-                compilation_options: Default::default(),
-                targets: &[Some(format.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+            target: format.into(),
+        };
+        let background = background.make(device);
         Self {
             module,
             material_layout,
             mesh_layout,
             background,
-            meshes: HashMap::new(),
+            meshes: Vec::new(),
         }
+    }
+
+    fn get(&self, look: Look) -> Option<&wgpu::RenderPipeline> {
+        let mut all = self.meshes.iter();
+        all.find(|(l, _)| *l == look).map(|(_, pipeline)| pipeline)
     }
 
     fn make(
@@ -201,15 +194,12 @@ impl Pipelines3D {
             true => wgpu::CompareFunction::LessEqual,
             false => wgpu::CompareFunction::Less,
         };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rge mesh pipeline"),
+        PipelineParts {
+            label: "rge mesh pipeline",
             layout: Some(&self.mesh_layout),
-            vertex: wgpu::VertexState {
-                module: &self.module,
-                entry_point: Some("vs_mesh"),
-                compilation_options: Default::default(),
-                buffers: &[Some(Vertex::layout()), Some(Place::layout())],
-            },
+            module: &self.module,
+            entries: ["vs_mesh", "fs_mesh"],
+            buffers: &[Some(Vertex::layout()), Some(Place::layout())],
             primitive: wgpu::PrimitiveState {
                 // As in Godot. Only which face is culled changes for what is
                 // mirrored: the shader wants to know how a triangle is seen.
@@ -218,22 +208,15 @@ impl Pipelines3D {
                 ..Default::default()
             },
             depth_stencil: Some(depth(!look.is_transparent, compare)),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &self.module,
-                entry_point: Some("fs_mesh"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: look
-                        .is_transparent
-                        .then(|| Renderer::blend_state(BlendMode::Mix)),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+            target: wgpu::ColorTargetState {
+                format,
+                blend: look
+                    .is_transparent
+                    .then(|| Renderer::blend_state(BlendMode::Mix)),
+                write_mask: wgpu::ColorWrites::ALL,
+            },
+        }
+        .make(device)
     }
 }
 
@@ -321,7 +304,7 @@ impl Renderer {
             }
             last = new;
             let look = Look::of(world, batch.material, batch.mirrored);
-            if pipelines.meshes.contains_key(&look) {
+            if pipelines.get(look).is_some() {
                 continue;
             }
             let (made, error) =
@@ -330,7 +313,7 @@ impl Renderer {
                 self.error(format!("nothing is drawn in 3D: {e}"));
                 return false;
             }
-            pipelines.meshes.insert(look, made);
+            pipelines.meshes.push((look, made));
         }
         let mut errors = Vec::new();
         // There may also be another texture behind a known id.
@@ -437,7 +420,7 @@ impl Renderer {
             let new = Some((batch.material, batch.mirrored));
             if look != new {
                 let of = Look::of(&scene.world, batch.material, batch.mirrored);
-                let Some(pipeline) = pipelines.meshes.get(&of) else {
+                let Some(pipeline) = pipelines.get(of) else {
                     continue;
                 };
                 pass.set_pipeline(pipeline);
