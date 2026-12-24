@@ -3,6 +3,8 @@ extends RefCounted
 
 const Orbit := preload("res://orbit.gd")
 const Orbit3D := preload("res://orbit_3d.gd")
+const OrbitMesh := preload("res://orbit_mesh.gd")
+const Turn := preload("res://turn.gd")
 const Walker := preload("res://walker.gd")
 const RayCaster := preload("res://ray_caster.gd")
 const Scroll := preload("res://scroll.gd")
@@ -91,6 +93,73 @@ static func moving_parent_3d(count: int) -> Node3D:
 		node.position = Vector3(i % 100, 0.0, i / 100)
 		parent.add_child(node)
 	return parent
+
+
+## `count` boxes in rows of 100, 2 metres apart around the middle, with one mesh
+## and four materials, below a sun without shadows. `camera` looks at them.
+static func _meshes(count: int, camera: Camera3D, moving: bool) -> Node3D:
+	var root := Node3D.new()
+	root.add_child(camera)
+	var sun := DirectionalLight3D.new()
+	sun.name = "Sun"
+	sun.rotation_degrees = Vector3(-50.0, 30.0, 0.0)
+	sun.shadow_enabled = false
+	root.add_child(sun)
+	var environment := Environment.new()
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	environment.ambient_light_color = Color(0.3, 0.35, 0.4)
+	var world := WorldEnvironment.new()
+	world.name = "World"
+	world.environment = environment
+	root.add_child(world)
+	var cube := BoxMesh.new()
+	var materials: Array[StandardMaterial3D] = []
+	for color: int in [0xd06050ff, 0x60b070ff, 0x5080d0ff, 0xd0b050ff]:
+		var material := StandardMaterial3D.new()
+		material.albedo_color = Color.hex(color)
+		# RGE has neither metal nor roughness yet, and no highlights.
+		material.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+		materials.append(material)
+	var rows := ceili(count / 100.0)
+	_add_grouped_3d(root, count, func(i: int) -> MeshInstance3D:
+		var node: MeshInstance3D = OrbitMesh.new() if moving else MeshInstance3D.new()
+		node.name = "M%d" % i
+		node.mesh = cube
+		node.material_override = materials[i % 4]
+		var place := Vector3(i % 100, 0.0, i / 100)
+		node.position = (place - Vector3(99.0, 0.0, rows - 1.0) / 2.0) * 2.0
+		if moving:
+			node.center = node.position
+			node.angle = i
+		return node)
+	return root
+
+
+## Sees all of them, from above.
+static func _resting_camera() -> Camera3D:
+	var camera := Camera3D.new()
+	camera.name = "Camera"
+	camera.position = Vector3(0.0, 150.0, 130.0)
+	camera.rotation_degrees = Vector3(-55.0, 0.0, 0.0)
+	return camera
+
+
+## `count` boxes that do nothing, all seen.
+static func meshes_3d(count: int) -> Node3D:
+	return _meshes(count, _resting_camera(), false)
+
+
+## The boxes of `meshes_3d`, around a camera that turns.
+static func meshes_3d_around(count: int) -> Node3D:
+	var camera := Turn.new()
+	camera.name = "Camera"
+	camera.position = Vector3(0.0, 5.0, 0.0)
+	return _meshes(count, camera, false)
+
+
+## The boxes of `meshes_3d`, each moved by a script of its own every frame.
+static func moving_meshes_3d(count: int) -> Node3D:
+	return _meshes(count, _resting_camera(), true)
 
 
 ## A child for a crowd: with a name of its own, or named like all the others.

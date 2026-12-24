@@ -92,6 +92,19 @@ fn main() {
     bench.scene("3D nodes under one moving parent", "10,000", 300, || {
         scenes::moving_parent_3d(10_000)
     });
+    bench.drawn_scene("3D meshes", "10,000", 300, renderer.as_mut(), || {
+        scenes::meshes_3d(10_000)
+    });
+    bench.drawn_scene(
+        "3D meshes, camera turns",
+        "10,000",
+        300,
+        renderer.as_mut(),
+        || scenes::meshes_3d_around(10_000),
+    );
+    bench.drawn_scene("Moving 3D meshes", "10,000", 300, renderer.as_mut(), || {
+        scenes::moving_meshes_3d(10_000)
+    });
     if bench.rows.is_empty() {
         let only = bench.options.only.unwrap_or_default();
         let names = bench.left_out.join("\n  ");

@@ -1331,6 +1331,16 @@ Nothing counts who uses an id. Remove such a copy with `remove` when its node go
 `tree.remove_unused_resources_3d()` removes all meshes and materials that came from scene files and that no node
 in the tree uses any more.
 
+**Many meshes** are quick when they share: all nodes with the same mesh and the same material are drawn with one
+draw call, and meshes that the camera does not see are left out. So give 1,000 crates one mesh id and one material
+id, not a mesh each. Moving the nodes is cheap, but `meshes.get_mut` sends the whole mesh to the graphics card
+again. Transparent ones share a draw call only where nothing else lies between them. A change of color with
+`materials_3d.get_mut` counts for all that use the material.
+
+**Textures** in 3D have mipmaps, smaller copies that keep them calm in the distance. They need a third more
+memory, and only textures of 3D materials have them. With `TextureFilter3D::Linear` or `Nearest` a material does
+without.
+
 Nodes are moved with methods of their own:
 
 ```rust
@@ -1403,8 +1413,8 @@ tree.set_global_transform_3d(crate_id, global);
 What differs from Godot:
 
 - Meshes and materials are ids in `tree.meshes` and `tree.materials_3d`, not objects that count who uses them.
-- `texture_filter` is in the material only: `pixelated` of a texture counts in 2D. There are no mipmaps
-  yet, so the two filters with mipmaps look like those without.
+- `texture_filter` is in the material only: `pixelated` of a texture counts in 2D. Mipmaps are made by
+  themselves, without an import setting. The picture of another scene (`draw_scene`) has none.
 - The `colors` of an `ArrayMesh` are sRGB, like every `Color`. In Godot they are linear unless the material has
   `vertex_color_is_srgb`, so the same numbers look darker here.
 - One `DirectionalLight3D` gives light, the first visible one. There are no shadows, no other lights and no
@@ -1525,8 +1535,8 @@ handler never runs while another script is mutably borrowed.
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [x] A scene editor
-- [x] 3D: meshes, a simple material, one sun and ambient light
-- [ ] More 3D: mipmaps and faster drawing of many meshes, metal and roughness, more lights, shadows, glTF files, physics
+- [x] 3D: meshes, a simple material, one sun and ambient light, mipmaps, many meshes with one draw call
+- [ ] More 3D: metal and roughness, more lights, shadows, glTF files, physics
 - [ ] Tile map, animation and script editing in the editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -1561,6 +1571,8 @@ Desteklenenler:
   - Işık yoksa ağlar (mesh) siyah görünür: bir güneş ya da ortam ışığı ekleyin
   - Kodla yapılan üçgenlerin ön yüzü, köşeleri **saat yönünde** görünen yüzdür (Godot'daki gibi, glTF'in tersi)
   - Ağlar ve materyaller **paylaşılır**: aynı sahne dosyasının kopyaları da aynı materyali kullanır, birinde yapılan değişiklik hepsinde görünür. Tek bir düğüm için `duplicate` ile kopya alın; bölüm değişince kullanılmayanları `remove_unused_resources_3d()` siler
+  - Aynı ağı ve aynı materyali kullanan bütün düğümler tek çizim çağrısıyla (draw call) çizilir, kameranın görmediği ağlar atlanır: 1.000 kasa için tek ağ ve tek materyal yeter
+  - 3B'deki resimlerin küçük kopyaları (mipmap) kendiliğinden hazırlanır, uzaktaki yüzeyler titreşmez; bunlar üçte bir oranında daha fazla bellek ister, 2B'yi etkilemez
 - Godot'daki gibi stretch modları: oyun tek bir çözünürlüğe göre tasarlanır, her pencere ve
   telefon ekranına sığdırılır (`canvas_items`, `viewport`, siyah bantlar, tam sayı ölçekleme)
 - Dokunmatik ekran: çoklu dokunuş, `TouchScreenButton`, sanal joystick; menüler parmakla da çalışır

@@ -95,6 +95,12 @@ func _run() -> void:
 			func() -> Node: return Scenes.moving_nodes_3d(10_000))
 	await _scene("3D nodes under one moving parent", "10,000", 300,
 			func() -> Node: return Scenes.moving_parent_3d(10_000))
+	await _drawn_scene("3D meshes", "10,000", 300,
+			func() -> Node: return Scenes.meshes_3d(10_000))
+	await _drawn_scene("3D meshes, camera turns", "10,000", 300,
+			func() -> Node: return Scenes.meshes_3d_around(10_000))
+	await _drawn_scene("Moving 3D meshes", "10,000", 300,
+			func() -> Node: return Scenes.moving_meshes_3d(10_000))
 
 	if rows.is_empty():
 		printerr("no scenario has \"%s\" in its name; there are:\n  %s" % [
@@ -201,16 +207,21 @@ func _measure(planned: int, build: Callable) -> Dictionary:
 		"step": step,
 		"draw": draw,
 		"pairs": roundi(Performance.get_monitor(Performance.PHYSICS_2D_COLLISION_PAIRS)),
-		"items": RenderingServer.viewport_get_render_info(viewport,
-				RenderingServer.VIEWPORT_RENDER_INFO_TYPE_CANVAS,
-				RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME),
-		"draw_calls": RenderingServer.viewport_get_render_info(viewport,
-				RenderingServer.VIEWPORT_RENDER_INFO_TYPE_CANVAS,
-				RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME),
+		"items": _render_info(viewport, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME),
+		"draw_calls": _render_info(
+				viewport, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME),
 		"note": note,
 	}
 	await _remove(scene)
 	return result
+
+
+## What a viewport drew in its last frame, in 2D and in 3D.
+func _render_info(viewport: RID, info: RenderingServer.ViewportRenderInfo) -> int:
+	return (RenderingServer.viewport_get_render_info(viewport,
+			RenderingServer.VIEWPORT_RENDER_INFO_TYPE_CANVAS, info)
+			+ RenderingServer.viewport_get_render_info(viewport,
+			RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, info))
 
 
 func _remove(scene: Node) -> void:

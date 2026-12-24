@@ -43,10 +43,11 @@ The counters are averages per frame:
 - Pairs tested: pairs of shapes compared to find collisions, touching or not. Pairs that were left out
   because the boxes around them are apart do not count, nor do pairs of rigid bodies that both sleep;
   `Counters::boxes_tested`, which is not in the table, tells how many boxes were looked at for that.
-- Draw items: items in the draw list, such as sprites and tiles.
-- Draw calls: calls to the graphics driver.
+- Draw items: 2D items in the draw list, such as sprites and tiles. For meshes, the Notes column tells
+  how many were drawn in the last frame.
+- Draw calls: calls to the graphics driver, in the last frame.
 
-They come from `SceneTree::counters()` and `Renderer::draw_calls()`, which also work in tests. Unlike
+They come from `SceneTree::counters()`, `Renderer::draw_calls()` and `Renderer::meshes_drawn()`, which also work in tests. Unlike
 times they are the same on every machine, so tests can hold them to a limit; the scenes in
 `rge_bench::scenes` take their size as a parameter for that. Counting is too cheap to measure: with
 and without it, the times below differ by less than two runs of the same program do.
@@ -65,6 +66,9 @@ and without it, the times below differ by less than two runs of the same program
 | Idle 3D nodes | the idle nodes, as `Node3D`s |
 | Moving 3D nodes | the moving nodes, as `Node3D`s |
 | 3D nodes under one moving parent | `Node3D`s that do nothing, all below one that a script moves |
+| 3D meshes | a field of boxes with one mesh and 4 materials, all on screen; nothing moves |
+| 3D meshes, camera turns | the same field around a camera that turns by one degree per frame |
+| Moving 3D meshes | the resting camera, but each box moves itself in `process` |
 
 ## Rules for comparing
 
@@ -91,12 +95,56 @@ CPU: Intel(R) Xeon(R) Processor @ 2.10GHz, 4 threads, linux
 Graphics: llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan, software)
 ```
 
+### Many meshes
+
+Surfaces with the same mesh and the same material share one draw call, meshes that the camera does not
+see are left out, and where nothing changed, nothing is sorted or sent again. "Before" is the first version
+that drew meshes, with one draw call for each. The median ms of five full runs of each, taking turns:
+
+| Scenario | Size | Before | Now | Draw calls before | Now | Meshes drawn before | Now |
+|---|---|--:|--:|--:|--:|--:|--:|
+| 3D meshes: step | 10,000 | 0.024 | 0.022 | – | – | – | – |
+| 3D meshes: draw_list | 10,000 | 0.859 | 0.753 | – | – | – | – |
+| 3D meshes: render | 10,000 | 1.571 | 0.206 | 10,000 | 4 | 10,000 | 10,000 |
+| 3D meshes, camera turns: step | 10,000 | 0.024 | 0.020 | – | – | – | – |
+| 3D meshes, camera turns: draw_list | 10,000 | 0.849 | 0.702 | – | – | – | – |
+| 3D meshes, camera turns: render | 10,000 | 1.539 | 0.399 | 10,000 | 4 | 10,000 | 2,905 |
+| Moving 3D meshes: step | 10,000 | 1.236 | 1.242 | – | – | – | – |
+| Moving 3D meshes: draw_list | 10,000 | 0.585 | 0.453 | – | – | – | – |
+| Moving 3D meshes: render | 10,000 | 1.456 | 0.562 | 10,000 | 4 | 10,000 | 10,000 |
+
+What stands out:
+
+- `render` takes a quarter to an eighth of the time where meshes rest, and two fifths where all of them move.
+- The draw list does the same work in both versions. It is quicker here probably because the driver,
+  which draws on the same four processor cores, has less to do beside it.
+- The draw list walks over all nodes in each frame, also where none changed. That is the largest part now.
+- With a real GPU the time that it needs is not in these rows. Fewer draw calls help there too, and so does
+  leaving out what is not seen, but this machine cannot measure it.
+
+2D does the same work as before, with the same counters. The rows that are drawn, and the plain nodes, once
+more, since they differ by less than the runs do: the median ms of 14 short runs of each, taking turns.
+
+| Scenario | Size | Before | Now |
+|---|---|--:|--:|
+| Idle nodes | 50,000 | 0.885 | 0.889 |
+| Moving nodes | 10,000 | 1.109 | 1.113 |
+| Tile map: step | 1,000 x 1,000 | 0.017 | 0.018 |
+| Tile map: draw_list | 1,000 x 1,000 | 0.603 | 0.607 |
+| Tile map: render | 1,000 x 1,000 | 0.278 | 0.280 |
+| Characters on a tile map | 100 on 1,000 x 1,000 | 0.226 | 0.228 |
+| Sprites: step | 20,000 | 1.119 | 1.117 |
+| Sprites: draw_list | 20,000 | 1.377 | 1.274 |
+| Sprites: render | 20,000 | 1.409 | 1.401 |
+
+Mipmaps are made once for each texture that a 3D material shows, and again after it changed. They take a
+third more graphics memory. Textures that are only used in 2D have none.
+
 ### With 3D nodes
 
-This was measured when there were `Node3D` and `Camera3D`, but nothing 3D was drawn; drawing meshes is not
-measured yet. The transforms of 3D nodes are in a
-table of their own, and only nodes that moved, and those below them, are looked at. This table shows the median
-of seven runs.
+This was measured when there were `Node3D` and `Camera3D`, but nothing 3D was drawn. The
+transforms of 3D nodes are in a table of their own, and only nodes that moved, and those below them, are
+looked at. This table shows the median of seven runs.
 
 | Scenario | Size | Frames | Median ms | p99 ms | Nodes visited | Transforms updated | Pairs tested | Draw items | Draw calls | Notes |
 |---|---|--:|--:|--:|--:|--:|--:|--:|--:|---|

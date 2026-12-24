@@ -53,12 +53,15 @@ The counters are not the same as RGE's:
 - Nodes visited and transforms updated: Godot does not count them, so the columns are empty.
 - Pairs tested: `Performance.PHYSICS_2D_COLLISION_PAIRS`, the pairs its broad phase found, in the
   last frame. RGE counts every pair of shapes it compared.
-- Draw items and draw calls: `RenderingServer.viewport_get_render_info` for the canvas, in the last
-  frame.
+- Draw items and draw calls: `RenderingServer.viewport_get_render_info` for the canvas and for what is
+  visible in 3D, in the last frame. RGE names the meshes that it drew in the Notes column.
 
 RGE's whole frames always include its draw list, even when there is nothing to see. Godot's do the
 matching work (finding what is visible) only with a window. So compare a `--headless` row with RGE's
 time minus the `draw_list` part that RGE's Notes column gives, or use a window for all scenes.
+
+The scenes with meshes have a sun without shadows and materials without highlights, since RGE has neither
+yet. Godot still computes roughness for each pixel, which matters for the GPU's time, not for these rows.
 
 Differences that cannot be avoided: Godot's bodies need a `CollisionShape2D` child, so its physics
 scenes have about twice the nodes; and scripts are GDScript here and Rust there. That second one is

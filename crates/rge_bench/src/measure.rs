@@ -259,7 +259,7 @@ impl Bench {
             ..Default::default()
         });
         let mut totals = [Counters::default(); 2];
-        let mut draw_calls = 0;
+        let (mut draw_calls, mut meshes) = (0, 0);
         let mut renderer = renderer;
         let start = Instant::now();
         let mut frame = |tree: &mut SceneTree, measured: bool| {
@@ -275,6 +275,7 @@ impl Bench {
                 // busy when the next frame is measured.
                 r.wait_for_gpu();
                 draw_calls = u64::from(r.draw_calls());
+                meshes = u64::from(r.meshes_drawn());
                 time
             });
             tree.input.end_frame();
@@ -300,6 +301,9 @@ impl Bench {
             rows[2].note = "no graphics adapter".to_owned();
         } else {
             rows[2].draw_calls = Some(draw_calls);
+            if meshes > 0 {
+                rows[2].note = format!("{} meshes in the last frame", thousands(meshes));
+            }
         }
         self.rows.extend(rows);
     }
