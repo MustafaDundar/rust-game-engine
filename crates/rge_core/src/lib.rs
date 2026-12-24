@@ -14,9 +14,10 @@
 //! * [`Input`] provides an action map (`is_action_pressed("jump")`).
 //! * Text ([`Fonts`], `Label`), screen-space UI (`CanvasLayer`), sprite-sheet
 //!   animation (`AnimatedSprite2D`) and sound ([`Audio`], `AudioStreamPlayer`).
-//! * `Node3D` and [`Camera3D`] are the ground for 3D: places in space
-//!   ([`Transform3D`]) and rays through the screen ([`CameraView3D`]). Nothing 3D
-//!   is drawn yet.
+//! * In 3D, a [`Camera3D`] sees what `MeshInstance3D` nodes show, in the light
+//!   of a [`DirectionalLight3D`] and an [`Environment`], behind all that is 2D.
+//!   Places are [`Transform3D`]s; [`CameraView3D`] leads from the screen into the
+//!   world and back.
 //!
 //! This crate has no windowing or GPU dependencies, so the whole game logic
 //! can be unit-tested headlessly.
@@ -35,6 +36,7 @@ mod counters;
 mod curve;
 mod debug;
 mod draw2d;
+mod environment;
 pub mod fs;
 mod geometry;
 mod input;
@@ -60,6 +62,7 @@ mod physics;
 mod primitives;
 mod properties_3d;
 mod raycast;
+mod render_3d;
 mod render_list;
 mod resources_3d;
 mod rich_text;
@@ -122,8 +125,11 @@ pub use counters::Counters;
 pub use curve::{Curve2D, CurvePoint, PathFollow};
 pub use debug::DebugOverlay;
 pub use draw2d::{Line2D, LineCap, LineJoint, Polygon2D};
+pub use environment::{AmbientLightSource, BackgroundMode, DirectionalLight3D, Environment};
 pub use geometry::{area_centroid_inertia, convex_decompose, is_convex, signed_area2, triangulate};
-pub use glam::{Affine2, Affine3, EulerRot, IVec2, Mat4, Quat, Vec2, Vec3, ivec2, vec2, vec3};
+pub use glam::{
+    Affine2, Affine3, Affine3A, EulerRot, IVec2, Mat4, Quat, Vec2, Vec3, ivec2, vec2, vec3,
+};
 pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
 };
@@ -140,8 +146,8 @@ pub use material_3d::{
 };
 pub use math::{Color, Rect2, Transform2D};
 pub use mesh::{
-    Aabb, ArrayMesh, BoxMesh, CapsuleMesh, CylinderMesh, Mesh, MeshData, MeshId, MeshSurface,
-    Meshes, PlaneMesh, PlaneOrientation, SphereMesh, SurfaceData,
+    Aabb, ArrayMesh, BoxMesh, CapsuleMesh, CylinderMesh, Mesh, MeshData, MeshId, MeshInstance3D,
+    MeshSurface, Meshes, PlaneMesh, PlaneOrientation, SphereMesh, SurfaceData,
 };
 pub use msdf::{MSDF_PIXEL_RANGE, MSDF_SIZE};
 pub use navigation::{
@@ -162,6 +168,10 @@ pub use properties_3d::{
     NodeType3D, Property3D, Property3DKind, PropertyPath3D, node_type_3d, node_types_3d,
 };
 pub use raycast::{RayCast, RayHit, RayQuery};
+pub use render_3d::{
+    Batch3D, Batches3D, Frustum3D, RenderInstance3D, RenderMesh3D, RenderScene3D, RenderSun3D,
+    RenderWorld3D,
+};
 pub use render_list::{
     CanvasView, DrawItem, DrawList, DrawShape, LightNormal, LightShadow, Lighting, SceneTexture,
 };
@@ -196,13 +206,13 @@ pub mod prelude {
     pub use crate::{
         Affine3, Animation, AnimationNode, AnimationPlayer, AnimationTree, ArrayMesh, BlendSpace1D,
         BlendSpace2D, BlendTree, BoxMesh, Camera, Camera3D, CameraView3D, CapsuleMesh, Color,
-        ConfigFile, ContentScale, Ctx, CullMode, Curve2D, CylinderMesh, Ease, EulerRot, FontId,
-        GamepadAxis, GamepadButton, HAlign, IVec2, Input, KeepAspect, Key, LineCap, LineJoint,
-        LoopMode, Mat4, Material3DId, Mesh, MeshId, MeshSurface, MouseButton, Node, NodeId,
-        NodeKind, OneShot, OneShotRequest, PlaneMesh, Projection, Quat, RayHit, RayQuery, Rect2,
-        ScaleMode, SceneTree, Script, Shape2D, SoundId, SphereMesh, StandardMaterial3D,
-        StateMachine, StateMachineTransition, StretchAspect, StretchMode, TextureId, TouchPhase,
-        TouchVisibility, Trans, Transform2D, Transform3D, Variant, Vec2, Vec3, ivec2, synth, vec2,
-        vec3,
+        ConfigFile, ContentScale, Ctx, CullMode, Curve2D, CylinderMesh, DirectionalLight3D, Ease,
+        Environment, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign, IVec2, Input,
+        KeepAspect, Key, LineCap, LineJoint, LoopMode, Mat4, Material3DId, Mesh, MeshId,
+        MeshInstance3D, MeshSurface, MouseButton, Node, NodeId, NodeKind, OneShot, OneShotRequest,
+        PlaneMesh, Projection, Quat, RayHit, RayQuery, Rect2, ScaleMode, SceneTree, Script,
+        Shape2D, SoundId, SphereMesh, StandardMaterial3D, StateMachine, StateMachineTransition,
+        StretchAspect, StretchMode, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D,
+        Transform3D, Variant, Vec2, Vec3, ivec2, synth, vec2, vec3,
     };
 }

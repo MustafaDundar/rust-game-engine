@@ -114,6 +114,9 @@ pub struct DrawList {
     /// Other scenes, to draw into textures before this one (see
     /// [`crate::SceneTree::draw_scene`]).
     pub scene_textures: Vec<SceneTexture>,
+    /// What is drawn behind the items, in place of `clear_color`: the 3D world.
+    /// `None` without a `Camera3D`.
+    pub scene_3d: Option<crate::RenderScene3D>,
 }
 
 /// A picture of another scene tree, for a texture of this one.

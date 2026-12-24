@@ -59,6 +59,16 @@ fn drawn(stage: &mut Stage) -> String {
     format!("{list:?}")
 }
 
+/// It is a canvas: what a camera sees in 3D would only hide behind it.
+#[test]
+fn nothing_3d_is_drawn() {
+    let text = r#"(name: "World", type: "Node3D", children: [(name: "Eyes", type: "Camera3D")])"#;
+    let (_, mut stage) = show(text);
+    let tree = stage.tree_mut();
+    assert!(tree.current_camera_3d().is_some());
+    assert!(tree.draw_list_in(view()).scene_3d.is_none());
+}
+
 #[test]
 fn nothing_in_the_scene_acts() {
     let (d, mut stage) = show(

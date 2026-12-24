@@ -75,6 +75,16 @@ impl Transforms3D {
         self.index.is_empty()
     }
 
+    /// Whether there is or was a 3D node, or one that was only just noted.
+    pub fn was_used(&self) -> bool {
+        !self.is_empty() || self.has_noted()
+    }
+
+    /// Whether something changed since the last update.
+    pub fn has_noted(&self) -> bool {
+        !self.noted.is_empty()
+    }
+
     fn get(&self, slot: u32) -> Option<&Place> {
         let i = *self.index.get(slot as usize)?;
         self.places.get(i as usize)
@@ -389,7 +399,13 @@ impl SceneTree {
         Some(Some(inverse))
     }
 
-    fn global_3d(&self, id: NodeId) -> Affine3A {
+    /// The global transform as of the last update, if there was one since the
+    /// node was added.
+    pub(crate) fn stored_3d(&self, id: NodeId) -> Option<Affine3A> {
+        self.transforms_3d.get(id.index).map(|p| p.global)
+    }
+
+    pub(crate) fn global_3d(&self, id: NodeId) -> Affine3A {
         if !self.is_3d(id) {
             return Affine3A::IDENTITY;
         }

@@ -261,6 +261,14 @@ pub enum NodeKind {
     Node3D,
     /// The eye in the 3D world (see [`crate::CameraView3D`]).
     Camera3D(crate::Camera3D),
+    /// Shows a mesh in the 3D world.
+    MeshInstance3D(crate::MeshInstance3D),
+    /// The sun of the 3D world: it shines along its -Z.
+    DirectionalLight3D(crate::DirectionalLight3D),
+    /// The background of the 3D world, and light from all sides. The first
+    /// visible one in tree order counts. It has no place: 3D children start at
+    /// the origin.
+    WorldEnvironment(Box<crate::Environment>),
     /// Draws a texture (or a solid color with `TextureId::WHITE`).
     Sprite2D {
         texture: TextureId,
@@ -433,6 +441,7 @@ impl NodeKind {
     pub(crate) fn space(&self) -> Space {
         match self {
             NodeKind::Node
+            | NodeKind::WorldEnvironment(_)
             | NodeKind::Timer { .. }
             | NodeKind::AudioStreamPlayer { spatial: None, .. } => Space::None,
             NodeKind::Node2D
@@ -479,12 +488,15 @@ impl NodeKind {
             | NodeKind::ProgressBar(_)
             | NodeKind::AudioStreamPlayer { .. }
             | NodeKind::AudioListener2D { .. } => Space::Canvas,
-            NodeKind::Node3D | NodeKind::Camera3D(_) => Space::World3D,
+            NodeKind::Node3D
+            | NodeKind::Camera3D(_)
+            | NodeKind::MeshInstance3D(_)
+            | NodeKind::DirectionalLight3D(_) => Space::World3D,
         }
     }
 
     /// Whether the node has a 2D transform (everything except `Node`, `Timer`,
-    /// `AudioStreamPlayer` and what `is_3d`).
+    /// `AudioStreamPlayer`, `WorldEnvironment` and what `is_3d`).
     pub fn is_2d(&self) -> bool {
         self.space() == Space::Canvas
     }
@@ -494,6 +506,12 @@ impl NodeKind {
         self.space() == Space::World3D
     }
 
+    /// Whether scene files have its settings in `properties`: 3D nodes, and
+    /// `WorldEnvironment`, which has no transform.
+    pub fn has_properties_3d(&self) -> bool {
+        self.is_3d() || matches!(self, NodeKind::WorldEnvironment(_))
+    }
+
     /// Human readable class name, like Godot's `get_class()`.
     pub fn class_name(&self) -> &'static str {
         match self {
@@ -501,6 +519,9 @@ impl NodeKind {
             NodeKind::Node2D => "Node2D",
             NodeKind::Node3D => "Node3D",
             NodeKind::Camera3D(_) => "Camera3D",
+            NodeKind::MeshInstance3D(_) => "MeshInstance3D",
+            NodeKind::DirectionalLight3D(_) => "DirectionalLight3D",
+            NodeKind::WorldEnvironment(_) => "WorldEnvironment",
             NodeKind::Sprite2D { .. } => "Sprite2D",
             NodeKind::ColorRect { .. } => "ColorRect",
             NodeKind::Circle2D { .. } => "Circle2D",
@@ -811,6 +832,35 @@ impl Node {
     /// A camera in the 3D world.
     pub fn camera_3d(name: impl Into<String>, camera: crate::Camera3D) -> Self {
         Self::new(name, NodeKind::Camera3D(camera))
+    }
+
+    /// Shows a mesh of [`SceneTree::meshes`](crate::SceneTree::meshes) in the 3D
+    /// world.
+    pub fn mesh_instance_3d(name: impl Into<String>, mesh: crate::MeshId) -> Self {
+        let shown = crate::MeshInstance3D {
+            mesh,
+            ..Default::default()
+        };
+        Self::new(name, NodeKind::MeshInstance3D(shown))
+    }
+
+    /// A material for this node only, in place of those of its mesh. For a
+    /// [`Self::mesh_instance_3d`].
+    pub fn with_material_override(mut self, material: crate::Material3DId) -> Self {
+        if let NodeKind::MeshInstance3D(m) = &mut self.kind {
+            m.material_override = material;
+        }
+        self
+    }
+
+    /// The sun of the 3D world.
+    pub fn directional_light_3d(name: impl Into<String>, light: crate::DirectionalLight3D) -> Self {
+        Self::new(name, NodeKind::DirectionalLight3D(light))
+    }
+
+    /// The background of the 3D world, and light from all sides.
+    pub fn world_environment(name: impl Into<String>, environment: crate::Environment) -> Self {
+        Self::new(name, NodeKind::WorldEnvironment(Box::new(environment)))
     }
 
     pub fn sprite(name: impl Into<String>, texture: TextureId, size: Vec2) -> Self {

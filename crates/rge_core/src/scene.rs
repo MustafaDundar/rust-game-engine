@@ -120,6 +120,10 @@ pub struct SceneTree {
     pub meshes: crate::Meshes,
     /// How the surfaces of meshes look (Godot's `StandardMaterial3D`).
     pub materials_3d: crate::Materials3D,
+    /// Draws nothing 3D, whatever cameras there are (Godot's
+    /// `Viewport.disable_3d`).
+    pub disable_3d: bool,
+    pub(crate) drawn_3d: crate::render_3d::Drawn3D,
     /// Themes for controls (see [`crate::Theme`]).
     pub themes: crate::Themes,
     /// The navigation map built from `NavigationRegion2D` nodes.
@@ -266,6 +270,8 @@ impl SceneTree {
             materials: crate::Materials::default(),
             meshes: crate::Meshes::default(),
             materials_3d: crate::Materials3D::default(),
+            disable_3d: false,
+            drawn_3d: Default::default(),
             themes: crate::Themes::default(),
             navigation: crate::NavigationServer::default(),
             default_theme: None,
@@ -2044,6 +2050,7 @@ impl SceneTree {
         let mut rich_jobs: Vec<(NodeId, usize, Affine2, Ctx2)> = Vec::new();
         // The same for the insides of text edits.
         let mut text_edit_jobs: Vec<(NodeId, usize, Affine2, Ctx2)> = Vec::new();
+        let mut found_3d = crate::render_3d::Found3D::default();
         let mut order = 0usize;
         // (node, context, after its children): the last is a marker that
         // comes back to a scroll container to draw its bars on top.
@@ -3173,6 +3180,21 @@ impl SceneTree {
                         [0.0, 0.0, 1.0, 1.0],
                     ))
                 }
+                NodeKind::MeshInstance3D(m) => {
+                    if m.mesh != crate::MeshId::NONE {
+                        found_3d.meshes.push((id, *m));
+                    }
+                    None
+                }
+                NodeKind::DirectionalLight3D(_) => {
+                    found_3d.has_more_suns |= found_3d.sun.is_some();
+                    found_3d.sun.get_or_insert(id);
+                    None
+                }
+                NodeKind::WorldEnvironment(_) => {
+                    found_3d.environment.get_or_insert(id);
+                    None
+                }
                 _ => None,
             };
             if let Some(d) = drawn {
@@ -3334,6 +3356,7 @@ impl SceneTree {
             materials: self.materials.snapshot(),
             time: self.time as f32,
             scene_textures: std::mem::take(&mut self.scene_textures),
+            scene_3d: self.render_scene_3d(found_3d),
         }
     }
 
