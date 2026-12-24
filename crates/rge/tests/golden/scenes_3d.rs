@@ -22,7 +22,7 @@ pub struct Scene3D {
     pub size: (u32, u32),
 }
 
-/// All of them: `tools/web_golden.mjs` has the same names.
+/// All of them. `tools/web_golden.mjs` finds their names here.
 pub const SCENES: [Scene3D; 4] = [
     Scene3D {
         name: "solids_3d",
