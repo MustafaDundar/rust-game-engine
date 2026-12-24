@@ -186,12 +186,11 @@ pub fn validate_wgsl(source: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The error that a scope caught, if any (already known, except with WebGPU in
-/// browsers).
-fn caught(scope: wgpu::ErrorScopeGuard) -> Option<wgpu::Error> {
-    let error = std::pin::pin!(scope.pop());
-    match error.poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(error) => error,
+/// What wgpu's `future` gives, if that is known already (as it is, except with
+/// WebGPU in browsers).
+fn ready<T>(future: impl Future<Output = T>) -> Option<T> {
+    match std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => Some(value),
         Poll::Pending => None,
     }
 }
@@ -936,7 +935,28 @@ impl Renderer {
         let scope = (self.adapter_info.backend != wgpu::Backend::BrowserWebGpu)
             .then(|| self.device.push_error_scope(wgpu::ErrorFilter::Validation));
         let made = make(&self.device);
-        (made, scope.and_then(caught))
+        (made, scope.and_then(|s| ready(s.pop())?))
+    }
+
+    /// The module of a material's shader, or what is wrong with it.
+    fn load_shader(&self, source: String) -> Result<wgpu::ShaderModule, String> {
+        validate_wgsl(&source).map_err(|e| format!("does not compile:\n{e}"))?;
+        let (module, error) = self.catching(|device| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("rge material shader"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        });
+        let Some(error) = error else {
+            return Ok(module);
+        };
+        // The module knows what is wrong, the error often only that something is.
+        let info = ready(module.get_compilation_info()).unwrap_or_default();
+        let mut why: Vec<_> = info.messages.into_iter().map(|m| m.message).collect();
+        if why.is_empty() {
+            why.push(error.to_string());
+        }
+        Err(format!("cannot be used:\n{}", why.join("\n")))
     }
 
     /// The pipeline for a shader (or none) and blend mode, made on first use.
@@ -955,25 +975,10 @@ impl Renderer {
         let shader = shader.filter(|id| {
             if !self.canvas.shader_modules.contains_key(id) {
                 let module = materials.shaders.get(id.0 as usize).and_then(|s| {
-                    let source = material_wgsl(s);
-                    match validate_wgsl(&source) {
-                        Ok(()) => {
-                            let (module, error) = self.catching(|device| {
-                                device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                                    label: Some("rge material shader"),
-                                    source: wgpu::ShaderSource::Wgsl(source.into()),
-                                })
-                            });
-                            match error {
-                                None => Some(module),
-                                Some(e) => {
-                                    self.error(format!("{} cannot be used:\n{e}", name(*id)));
-                                    None
-                                }
-                            }
-                        }
+                    match self.load_shader(material_wgsl(s)) {
+                        Ok(module) => Some(module),
                         Err(e) => {
-                            self.error(format!("{} does not compile:\n{e}", name(*id)));
+                            self.error(format!("{} {e}", name(*id)));
                             None
                         }
                     }
