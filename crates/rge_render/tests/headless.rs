@@ -259,6 +259,37 @@ fn shaders_the_gpu_refuses_draw_plainly() {
     }
 }
 
+/// WebGL2 has nothing for `textureGather`, so the driver's compiler refuses the
+/// shader there. Mesa's Vulkan driver draws it. Mesa's OpenGL refuses it too
+/// with `WGPU_BACKEND=gl MESA_GL_VERSION_OVERRIDE=3.0
+/// MESA_GLES_VERSION_OVERRIDE=3.0` (it needs `libEGL`).
+#[test]
+fn shaders_the_driver_does_not_compile_draw_plainly() {
+    let Some((_guard, mut renderer)) = renderer(32, 32) else {
+        return;
+    };
+    let mut tree = shaded(
+        "fn fragment(f: Fragment) -> vec4<f32> {\n\
+         return vec4(textureGather(0, tex, samp, f.uv).x, 0.0, 0.0, 1.0); }",
+    );
+    tree.set_window_size(vec2(32.0, 32.0), 1.0);
+    let mut errors = Vec::new();
+    for _ in 0..2 {
+        let image = renderer.render_to_image(&tree.draw_list(), Vec::new());
+        errors.append(&mut renderer.take_errors());
+        let color = match errors.as_slice() {
+            [] => [255, 0, 0, 255],
+            [error] => {
+                assert!(error.contains("shader 0 cannot be used"), "{error}");
+                assert!(error.contains("textureGather"), "{error}");
+                [255; 4]
+            }
+            more => panic!("once: {more:?}"),
+        };
+        assert_eq!(pixel(&image.expect("a frame"), 8, 8), color);
+    }
+}
+
 #[test]
 fn pictures_too_large_for_the_gpu_are_drawn_smaller() {
     const RED: [u8; 4] = [255, 0, 0, 255];

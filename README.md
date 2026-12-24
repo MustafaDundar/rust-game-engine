@@ -741,7 +741,9 @@ A shader is a `fragment` function with Godot's canvas_item built-ins in `f`: `uv
 the item's texture is `tex` / `samp`. `uniform name: type = default;` lines declare parameters
 (`f32`, `vec2<f32>`, `vec3<f32>`, `vec4<f32>`, up to 16), read as `u.name`. Shaders are
 checked with naga before they reach the GPU: a mistake is logged with its line and the item is
-drawn plainly instead of stopping the game. Blend modes are Godot's (Mix, Add, Sub, Mul,
+drawn plainly instead of stopping the game. The same happens when the GPU or its driver refuses a
+shader (WebGL2 has no `textureGather`, for example). Not so in browsers with WebGPU: the picture stays
+black there, and the reason is in the browser's console. Blend modes are Godot's (Mix, Add, Sub, Mul,
 PremultAlpha, with Godot's blend factors) and light modes are Normal, Unshaded and LightOnly.
 Nodes take `use_parent_material`, and scene files take
 `material: (shader: "flash.wgsl", params: {"flash": [0.5]}, blend_mode: Add)`.

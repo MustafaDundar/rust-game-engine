@@ -928,14 +928,21 @@ impl Renderer {
     }
 
     /// Makes something out of a material's shader, and tells what the GPU has
-    /// against it: mistakes only its rules know, such as a binding that is not
-    /// there, would otherwise stop the program. Browsers with WebGPU report them
-    /// later, in their console.
+    /// against it, which would otherwise stop the program: mistakes only its
+    /// rules know, such as a binding that is not there, and what the compiler of
+    /// its driver refuses. Browsers with WebGPU report them later, in their
+    /// console, and draw nothing.
     fn catching<T>(&self, make: impl FnOnce(&wgpu::Device) -> T) -> (T, Option<wgpu::Error>) {
-        let scope = (self.adapter_info.backend != wgpu::Backend::BrowserWebGpu)
-            .then(|| self.device.push_error_scope(wgpu::ErrorFilter::Validation));
+        if self.adapter_info.backend == wgpu::Backend::BrowserWebGpu {
+            return (make(&self.device), None);
+        }
+        let rules = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let driver = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let made = make(&self.device);
-        (made, scope.and_then(|s| ready(s.pop())?))
+        // The last one goes first.
+        let driver = ready(driver.pop()).flatten();
+        let rules = ready(rules.pop()).flatten();
+        (made, rules.or(driver))
     }
 
     /// The module of a material's shader, or what is wrong with it.
@@ -998,7 +1005,7 @@ impl Renderer {
             Some(id) => self.canvas.shader_modules[&id].as_ref().expect("filtered"),
             None => &self.base_shader,
         };
-        let (pipeline, error) = self.catching(|device| {
+        let make = |device: &wgpu::Device| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("rge material pipeline"),
                 layout: Some(&self.pipeline_layout),
@@ -1024,7 +1031,12 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             })
-        });
+        };
+        // Without the renderer's own shader there is nothing to fall back to.
+        let (pipeline, error) = match shader {
+            Some(_) => self.catching(make),
+            None => (make(&self.device), None),
+        };
         if let (Some(error), Some(id)) = (error, shader) {
             self.error(format!("{} cannot be used:\n{error}", name(id)));
             self.canvas.shader_modules.insert(id, None);
