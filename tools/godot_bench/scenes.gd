@@ -2,6 +2,7 @@
 extends RefCounted
 
 const Orbit := preload("res://orbit.gd")
+const Orbit3D := preload("res://orbit_3d.gd")
 const Walker := preload("res://walker.gd")
 const RayCaster := preload("res://ray_caster.gd")
 const Scroll := preload("res://scroll.gd")
@@ -43,6 +44,53 @@ static func moving_nodes(count: int) -> Node2D:
 		node.angle = i
 		return node)
 	return root
+
+
+static func _add_grouped_3d(root: Node, count: int, make: Callable) -> void:
+	var group: Node3D = null
+	for i in count:
+		if i % 100 == 0:
+			group = Node3D.new()
+			group.name = "Group%d" % (i / 100)
+			root.add_child(group)
+		var node: Node = make.call(i)
+		group.add_child(node)
+
+
+## The same as `idle_nodes` in 3D.
+static func idle_nodes_3d(count: int) -> Node3D:
+	var root := Node3D.new()
+	_add_grouped_3d(root, count, func(i: int) -> Node3D:
+		var node := Node3D.new()
+		node.name = "N%d" % i
+		node.position = Vector3(i % 100, 0.0, i / 100)
+		return node)
+	return root
+
+
+## The same as `moving_nodes` in 3D.
+static func moving_nodes_3d(count: int) -> Node3D:
+	var root := Node3D.new()
+	_add_grouped_3d(root, count, func(i: int) -> Node3D:
+		var node := Orbit3D.new()
+		node.name = "N%d" % i
+		node.center = Vector3((i % 100) * 12.0, 0.0, (i / 100) * 7.0)
+		node.position = node.center
+		node.angle = i
+		return node)
+	return root
+
+
+## `count` 3D nodes that do nothing, below one that moves.
+static func moving_parent_3d(count: int) -> Node3D:
+	var parent := Orbit3D.new()
+	parent.name = "Parent"
+	for i in count:
+		var node := Node3D.new()
+		node.name = "N%d" % i
+		node.position = Vector3(i % 100, 0.0, i / 100)
+		parent.add_child(node)
+	return parent
 
 
 ## A child for a crowd: with a name of its own, or named like all the others.

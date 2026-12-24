@@ -58,6 +58,38 @@ fn nodes_idle_or_move() {
 }
 
 #[test]
+fn nodes_in_3d_idle_or_move() {
+    let places = |tree: &SceneTree, nodes: &[NodeId]| {
+        let places = nodes.iter().map(|&id| tree.global_position_3d(id));
+        places.collect::<Vec<_>>()
+    };
+    let mut tree = scenes::idle_nodes_3d(250);
+    let nodes = grouped(&tree);
+    let before = places(&tree, &nodes);
+    assert_eq!(before.len(), 250);
+    let (c, _) = play(&mut tree, 3);
+    assert_eq!(places(&tree, &nodes), before);
+    assert_eq!((c.transforms_updated, c.transforms_walked), (0, 0));
+
+    let mut tree = scenes::moving_nodes_3d(250);
+    let nodes = grouped(&tree);
+    let before = places(&tree, &nodes);
+    let (c, _) = play(&mut tree, 3);
+    let after = places(&tree, &nodes);
+    assert!(after.iter().zip(&before).all(|(a, b)| a != b));
+    assert_eq!((c.transforms_updated, c.transforms_walked), (250, 0));
+
+    let mut tree = scenes::moving_parent_3d(250);
+    let parent = tree.node(tree.root()).unwrap().children()[0];
+    let nodes = tree.node(parent).unwrap().children().to_vec();
+    let before = places(&tree, &nodes);
+    let (c, _) = play(&mut tree, 3);
+    let after = places(&tree, &nodes);
+    assert!(after.iter().zip(&before).all(|(a, b)| a != b));
+    assert_eq!((c.transforms_updated, c.transforms_walked), (251, 0));
+}
+
+#[test]
 fn rigid_bodies_stay_in_the_pit() {
     let mut tree = scenes::rigid_bodies(150);
     let (c, _) = play(&mut tree, 60);
