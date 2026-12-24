@@ -1305,7 +1305,7 @@ let triangle = MeshSurface {
     vertices: vec![vec3(-0.5, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.5, 0.0, 0.0)],
     ..Default::default()
 };
-let triangle = tree.meshes.add(ArrayMesh { surfaces: vec![triangle] });
+let triangle = tree.meshes.add(ArrayMesh::new(vec![triangle]));
 ```
 
 > **The front of a triangle is where its vertices go clockwise**, as in Godot. In glTF files and many other
@@ -1321,6 +1321,7 @@ node with that id. The instances of one scene file share theirs too, as in Godot
 a copy:
 
 ```rust
+let shared = ctx.tree.active_material_3d(ctx.id, 0); // its override, else that of its mesh
 let own = ctx.tree.materials_3d.duplicate(shared);
 ctx.tree.mesh_instance_3d_mut(ctx.id).unwrap().material_override = own;
 ctx.tree.materials_3d.get_mut(own).unwrap().albedo_color = Color::WHITE;
@@ -1372,8 +1373,8 @@ or once in the `resources` of the root, under a name that `"#name"` refers to:
 
 A scene with meshes, materials, a 3D light or a `WorldEnvironment` starts with `format: 3`, one with only `Node3D`
 and `Camera3D` with `format: 2`. Saving and the editor add it. Older versions of RGE cannot read such files;
-scenes without 3D nodes are saved as before. An `ArrayMesh` made in code cannot be saved, and the log says which
-node lost it. To create many instances of one scene, keep its `PackedScene` instead of loading the file each time.
+scenes without 3D nodes are saved as before. An `ArrayMesh` made in code cannot be saved, and the log names
+each node that loses one. To create many instances of one scene, keep its `PackedScene` instead of loading the file each time.
 
 2D and 3D nodes can be in one tree, and take no place from each other. So a health bar is a 2D node, put
 where the camera sees the head. Here its layer has `follow_safe_area`; without that, leave the
@@ -1404,6 +1405,8 @@ What differs from Godot:
 - Meshes and materials are ids in `tree.meshes` and `tree.materials_3d`, not objects that count who uses them.
 - `texture_filter` is in the material only: `pixelated` of a texture counts in 2D. There are no mipmaps
   yet, so the two filters with mipmaps look like those without.
+- The `colors` of an `ArrayMesh` are sRGB, like every `Color`. In Godot they are linear unless the material has
+  `vertex_color_is_srgb`, so the same numbers look darker here.
 - One `DirectionalLight3D` gives light, the first visible one. There are no shadows, no other lights and no
   metal, roughness or normal maps yet.
 - Far surfaces that are close to each other can flicker. Raise `near` of the camera then: 0.05, as in Godot, is
@@ -1421,10 +1424,11 @@ An animation can move all of this too, by the names that the scene file has (`"E
 `"Eyes:position:z"`). A track with a name that only 3D nodes have (`fov`, `scale:x`), for a
 node without it, is an error when a scene file is loaded, and a warning when an animation made in code plays.
 
-`NodeKind`, `Variant`, `TweenValue`, `TweenProperty`, `TrackKind`, `MetaValue` and `KeyValueDesc` will
-grow with 3D, so a `match` on one of them needs a `_` arm. So will meshes, materials, lights and
-`Environment`: end them with `..Default::default()`. `DrawList` has the new field `scene_3d` and `NodeDesc` the new
-field `resources`. The prelude has new names, such as `Vec3`, `Transform3D`, `Projection`, `Mesh` and `Environment`. A type of the same name that a game imports with `*` must be imported by
+`NodeKind`, `Variant`, `TweenValue`, `TweenProperty`, `TrackKind`, `MetaValue` and `KeyValueDesc` will grow with 3D,
+so a `match` on one of them needs a `_` arm. So will `MeshInstance3D`, meshes, materials, lights and `Environment`:
+end them with `..Default::default()`, and make an `ArrayMesh` with `new`. `DrawList` has the new field `scene_3d`
+and `NodeDesc` the new field `resources`. The prelude has new names, such as `Vec3`, `Transform3D`, `Projection`,
+`Mesh`, `Transparency` and `Environment`. A type of the same name that a game imports with `*` must be imported by
 name now.
 
 ### Signals

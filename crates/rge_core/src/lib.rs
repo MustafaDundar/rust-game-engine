@@ -207,15 +207,16 @@ pub use watch::FileWatcher;
 /// Everything a game usually needs, in one import.
 pub mod prelude {
     pub use crate::{
-        Affine3, Animation, AnimationNode, AnimationPlayer, AnimationTree, ArrayMesh, BlendSpace1D,
-        BlendSpace2D, BlendTree, BoxMesh, Camera, Camera3D, CameraView3D, CapsuleMesh, Color,
-        ConfigFile, ContentScale, Ctx, CullMode, Curve2D, CylinderMesh, DirectionalLight3D, Ease,
-        Environment, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign, IVec2, Input,
-        KeepAspect, Key, LineCap, LineJoint, LoopMode, Mat4, Material3DId, Mesh, MeshId,
-        MeshInstance3D, MeshSurface, MouseButton, Node, NodeId, NodeKind, OneShot, OneShotRequest,
-        PlaneMesh, Projection, Quat, RayHit, RayQuery, Rect2, ScaleMode, SceneTree, Script,
-        Shape2D, SoundId, SphereMesh, StandardMaterial3D, StateMachine, StateMachineTransition,
-        StretchAspect, StretchMode, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D,
-        Transform3D, Variant, Vec2, Vec3, ivec2, synth, vec2, vec3,
+        Affine3, AmbientLightSource, Animation, AnimationNode, AnimationPlayer, AnimationTree,
+        ArrayMesh, BackgroundMode, BlendSpace1D, BlendSpace2D, BlendTree, BoxMesh, Camera,
+        Camera3D, CameraView3D, CapsuleMesh, Color, ConfigFile, ContentScale, Ctx, CullMode,
+        CullMode3D, Curve2D, CylinderMesh, DirectionalLight3D, Ease, Environment, EulerRot, FontId,
+        GamepadAxis, GamepadButton, HAlign, IVec2, Input, KeepAspect, Key, LineCap, LineJoint,
+        LoopMode, Mat4, Material3DId, Mesh, MeshId, MeshInstance3D, MeshSurface, MouseButton, Node,
+        NodeId, NodeKind, OneShot, OneShotRequest, PlaneMesh, PlaneOrientation, Projection, Quat,
+        RayHit, RayQuery, Rect2, ScaleMode, SceneTree, Script, ShadingMode, Shape2D, SoundId,
+        SphereMesh, StandardMaterial3D, StateMachine, StateMachineTransition, StretchAspect,
+        StretchMode, TextureFilter3D, TextureId, TouchPhase, TouchVisibility, Trans, Transform2D,
+        Transform3D, Transparency, Variant, Vec2, Vec3, ivec2, synth, vec2, vec3,
     };
 }

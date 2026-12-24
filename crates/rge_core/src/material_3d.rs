@@ -146,17 +146,24 @@ impl Materials3D {
         self.all.get_mut(id.0)
     }
 
-    /// A copy with its own id, to change it for one node only.
-    /// [`Material3DId::NONE`] for an unknown id. Whoever makes one for each node
-    /// removes it with the node:
+    /// A copy with its own id, to change it for one node only. Of
+    /// [`Material3DId::NONE`] it is a copy of the default material, and of one
+    /// that was removed there is none: it returns [`Material3DId::NONE`].
+    ///
+    /// [`SceneTree::active_material_3d`] tells which one a node has. Whoever makes
+    /// a copy for each node removes it with the node:
+    ///
+    /// [`SceneTree::active_material_3d`]: crate::SceneTree::active_material_3d
     ///
     /// ```
     /// use rge_core::prelude::*;
     /// /// Flashes when it is hit.
+    /// #[derive(Default)]
     /// struct Enemy { material: Material3DId }
     /// impl Script for Enemy {
     ///     fn ready(&mut self, ctx: &mut Ctx) {
-    ///         self.material = ctx.tree.materials_3d.duplicate(self.material);
+    ///         let shared = ctx.tree.active_material_3d(ctx.id, 0);
+    ///         self.material = ctx.tree.materials_3d.duplicate(shared);
     ///         let shown = ctx.tree.mesh_instance_3d_mut(ctx.id).unwrap();
     ///         shown.material_override = self.material;
     ///     }
@@ -175,13 +182,13 @@ impl Materials3D {
     ///     }
     /// }
     /// # let mut tree = SceneTree::new();
-    /// # let mesh = tree.meshes.add(CapsuleMesh::default());
     /// # let red = StandardMaterial3D { albedo_color: Color::RED, ..Default::default() };
-    /// # let red = tree.materials_3d.add(red);
+    /// # let material = tree.materials_3d.add(red);
+    /// # let mesh = tree.meshes.add(CapsuleMesh { material, ..Default::default() });
     /// # let root = tree.root();
     /// # let new = |tree: &mut SceneTree| {
     /// #     let node = Node::mesh_instance_3d("Enemy", mesh);
-    /// #     tree.add_child(root, node.with_script(Enemy { material: red }))
+    /// #     tree.add_child(root, node.with_script(Enemy::default()))
     /// # };
     /// # let (a, b) = (new(&mut tree), new(&mut tree));
     /// # tree.process_step(0.1);
@@ -196,6 +203,7 @@ impl Materials3D {
     pub fn duplicate(&mut self, id: Material3DId) -> Material3DId {
         match self.get(id).cloned() {
             Some(material) => self.add(material),
+            None if id == Material3DId::NONE => self.add(StandardMaterial3D::default()),
             None => Material3DId::NONE,
         }
     }

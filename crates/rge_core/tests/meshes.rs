@@ -576,6 +576,43 @@ fn registries_give_copies_and_forget() {
     assert!(tree.materials_3d.remove(glowing));
     assert_eq!(tree.materials_3d.duplicate(glowing), Material3DId::NONE);
     assert!(tree.materials_3d.get(Material3DId::NONE).is_none());
+    // So a copy of what a node has can be changed also if it has none.
+    let plain = tree.materials_3d.duplicate(Material3DId::NONE);
+    let plain = tree.materials_3d.get(plain);
+    assert_eq!(plain, Some(&StandardMaterial3D::default()));
     let c = tree.meshes.add(SphereMesh::default());
     assert!(c != a && c != b, "ids are never given twice");
+}
+
+#[test]
+fn a_node_tells_which_material_counts() {
+    let mut tree = SceneTree::new();
+    let [red, blue, own] = [(); 3].map(|_| tree.materials_3d.add(StandardMaterial3D::default()));
+    let surface = |material| MeshSurface {
+        vertices: vec![Vec3::ZERO, Vec3::Y, Vec3::X],
+        material,
+        ..Default::default()
+    };
+    let two = ArrayMesh::new(vec![surface(red), surface(blue)]);
+    let two = tree.meshes.add(two);
+    let one = tree.meshes.add(CapsuleMesh {
+        material: red,
+        ..Default::default()
+    });
+    let root = tree.root();
+    let id = tree.add_child(root, Node::mesh_instance_3d("Mesh", two));
+    let materials = |tree: &SceneTree| [0, 1, 2].map(|i| tree.active_material_3d(id, i));
+    let none = Material3DId::NONE;
+    assert_eq!(materials(&tree), [red, blue, none]);
+    tree.mesh_instance_3d_mut(id).unwrap().material_override = own;
+    assert_eq!(materials(&tree), [own; 3]);
+    // One that is gone does not count, as when it is drawn.
+    tree.materials_3d.remove(own);
+    tree.materials_3d.remove(blue);
+    assert_eq!(materials(&tree), [red, none, none]);
+    tree.mesh_instance_3d_mut(id).unwrap().mesh = one;
+    assert_eq!(materials(&tree), [red, none, none]);
+    tree.mesh_instance_3d_mut(id).unwrap().mesh = MeshId::NONE;
+    assert_eq!(materials(&tree), [none; 3]);
+    assert_eq!(tree.active_material_3d(root, 0), none);
 }

@@ -59,7 +59,8 @@ pub struct RenderWorld3D {
     /// Another number whenever anything here changed, never one from before nor
     /// one of another scene tree.
     pub revision: u64,
-    /// The same for what is drawn with what: not when only transforms changed.
+    /// The same for what is drawn with what: not when only transforms changed, or
+    /// colors, textures and the like of a material.
     pub layout: u64,
 }
 
@@ -88,7 +89,7 @@ pub struct RenderInstance3D {
 
 impl RenderInstance3D {
     /// `None` for a transform that is not finite.
-    fn new(transform: Affine3A, shown: MeshInstance3D) -> Option<Self> {
+    fn new(transform: Affine3A, shown: &MeshInstance3D) -> Option<Self> {
         transform.is_finite().then(|| Self {
             transform,
             mesh: shown.mesh,
@@ -168,12 +169,13 @@ impl RenderWorld3D {
         (true, has_layout_changed)
     }
 
-    /// Takes over what changed in the registries. Returns whether anything did.
-    fn update_resources(world: &mut Arc<Self>, tree: &mut SceneTree) -> bool {
+    /// Takes over what changed in the registries. Returns whether anything did,
+    /// and whether the layout did.
+    fn update_resources(world: &mut Arc<Self>, tree: &mut SceneTree) -> (bool, bool) {
         let known = world.meshes.keys().copied();
         let shown = world.instances.iter().map(|i| i.mesh);
         let wanted: HashSet<MeshId> = known.chain(shown).collect();
-        let (mut meshes, mut lost_meshes) = (Vec::new(), Vec::new());
+        let (mut meshes, mut is_one_lost) = (Vec::new(), false);
         for id in wanted {
             let known = world.meshes.get(&id);
             match tree.meshes.data(id) {
@@ -182,39 +184,44 @@ impl RenderWorld3D {
                     let data = data.clone();
                     meshes.push((id, RenderMesh3D { version, data }));
                 }
-                None if known.is_some() => lost_meshes.push(id),
-                None => {}
+                None => is_one_lost |= known.is_some(),
             }
         }
-        let mut has_changed = !(meshes.is_empty() && lost_meshes.is_empty());
-        if has_changed {
+        let mut has_layout_changed = is_one_lost || !meshes.is_empty();
+        if has_layout_changed {
             let all = &mut Arc::make_mut(world).meshes;
-            all.retain(|id, _| !lost_meshes.contains(id));
+            all.retain(|id, _| tree.meshes.get(*id).is_some());
             all.extend(meshes);
         }
+        let mut has_changed = has_layout_changed;
 
         let known = world.materials.keys().copied();
         let overrides = world.instances.iter().map(|i| i.material_override);
         let surfaces = world.meshes.values().flat_map(|m| &m.data.surfaces);
         let shown = overrides.chain(surfaces.map(|s| s.material));
         let wanted: HashSet<Material3DId> = known.chain(shown).collect();
-        let (mut materials, mut lost_materials) = (Vec::new(), Vec::new());
+        let (mut materials, mut is_one_lost) = (Vec::new(), false);
         for id in wanted {
             let known = world.materials.get(&id);
             match tree.materials_3d.all.get(id.0) {
                 Some(now) if known.is_some_and(|(version, _)| *version == now.version) => {}
-                Some(now) => materials.push((id, (now.version, now.value.clone()))),
-                None if known.is_some() => lost_materials.push(id),
-                None => {}
+                Some(now) => {
+                    // What the order goes by, and whether it needs light.
+                    let kind =
+                        |m: &StandardMaterial3D| (m.transparency, m.cull_mode, m.shading_mode);
+                    has_layout_changed |= known.is_none_or(|(_, m)| kind(m) != kind(&now.value));
+                    materials.push((id, (now.version, now.value.clone())));
+                }
+                None => is_one_lost |= known.is_some(),
             }
         }
-        if !(materials.is_empty() && lost_materials.is_empty()) {
+        if is_one_lost || !materials.is_empty() {
             let all = &mut Arc::make_mut(world).materials;
-            all.retain(|id, _| !lost_materials.contains(id));
+            all.retain(|id, _| tree.materials_3d.get(*id).is_some());
             all.extend(materials);
             has_changed = true;
         }
-        has_changed
+        (has_changed, has_layout_changed | is_one_lost)
     }
 
     /// What to draw for a view, in the right order. `out` is kept for the next
@@ -501,17 +508,18 @@ impl SceneTree {
 
     fn update_world_3d(&mut self, drawn: &mut Drawn3D, found: &[(NodeId, MeshInstance3D)]) {
         let is_stored = self.are_all_stored_3d();
-        let now = found.iter().filter_map(|&(id, shown)| {
+        let now = found.iter().filter_map(|(id, shown)| {
+            let id = *id;
             let stored = is_stored.then(|| self.stored_3d(id)).flatten();
             RenderInstance3D::new(stored.unwrap_or_else(|| self.global_3d(id)), shown)
         });
         let world = &mut drawn.world;
         let (mut has_changed, mut has_layout_changed) = RenderWorld3D::update_instances(world, now);
         let resources = (self.meshes.all.changed, self.materials_3d.all.changed);
-        if (has_layout_changed || drawn.resources != resources)
-            && RenderWorld3D::update_resources(world, self)
-        {
-            (has_changed, has_layout_changed) = (true, true);
+        if has_layout_changed || drawn.resources != resources {
+            let changed = RenderWorld3D::update_resources(world, self);
+            has_changed |= changed.0;
+            has_layout_changed |= changed.1;
         }
         drawn.resources = resources;
         if has_changed {

@@ -994,6 +994,68 @@ fn errors_say_what_is_wrong_with_a_resource() {
     }
 }
 
+/// Names that go round in a circle are wrong like others, and no way without an
+/// end.
+#[test]
+fn a_mesh_that_names_itself_is_refused() {
+    let scene = |resources: &str| {
+        parse(&format!(
+            "(format: 3, name: \"Top\", type: \"Node3D\", resources: {{{resources}}}, children: [
+                (name: \"Odd\", type: \"MeshInstance3D\", properties: {{\"mesh\": \"#a\"}})])"
+        ))
+    };
+    for (resources, says) in [
+        (
+            r##""a": {"type": "BoxMesh", "material": "#a"}"##,
+            "Odd: 'mesh': '#a': 'material': '#a' is no material",
+        ),
+        (
+            r##""a": {"type": "BoxMesh", "material": "#b"},
+                "b": {"type": "SphereMesh", "material": "#a"}"##,
+            "Odd: 'mesh': '#a': 'material': '#b' is no material",
+        ),
+    ] {
+        let scene = scene(resources);
+        let strict = scene.instantiate(&mut SceneTree::new()).err().unwrap();
+        assert_eq!(strict.to_string(), says);
+        let mut tree = SceneTree::new();
+        let (node, problems) = scene.instantiate_lenient(&mut tree);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].error.to_string(), says);
+        // The mesh is there, with the default material.
+        tree.add_child(tree.root(), node);
+        let mesh = mesh_of(&tree, "Top/Odd");
+        assert!(tree.meshes.get(mesh).is_some());
+        assert_eq!(material_in(&tree, mesh), Material3DId::NONE);
+    }
+}
+
+/// Each node that has no mesh because of it says why.
+#[test]
+fn an_entry_that_cannot_be_made_is_told_for_each_node() {
+    let node = |name: &str| {
+        format!("(name: \"{name}\", type: \"MeshInstance3D\", properties: {{\"mesh\": \"#c\"}})")
+    };
+    for (entry, says) in [
+        ("{\"type\": \"BoxMash\"}", "unknown type 'BoxMash'"),
+        ("{\"size\": (1, 1, 1)}", "it needs a \"type\""),
+    ] {
+        let scene = parse(&format!(
+            "(name: \"Top\", resources: {{\"c\": {entry}}}, children: [{}, {}])",
+            node("A"),
+            node("B")
+        ));
+        let (_, problems) = scene.instantiate_lenient(&mut SceneTree::new());
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        for (i, (problem, name)) in problems.iter().zip(["A", "B"]).enumerate() {
+            assert_eq!(problem.path, [i]);
+            let message = problem.error.to_string();
+            let start = format!("{name}: 'mesh': '#c': {says}");
+            assert!(message.starts_with(&start), "{message}");
+        }
+    }
+}
+
 #[test]
 fn scenes_with_meshes_need_format_3() {
     let format = |text: &str| parse(&parse(text).to_ron().unwrap()).root.format;
@@ -1196,9 +1258,20 @@ fn what_code_changed_is_shared_while_it_is_shown() {
     }
     let third = folder.load("enemy.ron", &mut tree);
     assert_eq!(color(&tree, third), (5.0, Color::GREEN));
+    // Others still show it when the first one goes, and when the next one gets
+    // something else.
+    tree.queue_free(first);
+    let next = folder.load("enemy.ron", &mut tree);
+    assert_eq!(color(&tree, next), (5.0, Color::GREEN));
+    for part in ["Body", "Head"] {
+        let node = tree.get_node_from(second, part).unwrap();
+        tree.mesh_instance_3d_mut(node).unwrap().mesh = MeshId::NONE;
+    }
+    let last = folder.load("enemy.ron", &mut tree);
+    assert_eq!(color(&tree, last), (5.0, Color::GREEN));
 
     // All gone, or about to go: as in the file again.
-    for id in [first, second, third] {
+    for id in [first, second, third, next, last] {
         tree.queue_free(id);
     }
     let fourth = folder.load("enemy.ron", &mut tree);

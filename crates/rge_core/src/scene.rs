@@ -3187,7 +3187,7 @@ impl SceneTree {
                 }
                 NodeKind::MeshInstance3D(m) => {
                     if m.mesh != crate::MeshId::NONE {
-                        found_3d.meshes.push((id, *m));
+                        found_3d.meshes.push((id, m.clone()));
                     }
                     None
                 }

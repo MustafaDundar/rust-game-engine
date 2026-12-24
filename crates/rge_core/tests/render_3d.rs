@@ -204,7 +204,14 @@ fn numbers_tell_what_changed() {
     );
     assert_eq!(changed(&mut tree), (false, false));
 
+    // A color changes no order; what decides about it does.
     tree.materials_3d.get_mut(red).unwrap().albedo_color = Color::GREEN;
+    assert_eq!(changed(&mut tree), (true, false));
+    tree.materials_3d.get_mut(red).unwrap().cull_mode = CullMode3D::Front;
+    assert_eq!(changed(&mut tree), (true, true));
+    tree.materials_3d.get_mut(red).unwrap().shading_mode = ShadingMode::Unshaded;
+    assert_eq!(changed(&mut tree), (true, true));
+    tree.materials_3d.get_mut(red).unwrap().transparency = Transparency::Alpha;
     assert_eq!(changed(&mut tree), (true, true));
     if let Some(Mesh::Box(m)) = tree.meshes.get_mut(mesh) {
         m.size.y = 3.0;
@@ -216,6 +223,11 @@ fn numbers_tell_what_changed() {
     assert_eq!(changed(&mut tree), (true, true));
     tree.transform_3d_mut(id).unwrap().scale.x = -1.0;
     assert_eq!(changed(&mut tree), (true, true), "mirrored");
+    let blue = colored(&mut tree, Color::BLUE);
+    tree.mesh_instance_3d_mut(id).unwrap().material_override = blue;
+    assert_eq!(changed(&mut tree), (true, true));
+    tree.materials_3d.remove(blue);
+    assert_eq!(changed(&mut tree), (true, true), "removed");
     // Nothing that is shown.
     let other = cube(&mut tree);
     assert_eq!(changed(&mut tree), (false, false));
@@ -227,7 +239,7 @@ fn numbers_tell_what_changed() {
     tree.materials_3d.get_mut(red).unwrap().albedo_color = Color::BLUE;
     tree.draw_list();
     tree.disable_3d = false;
-    assert_eq!(changed(&mut tree), (true, true));
+    assert_eq!(changed(&mut tree), (true, false));
     assert_eq!(last.world.materials[&red].1.albedo_color, Color::BLUE);
     let size = |m: MeshId| last.world.meshes[&m].data.surfaces[0].aabb.size;
     assert_eq!(size(mesh), vec3(1.0, 3.0, 1.0));

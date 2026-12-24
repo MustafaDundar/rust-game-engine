@@ -205,8 +205,8 @@ impl Default for CapsuleMesh {
     }
 }
 
-/// A mesh made of triangles that code gives it. Later versions add fields: end
-/// with `..Default::default()`.
+/// A mesh made of triangles that code gives it. Later versions add fields: make
+/// it with [`Self::new`].
 ///
 /// ```
 /// use rge_core::prelude::*;
@@ -217,12 +217,18 @@ impl Default for CapsuleMesh {
 /// };
 /// surface.check().unwrap();
 /// let mut tree = SceneTree::new();
-/// let sail = tree.meshes.add(ArrayMesh { surfaces: vec![surface] });
+/// let sail = tree.meshes.add(ArrayMesh::new(vec![surface]));
 /// # assert_eq!(tree.meshes.aabb(sail).unwrap().size, vec3(2.0, 1.0, 0.0));
 /// ```
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ArrayMesh {
     pub surfaces: Vec<MeshSurface>,
+}
+
+impl ArrayMesh {
+    pub fn new(surfaces: Vec<MeshSurface>) -> Self {
+        Self { surfaces }
+    }
 }
 
 /// Triangles with one material: a part of an [`ArrayMesh`]. Later versions add
@@ -238,6 +244,9 @@ pub struct MeshSurface {
     /// Empty: all (0, 0), which is the upper left of a picture.
     pub uvs: Vec<Vec2>,
     /// Empty: white. Only for materials with `vertex_color_use_as_albedo`.
+    ///
+    /// They are sRGB, like every [`Color`]. In Godot they are linear unless
+    /// `vertex_color_is_srgb` is on, so the same numbers look darker here.
     pub colors: Vec<Color>,
     /// Three for each triangle, clockwise from where it is seen. Empty: each
     /// three vertices are one.
@@ -437,15 +446,16 @@ pub struct Meshes {
 
 impl Mesh {
     /// Those of its surfaces.
-    pub(crate) fn materials(&self) -> Vec<Material3DId> {
-        match self {
-            Mesh::Box(m) => vec![m.material],
-            Mesh::Sphere(m) => vec![m.material],
-            Mesh::Plane(m) => vec![m.material],
-            Mesh::Cylinder(m) => vec![m.material],
-            Mesh::Capsule(m) => vec![m.material],
-            Mesh::Array(m) => m.surfaces.iter().map(|s| s.material).collect(),
-        }
+    pub(crate) fn materials(&self) -> impl Iterator<Item = Material3DId> {
+        let (one, surfaces) = match self {
+            Mesh::Box(m) => (Some(m.material), &[][..]),
+            Mesh::Sphere(m) => (Some(m.material), &[][..]),
+            Mesh::Plane(m) => (Some(m.material), &[][..]),
+            Mesh::Cylinder(m) => (Some(m.material), &[][..]),
+            Mesh::Capsule(m) => (Some(m.material), &[][..]),
+            Mesh::Array(m) => (None, &m.surfaces[..]),
+        };
+        one.into_iter().chain(surfaces.iter().map(|s| s.material))
     }
 }
 
@@ -502,6 +512,7 @@ impl Meshes {
 }
 
 /// Settings of a [`NodeKind::MeshInstance3D`]: which mesh it shows, and how.
+/// Later versions add fields: end with `..Default::default()`.
 ///
 /// ```
 /// use rge_core::prelude::*;
@@ -513,7 +524,7 @@ impl Meshes {
 ///     tree.add_child(tree.root(), node);
 /// }
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshInstance3D {
     /// Of [`SceneTree::meshes`]. [`MeshId::NONE`] shows nothing.
     pub mesh: MeshId,
@@ -537,5 +548,24 @@ impl SceneTree {
             NodeKind::MeshInstance3D(m) => Some(m),
             _ => None,
         }
+    }
+
+    /// The material that a `MeshInstance3D` is drawn with (Godot's
+    /// `get_active_material`): its `material_override`, else that of its mesh.
+    /// [`Material3DId::NONE`] is the default one.
+    ///
+    /// `surface` counts in [`ArrayMesh::surfaces`]; other meshes have only 0.
+    pub fn active_material_3d(&self, id: NodeId, surface: usize) -> Material3DId {
+        let Some(shown) = self.mesh_instance_3d(id) else {
+            return Material3DId::NONE;
+        };
+        let mesh = self.meshes.get(shown.mesh);
+        let of_mesh = mesh.and_then(|m| m.materials().nth(surface));
+        // One that was removed does not count.
+        let mut wanted = [Some(shown.material_override), of_mesh]
+            .into_iter()
+            .flatten();
+        let known = wanted.find(|&m| self.materials_3d.get(m).is_some());
+        known.unwrap_or(Material3DId::NONE)
     }
 }
