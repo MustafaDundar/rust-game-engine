@@ -249,10 +249,12 @@ fn values_are_written_short() {
         turned.contains("{ \"rotation_degrees\": (10.0, 725.0, 0.0), }"),
         "{turned}"
     );
-    // Looking almost straight up, angles would turn the node by degrees.
+    // Looking almost straight up, the angles that fit it must belong together.
     let up = Quat::from_xyzw(-0.23574068, -0.66665304, 0.6666539, -0.23573902);
-    let up = text(node().with_rotation_3d(up));
-    assert!(up.contains("{ \"quaternion\": (-0.2357"), "{up}");
+    let near = text(node().with_rotation_3d(up));
+    assert!(near.contains("{ \"rotation_degrees\": (89.9"), "{near}");
+    let long = text(node().with_rotation_3d(up * 2.0));
+    assert!(long.contains("{ \"quaternion\": (-0.4714"), "{long}");
     // A 2D place that is left over means nothing.
     let mut tree = SceneTree::new();
     let flat = Node::new("N", NodeKind::Node2D).with_position(vec2(3.0, 4.0));
@@ -357,6 +359,94 @@ fn errors_name_the_node_and_the_property() {
         let mut tree = SceneTree::new();
         let id = tree.add_child(tree.root(), node);
         assert_eq!(tree.node(id).unwrap().children().len(), 1);
+    }
+}
+
+/// An `AnimationPlayer` with a track, as a child of the node that `path` starts
+/// at.
+fn animated(path: &str) -> String {
+    let library = format!(
+        r#"library: {{"x": (length: 1, tracks: [(path: "{path}", keys: [(0, 1), (1, 5)])])}}"#
+    );
+    format!(r#"(name: "P", type: "AnimationPlayer", {library})"#)
+}
+
+/// A name that only 3D nodes have is a mistake in a track for another node, as
+/// it was before there were 3D nodes.
+#[test]
+fn tracks_lead_to_nodes_that_have_the_property() {
+    let body = r#"(name: "Body", type: "ColorRect", size: (10, 10))"#;
+    for property in ["rotation_degrees", "position:z", "scale:x", "size", "fov"] {
+        let player = animated(&format!("Body:{property}"));
+        let tree = player.replace("Player", "Tree");
+        for animated in [player, tree] {
+            let text = format!("(name: \"Top\", children: [{body}, {animated}])");
+            let message = error(&text);
+            let expected = format!("'Body:{property}': a ColorRect has no property '{property}'");
+            assert!(message.contains(&expected), "{message}");
+            assert!(message.contains("modulate:a"), "{message}");
+            // The track stays, so that saving does not lose it.
+            let scene = parse_there(&text).unwrap();
+            let (node, problems) = scene.instantiate_lenient(&mut SceneTree::new());
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert_eq!(problems[0].path, [1]);
+            let mut tree = SceneTree::new();
+            let id = tree.add_child(tree.root(), node);
+            let again = PackedScene::pack(&tree, id, "").unwrap();
+            assert_eq!(again.root.children[1].library.len(), 1);
+        }
+    }
+    let load = |children: &str, player: &str| {
+        let text = format!("(name: \"Top\", children: [{children}, {player}])");
+        let scene = parse_there(&text).unwrap();
+        let (_, problems) = scene.instantiate_lenient(&mut SceneTree::new());
+        let strict = scene.instantiate(&mut SceneTree::new());
+        assert_eq!(strict.is_ok(), problems.is_empty(), "{problems:?}");
+        let problems = problems.into_iter();
+        let problems = problems.map(|p| (p.path, p.error.to_string()));
+        problems.collect::<Vec<_>>()
+    };
+    let eye = r#"(name: "Eye", type: "Camera3D", children: [(name: "N", type: "Node3D")])"#;
+    // Those that fit, and those that nobody can know here.
+    for path in [
+        "Eye:fov",
+        "Eye/N:position:z",
+        "Eye/N/../.:rotation_degrees",
+        "Eye:position:x",
+        "Later:position:z",
+        "../../Above:fov",
+        "/root/Body:fov",
+    ] {
+        assert_eq!(load(eye, &animated(path)), [], "{path}");
+    }
+    let [(place, message)] = &load(eye, &animated("Eye/N:fov"))[..] else {
+        panic!("one problem");
+    };
+    assert_eq!(place, &[1]);
+    assert!(message.contains("a Node3D has no property 'fov'"));
+    // Below an instance, and into one: the crate has children of its own.
+    let inner = animated("../Lid:fov");
+    let instance =
+        format!("(name: \"I\", instance: \"crate_3d.ron\", children: [{body}, {inner}])");
+    assert_eq!(load(&instance, eye), []);
+    let inner = animated("Body:fov");
+    let instance = instance.replace(&animated("../Lid:fov"), &inner);
+    let problems = load(&format!("{eye}, {instance}"), eye);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].0, [1, 1]);
+    // What only stands in for a node may have it.
+    for body in [
+        r#"(name: "Body", type: "Later3D")"#,
+        r#"(name: "Body", instance: "gone.ron")"#,
+    ] {
+        let text = format!(
+            "(name: \"Top\", children: [{body}, {}])",
+            animated("Body:fov")
+        );
+        let scene = parse_there(&text).unwrap();
+        let (_, problems) = scene.instantiate_lenient(&mut SceneTree::new());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].path, [0]);
     }
 }
 

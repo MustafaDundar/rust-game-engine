@@ -35,7 +35,10 @@ pub enum KeepAspect {
 /// match Godot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Camera3D {
-    /// See [`SceneTree::current_camera_3d`].
+    /// Whether to look through this one. Setting it does not clear it on the
+    /// others, of which the first in tree order is used: to switch, call
+    /// [`SceneTree::make_camera_3d_current`]. See
+    /// [`SceneTree::current_camera_3d`].
     pub current: bool,
     pub projection: Projection,
     /// The angle of view in degrees, from 1 to 179. For
