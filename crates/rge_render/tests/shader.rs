@@ -1,15 +1,13 @@
 //! Validates the WGSL shader at test time instead of at first launch.
 
 #[test]
-fn sprite_shader_is_valid() {
-    let source = include_str!("../src/sprite.wgsl");
-    let module = naga::front::wgsl::parse_str(source).expect("WGSL parses");
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::default(),
-    )
-    .validate(&module)
-    .expect("WGSL validates");
+fn own_shaders_are_valid() {
+    for source in [
+        include_str!("../src/sprite.wgsl"),
+        include_str!("../src/scene3d/mesh.wgsl"),
+    ] {
+        rge_render::validate_wgsl(source).unwrap_or_else(|e| panic!("{e}"));
+    }
 }
 
 #[test]

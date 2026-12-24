@@ -1,0 +1,945 @@
+//! 3D scenes, drawn without a window and compared with numbers worked out on
+//! paper. Needs a software Vulkan driver, like `headless.rs`.
+//!
+//! Mostly a camera without perspective that sees 2 x 2 metres on 100 x 100
+//! pixels: a box of one metre in the middle covers the pixels 25 to 74.
+
+use std::io::Write;
+use std::sync::{Mutex, MutexGuard};
+
+use rge_core::prelude::*;
+use rge_core::{
+    AmbientLightSource, BackgroundMode, CanvasView, ContentScale, CullMode3D, DrawList, EulerRot,
+    Image, Projection, ShadingMode, StretchAspect, TextureFilter3D, TextureUpload, Transparency,
+};
+use rge_render::Renderer;
+
+/// Tests run in parallel, but the Vulkan loader (`libvulkan`) can crash when one
+/// thread opens or closes a renderer while another one uses its own.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Keep the guard until the renderer is dropped: `(_guard, renderer)` does, as
+/// the last variable is dropped first.
+fn renderer(width: u32, height: u32) -> Option<(MutexGuard<'static, ()>, Renderer)> {
+    let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    match pollster::block_on(Renderer::new_headless(width, height, true)) {
+        Ok(renderer) => Some((guard, renderer)),
+        Err(e) => {
+            let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false");
+            assert!(!ci, "no software graphics driver: {e}");
+            let _ = writeln!(std::io::stderr(), "SKIPPED, nothing was drawn: {e}");
+            None
+        }
+    }
+}
+
+const RED: Color = Color::rgb(1.0, 0.0, 0.0);
+const GREEN: Color = Color::rgb(0.0, 1.0, 0.0);
+const BLUE: Color = Color::rgb(0.0, 0.0, 1.0);
+
+/// Sees 2 metres from top to bottom, from (0, 0, 5) along -Z.
+fn camera() -> Node {
+    let camera = Camera3D {
+        projection: Projection::Orthogonal,
+        size: 2.0,
+        ..Default::default()
+    };
+    Node::camera_3d("Camera", camera).with_position_3d(vec3(0.0, 0.0, 5.0))
+}
+
+/// With that camera, on black.
+fn scene() -> SceneTree {
+    let mut tree = SceneTree::new();
+    tree.clear_color = Color::BLACK;
+    tree.set_window_size(vec2(100.0, 100.0), 1.0);
+    add(&mut tree, camera());
+    tree
+}
+
+fn add(tree: &mut SceneTree, node: Node) -> NodeId {
+    tree.add_child(tree.root(), node)
+}
+
+/// Shines along -Z, on what the camera sees.
+fn sun(energy: f32) -> Node {
+    let light = DirectionalLight3D {
+        light_energy: energy,
+        ..Default::default()
+    };
+    Node::directional_light_3d("Sun", light)
+}
+
+fn ambient(color: Color, energy: f32) -> Node {
+    let environment = Environment {
+        ambient_light_source: AmbientLightSource::Color,
+        ambient_light_color: color,
+        ambient_light_energy: energy,
+        ..Default::default()
+    };
+    Node::world_environment("World", environment)
+}
+
+fn turned(rotation: Quat) -> Transform3D {
+    Transform3D {
+        rotation,
+        ..Default::default()
+    }
+}
+
+fn unshaded(color: Color) -> StandardMaterial3D {
+    StandardMaterial3D {
+        albedo_color: color,
+        shading_mode: ShadingMode::Unshaded,
+        ..Default::default()
+    }
+}
+
+/// A box of one metre.
+fn cube(tree: &mut SceneTree, material: StandardMaterial3D) -> Node {
+    let material = tree.materials_3d.add(material);
+    let mesh = tree.meshes.add(BoxMesh {
+        material,
+        ..Default::default()
+    });
+    Node::mesh_instance_3d("Box", mesh)
+}
+
+/// A square of one metre that is seen from +Z, with the upper left at uv (0, 0).
+fn square(tree: &mut SceneTree, material: StandardMaterial3D) -> Node {
+    let material = tree.materials_3d.add(material);
+    let mesh = tree.meshes.add(PlaneMesh {
+        size: Vec2::ONE,
+        orientation: rge_core::PlaneOrientation::FaceZ,
+        material,
+        ..Default::default()
+    });
+    Node::mesh_instance_3d("Square", mesh)
+}
+
+fn frame(tree: &mut SceneTree) -> (DrawList, Vec<TextureUpload>) {
+    tree.refresh();
+    (tree.draw_list(), tree.textures.take_pending())
+}
+
+fn draw(renderer: &mut Renderer, tree: &mut SceneTree) -> Image {
+    let (list, textures) = frame(tree);
+    let image = renderer.render_to_image(&list, textures).expect("a frame");
+    let errors = renderer.take_errors();
+    assert!(errors.is_empty(), "{errors:?}");
+    image
+}
+
+fn pixel(image: &Image, x: u32, y: u32) -> [u8; 3] {
+    let at = ((y * image.width + x) * 4) as usize;
+    image.rgba[at..at + 3].try_into().expect("three channels")
+}
+
+/// Drivers round differently.
+#[track_caller]
+fn assert_near(actual: [u8; 3], expected: [u8; 3], what: &str) {
+    let near = actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 1);
+    assert!(near, "{what}: {actual:?} instead of {expected:?}");
+}
+
+/// Draws the scene and returns the color in the middle of the picture.
+fn middle(renderer: &mut Renderer, tree: &mut SceneTree) -> [u8; 3] {
+    let image = draw(renderer, tree);
+    pixel(&image, image.width / 2, image.height / 2)
+}
+
+#[test]
+fn colors_and_the_sun() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let node = cube(&mut tree, unshaded(Color::hex(0x808080)));
+    add(&mut tree, node);
+    let image = draw(&mut renderer, &mut tree);
+    assert_near(pixel(&image, 50, 50), [128; 3], "unshaded");
+    // Exactly its size, and black around it.
+    for (at, inside) in [(24, false), (25, true), (74, true), (75, false)] {
+        let color = [if inside { 128 } else { 0 }; 3];
+        assert_near(pixel(&image, at, 50), color, "from left to right");
+        assert_near(pixel(&image, 50, at), color, "from top to bottom");
+    }
+    assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (1, 1));
+
+    // Half the light is 0.5 in linear numbers, so 188 of 255 in the picture.
+    let turned = Quat::from_rotation_y(60f32.to_radians());
+    for (energy, rotation, value) in [
+        (1.0, Quat::IDENTITY, 255),
+        (0.5, Quat::IDENTITY, 188),
+        (1.0, turned, 188),
+        (1.0, turned.inverse(), 188),
+        // From behind.
+        (1.0, Quat::from_rotation_y(std::f32::consts::PI), 0),
+        (4.0, Quat::IDENTITY, 255),
+    ] {
+        let mut tree = scene();
+        let node = cube(&mut tree, StandardMaterial3D::default());
+        add(&mut tree, node);
+        add(&mut tree, sun(energy).with_rotation_3d(rotation));
+        let what = format!("energy {energy}, turned by {rotation}");
+        assert_near(middle(&mut renderer, &mut tree), [value; 3], &what);
+        tree.debug.unshaded = true;
+        assert_near(middle(&mut renderer, &mut tree), [255; 3], "all unshaded");
+    }
+}
+
+/// A ball, whose normals are known at each pixel, lit from everywhere.
+#[test]
+fn the_sun_comes_from_where_it_should() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let mesh = tree.meshes.add(SphereMesh::default());
+    let ball = add(&mut tree, Node::mesh_instance_3d("Ball", mesh));
+    let sun = add(&mut tree, sun(1.0));
+    let (r32, r60) = (32f32.to_radians(), 60f32.to_radians());
+    for (rotation, toward) in [
+        (Quat::IDENTITY, vec3(0.0, 0.0, 1.0)),
+        // Shines down, and away from the camera.
+        (Quat::from_rotation_x(-r60), vec3(0.0, r60.sin(), r60.cos())),
+        // From the right, and from behind on the left.
+        (Quat::from_rotation_y(90f32.to_radians()), Vec3::X),
+        (
+            Quat::from_rotation_y(std::f32::consts::PI + r32),
+            vec3(-r32.sin(), 0.0, -r32.cos()),
+        ),
+    ] {
+        tree.set_transform_3d(sun, turned(rotation));
+        // The ball is the same however it is turned.
+        for ball_turn in [
+            Quat::IDENTITY,
+            Quat::from_euler(EulerRot::XYZ, 0.4, 2.0, 1.0),
+        ] {
+            tree.set_transform_3d(ball, turned(ball_turn));
+            let image = draw(&mut renderer, &mut tree);
+            for (x, y) in (30..70).flat_map(|x| (30..70).map(move |y| (x, y))) {
+                // The radius is 25 pixels.
+                let n = vec2(x as f32 - 49.5, 49.5 - y as f32) / 25.0;
+                if n.length() > 0.9 {
+                    continue;
+                }
+                let normal = n.extend((1.0 - n.length_squared()).sqrt());
+                let light = normal.dot(toward).max(0.0);
+                let seen = linear(pixel(&image, x, y)[0]);
+                assert!(
+                    (seen - light).abs() < 0.015,
+                    "{toward}, turned by {ball_turn}, {x}, {y}: {seen} instead of {light}"
+                );
+            }
+        }
+    }
+}
+
+fn linear(value: u8) -> f32 {
+    Color::rgb(f32::from(value) / 255.0, 0.0, 0.0).to_linear()[0]
+}
+
+#[test]
+fn light_from_all_sides() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut with = |nodes: Vec<Node>| {
+        let mut tree = scene();
+        let node = cube(&mut tree, StandardMaterial3D::default());
+        add(&mut tree, node);
+        for node in nodes {
+            add(&mut tree, node);
+        }
+        middle(&mut renderer, &mut tree)
+    };
+    let alone = with(vec![ambient(Color::hex(0x808080), 1.0)]);
+    assert_near(alone, [128; 3], "ambient alone");
+    // 0.25 and 0.25 make 0.5, before it is made sRGB.
+    let both = with(vec![ambient(Color::WHITE, 0.25), sun(0.25)]);
+    assert_near(both, [188; 3], "ambient and sun");
+    assert_near(with(vec![]), [0; 3], "no light at all");
+    // That of the background, which is not the color of the light here.
+    let sky = Environment {
+        background_mode: BackgroundMode::Color,
+        background_color: Color::hex(0x336699),
+        ambient_light_color: RED,
+        ambient_light_energy: 3.0,
+        ..Default::default()
+    };
+    let by_sky = with(vec![Node::world_environment("World", sky)]);
+    assert_near(by_sky, [0x33, 0x66, 0x99], "lit by the background");
+}
+
+#[test]
+fn normals_of_an_uneven_scale() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let half = 0.5;
+    let mesh = tree.meshes.add(ArrayMesh {
+        surfaces: vec![MeshSurface {
+            vertices: vec![
+                vec3(-half, half, 0.0),
+                vec3(half, half, 0.0),
+                vec3(half, -half, 0.0),
+                vec3(-half, -half, 0.0),
+            ],
+            // Not of length 1 on purpose.
+            normals: vec![vec3(0.0, 3.0, 3.0); 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        }],
+    });
+    let node = Node::mesh_instance_3d("Mesh", mesh).with_scale_3d(vec3(1.0, 2.0, 1.0));
+    let id = add(&mut tree, node);
+    add(&mut tree, sun(1.0));
+    // The plane becomes steeper: (0, 1, 2) / sqrt 5. Moved like a point it would
+    // be (0, 2, 1) / sqrt 5, and the picture 178.
+    assert_near(middle(&mut renderer, &mut tree), [243; 3], "twice as high");
+    // Turned inside out too: seen from behind, it shows nothing.
+    let mirrored = Transform3D {
+        scale: vec3(1.0, 2.0, -1.0),
+        ..Default::default()
+    };
+    tree.set_transform_3d(id, mirrored);
+    assert_near(middle(&mut renderer, &mut tree), [0; 3], "from behind");
+    // A flat ball, turned a bit, has a color, though its transform cannot be
+    // inverted.
+    let ball = tree.meshes.add(SphereMesh::default());
+    tree.mesh_instance_3d_mut(id).unwrap().mesh = ball;
+    for turn in [0.0, 0.3, 1.0, -0.7] {
+        let flat = Transform3D {
+            scale: vec3(1.0, 1.0, 0.0),
+            ..turned(Quat::from_rotation_y(turn))
+        };
+        tree.set_transform_3d(id, flat);
+        // cos(turn) of the light: 255 without a turn.
+        let expected = Color::rgb(turn.cos(), 0.0, 0.0);
+        let expected = (srgb(expected.r) * 255.0).round() as u8;
+        let what = format!("flat, turned by {turn}");
+        assert_near(middle(&mut renderer, &mut tree), [expected; 3], &what);
+    }
+}
+
+fn srgb(linear: f32) -> f32 {
+    1.055 * linear.powf(1.0 / 2.4) - 0.055
+}
+
+#[test]
+fn what_is_nearer_hides_what_is_behind() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for red_first in [true, false] {
+        let mut tree = scene();
+        let red = cube(&mut tree, unshaded(RED)).with_position_3d(vec3(0.2, 0.0, 1.0));
+        let blue = cube(&mut tree, unshaded(BLUE)).with_position_3d(vec3(-0.2, 0.0, -1.0));
+        let nodes = if red_first { [red, blue] } else { [blue, red] };
+        for node in nodes {
+            add(&mut tree, node);
+        }
+        let image = draw(&mut renderer, &mut tree);
+        assert_near(pixel(&image, 50, 50), [255, 0, 0], "in front");
+        assert_near(pixel(&image, 20, 50), [0, 0, 255], "beside it");
+        // It hides a transparent one too, but nothing hides behind that.
+        let glass = StandardMaterial3D {
+            transparency: Transparency::Alpha,
+            ..unshaded(GREEN.with_alpha(0.5))
+        };
+        let behind = square(&mut tree, glass.clone());
+        add(&mut tree, behind);
+        let image = draw(&mut renderer, &mut tree);
+        assert_near(pixel(&image, 50, 50), [255, 0, 0], "in front of the glass");
+        assert_near(pixel(&image, 27, 50), [0, 188, 188], "through the glass");
+    }
+}
+
+/// Two panes, the farther one first in the tree and last.
+#[test]
+fn transparent_ones_are_blended_from_back_to_front() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for red_first in [true, false] {
+        let mut tree = scene();
+        let mut pane = |color: Color, z: f32| {
+            let glass = StandardMaterial3D {
+                transparency: Transparency::Alpha,
+                ..unshaded(color.with_alpha(0.5))
+            };
+            square(&mut tree, glass).with_position_3d(vec3(0.0, 0.0, z))
+        };
+        let (red, blue) = (pane(RED, 1.0), pane(BLUE, -1.0));
+        let nodes = if red_first { [red, blue] } else { [blue, red] };
+        for node in nodes {
+            add(&mut tree, node);
+        }
+        // Half of the red one and a quarter of the blue one: 188 and 137.
+        let color = middle(&mut renderer, &mut tree);
+        assert_near(color, [188, 0, 137], &format!("red first: {red_first}"));
+    }
+    // The back of a box behind its front, whichever is drawn first: half of it,
+    // and half of what is left. 0.75 is 225.
+    let mut tree = scene();
+    let glass = StandardMaterial3D {
+        transparency: Transparency::Alpha,
+        cull_mode: CullMode3D::Disabled,
+        ..unshaded(Color::WHITE.with_alpha(0.5))
+    };
+    for turn in [0.0, std::f32::consts::PI] {
+        let node = cube(&mut tree, glass.clone());
+        let id = add(
+            &mut tree,
+            node.with_rotation_3d(Quat::from_rotation_y(turn)),
+        );
+        assert_near(middle(&mut renderer, &mut tree), [225; 3], "both sides");
+        tree.node_mut(id).unwrap().visible = false;
+    }
+    // Without `transparency` alpha is nothing.
+    let mut tree = scene();
+    let node = square(&mut tree, unshaded(RED.with_alpha(0.2)));
+    add(&mut tree, node);
+    assert_near(middle(&mut renderer, &mut tree), [255, 0, 0], "opaque");
+}
+
+#[test]
+fn mirrored_ones_look_like_the_others() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut both = Vec::new();
+    for x in [1.0, -1.0] {
+        let mut tree = scene();
+        let node = cube(&mut tree, StandardMaterial3D::default());
+        let turn = Quat::from_rotation_x(0.6);
+        add(
+            &mut tree,
+            node.with_rotation_3d(turn)
+                .with_scale_3d(vec3(x * 0.8, 0.8, 0.8)),
+        );
+        add(
+            &mut tree,
+            sun(1.0).with_rotation_degrees_3d(vec3(-20.0, 0.0, 0.0)),
+        );
+        both.push(draw(&mut renderer, &mut tree));
+    }
+    // A box is the same in a mirror.
+    let [plain, mirrored] = both.try_into().expect("two");
+    let bright = |image: &Image| image.rgba.iter().filter(|c| **c > 100).count();
+    assert!(bright(&plain) > 40 * 40 * 4, "there is a box");
+    for (a, b) in plain.rgba.iter().zip(&mirrored.rgba) {
+        assert!(a.abs_diff(*b) <= 1);
+    }
+}
+
+#[test]
+fn sides_that_are_not_drawn() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let around = Quat::from_rotation_y(std::f32::consts::PI);
+    for (cull_mode, front, back) in [
+        (CullMode3D::Back, 255, 0),
+        (CullMode3D::Front, 0, 255),
+        (CullMode3D::Disabled, 255, 255),
+    ] {
+        for (rotation, scale_x, value) in [
+            (Quat::IDENTITY, 1.0, front),
+            (around, 1.0, back),
+            (Quat::IDENTITY, -1.0, front),
+            (around, -1.0, back),
+        ] {
+            let mut tree = scene();
+            let material = StandardMaterial3D {
+                cull_mode,
+                ..Default::default()
+            };
+            let node = square(&mut tree, material);
+            let node = node.with_rotation_3d(rotation);
+            add(&mut tree, node.with_scale_3d(vec3(scale_x, 1.0, 1.0)));
+            // From where it is seen, so also the back is lit.
+            add(&mut tree, sun(1.0));
+            let what = format!("{cull_mode:?}, turned by {rotation}, scale {scale_x}");
+            assert_near(middle(&mut renderer, &mut tree), [value; 3], &what);
+        }
+    }
+}
+
+/// Four pixels: red, green / blue, white.
+fn four_pixels(tree: &mut SceneTree) -> TextureId {
+    let [red, green, blue] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    let pixels = [red, green, blue, [255; 4]].concat();
+    tree.textures.create_rgba(2, 2, pixels, false)
+}
+
+#[test]
+fn textures_and_vertex_colors() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let texture = four_pixels(&mut tree);
+    let picture = StandardMaterial3D {
+        albedo_texture: texture,
+        texture_filter: TextureFilter3D::Nearest,
+        ..unshaded(Color::WHITE)
+    };
+    let node = square(&mut tree, picture.clone());
+    let id = add(&mut tree, node);
+    let corners =
+        |image: &Image| [(30, 30), (70, 30), (30, 70), (70, 70)].map(|(x, y)| pixel(image, x, y));
+    let (r, g, b, w) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3]);
+    let image = draw(&mut renderer, &mut tree);
+    assert_eq!(corners(&image), [r, g, b, w]);
+    // Crisp, whatever the texture says for 2D.
+    assert_eq!(pixel(&image, 49, 30), r);
+
+    let mut with = |change: fn(&mut StandardMaterial3D)| {
+        let mut material = picture.clone();
+        change(&mut material);
+        let id_of = tree.materials_3d.add(material);
+        tree.mesh_instance_3d_mut(id).unwrap().material_override = id_of;
+        draw(&mut renderer, &mut tree)
+    };
+    let image = with(|m| m.uv1_offset = vec3(0.5, 0.0, 0.0));
+    assert_eq!(corners(&image), [g, r, w, b], "moved by half of it");
+    let image = with(|m| m.uv1_scale = vec3(2.0, 1.0, 1.0));
+    assert_eq!(
+        (pixel(&image, 30, 30), pixel(&image, 44, 30)),
+        (r, g),
+        "twice"
+    );
+    let image = with(|m| m.texture_filter = TextureFilter3D::Linear);
+    // Half red and half green, mixed as light is: 188 each.
+    let [red, green, _] = pixel(&image, 50, 30);
+    assert!(
+        red.abs_diff(188) < 8 && green.abs_diff(188) < 8,
+        "{red}, {green}"
+    );
+    let image = with(|m| m.albedo_color = Color::hex(0x808080));
+    assert_near(pixel(&image, 70, 70), [128; 3], "times the color");
+
+    // Colors of vertices only count if the material wants them.
+    let corner = |x: f32, y: f32| vec3(x, y, 0.0);
+    let mesh = tree.meshes.add(ArrayMesh {
+        surfaces: vec![MeshSurface {
+            vertices: vec![corner(-1.0, -1.0), corner(0.0, 1.0), corner(1.0, -1.0)],
+            colors: vec![Color::rgb(0.5, 0.25, 0.0); 3],
+            ..Default::default()
+        }],
+    });
+    for (is_used, color) in [(false, [255; 3]), (true, [128, 64, 0])] {
+        let mut material = unshaded(Color::WHITE);
+        material.vertex_color_use_as_albedo = is_used;
+        let material_override = tree.materials_3d.add(material);
+        *tree.mesh_instance_3d_mut(id).unwrap() = MeshInstance3D {
+            mesh,
+            material_override,
+        };
+        assert_near(middle(&mut renderer, &mut tree), color, "vertex colors");
+    }
+}
+
+#[test]
+fn whatever_is_2d_covers_3d() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    // The same picture, once with a box and once with a rectangle.
+    let half_red = RED.with_alpha(0.5);
+    let grey = Color::hex(0x808080);
+    let mut pictures = Vec::new();
+    for is_3d in [true, false] {
+        let mut tree = scene();
+        tree.clear_color = Color::hex(0x203040);
+        let node = if is_3d {
+            cube(&mut tree, unshaded(grey))
+        } else {
+            Node::rect("Box", vec2(50.0, 50.0), grey).with_position(vec2(25.0, 25.0))
+        };
+        add(&mut tree, node);
+        for (name, x, color) in [("Solid", 20.0, GREEN), ("Half", 50.0, half_red)] {
+            let rect = Node::rect(name, vec2(20.0, 100.0), color);
+            add(&mut tree, rect.with_position(vec2(x, 0.0)));
+        }
+        pictures.push(draw(&mut renderer, &mut tree));
+    }
+    assert_eq!(pixel(&pictures[0], 30, 50), [0, 255, 0]);
+    // Half of 1 and half of 0.2159, in linear numbers.
+    assert_near(pixel(&pictures[0], 60, 50), [205, 92, 92], "half red");
+    for (a, b) in pictures[0].rgba.iter().zip(&pictures[1].rgba) {
+        assert!(a.abs_diff(*b) <= 1);
+    }
+}
+
+/// 64 x 48, drawn in that size and then scaled up.
+fn low_resolution() -> ContentScale {
+    ContentScale {
+        mode: rge_core::StretchMode::Viewport,
+        ..ContentScale::canvas_items(64.0, 48.0)
+    }
+}
+
+const ASPECTS: [StretchAspect; 5] = [
+    StretchAspect::Ignore,
+    StretchAspect::Keep,
+    StretchAspect::KeepWidth,
+    StretchAspect::KeepHeight,
+    StretchAspect::Expand,
+];
+
+#[test]
+fn bars_stay_black_and_everything_is_where_the_camera_says() {
+    let Some((_guard, mut renderer)) = renderer(200, 100) else {
+        return;
+    };
+    let sky = Color::hex(0x336699);
+    for (width, height) in [(200, 100), (100, 200), (171, 93)] {
+        renderer.resize(width, height);
+        for is_low in [false, true] {
+            for aspect in ASPECTS {
+                let scale = if is_low {
+                    low_resolution()
+                } else {
+                    ContentScale::canvas_items(64.0, 48.0)
+                };
+                let mut tree = scene();
+                tree.clear_color = sky;
+                tree.set_content_scale(scale.with_aspect(aspect));
+                tree.set_window_size(vec2(width as f32, height as f32), 1.0);
+                // Up and to the right, seen in perspective from a bit aside.
+                let place = vec3(0.7, 0.5, 0.0);
+                let camera = tree.get_node("Camera").expect("it is there");
+                *tree.camera_3d_mut(camera).unwrap() = Camera3D::default();
+                let from = Transform3D::from_position(vec3(0.5, 0.3, 5.0));
+                tree.set_transform_3d(camera, from);
+                let ball = tree.meshes.add(SphereMesh::default());
+                let white = tree.materials_3d.add(unshaded(Color::WHITE));
+                let node = Node::mesh_instance_3d("Ball", ball).with_material_override(white);
+                add(&mut tree, node.with_position_3d(place));
+
+                let image = draw(&mut renderer, &mut tree);
+                let what = format!("{width} x {height}, {aspect:?}, low: {is_low}");
+                let stretch = tree.draw_list().stretch;
+                let start = stretch.screen_offset;
+                let end = start + stretch.screen_size;
+                let (mut min, mut max) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+                for y in 0..height {
+                    for x in 0..width {
+                        let at = vec2(x as f32, y as f32) + 0.5;
+                        let in_game = at.cmpge(start).all() && at.cmplt(end).all();
+                        match pixel(&image, x, y) {
+                            [0, 0, 0] => assert!(!in_game, "{what}: a hole at {at}"),
+                            [255, 255, 255] => {
+                                assert!(in_game, "{what}: the ball at {at}");
+                                (min, max) = (min.min(at - 0.5), max.max(at + 0.5));
+                            }
+                            color => {
+                                assert!(in_game, "{what}: the sky at {at}");
+                                assert_near(color, [0x33, 0x66, 0x99], &what);
+                            }
+                        }
+                    }
+                }
+                let view = tree.current_camera_3d_view().expect("a camera");
+                let expected = stretch.viewport_to_window(view.unproject_position(place));
+                // The size of one pixel of the game.
+                let step = match stretch.render_size {
+                    Some(size) => stretch.screen_size / size.as_vec2(),
+                    None => Vec2::ONE,
+                };
+                let off = ((min + max) / 2.0 - expected).abs();
+                assert!(off.cmple(step).all(), "{what}: off by {off}");
+                // Round, except where the window stretches big pixels.
+                let size = (max - min) / step;
+                assert!((size.x - size.y).abs() <= 1.5, "{what}: {size}");
+            }
+        }
+    }
+}
+
+/// Lit things, text-like quads, a hole in the middle, and an own layer.
+fn flat_scene(tree: &mut SceneTree) {
+    tree.clear_color = Color::hex(0x8fbcbb);
+    for node in [
+        Node::canvas_modulate("Dusk", Color::rgb(0.55, 0.5, 0.65)),
+        Node::rect("Ground", vec2(400.0, 20.0), Color::hex(0xa3be8c))
+            .with_position(vec2(-80.0, 30.0)),
+        Node::circle("Ball", 11.3, Color::rgba(1.0, 0.5, 0.2, 0.6)).with_position(vec2(40.0, 20.0)),
+        Node::point_light("Lamp", 30.0, Color::hex(0xffd080)).with_position(vec2(20.0, 24.0)),
+        Node::canvas_layer("Hud", 1).with_children([Node::rect(
+            "Bar",
+            vec2(30.0, 7.0),
+            Color::WHITE.with_alpha(0.5),
+        )
+        .with_position(vec2(3.0, 4.0))]),
+    ] {
+        add(tree, node);
+    }
+}
+
+#[test]
+fn a_camera_alone_changes_nothing_in_2d() {
+    let Some((_guard, mut renderer)) = renderer(200, 100) else {
+        return;
+    };
+    let mut modes = vec![ContentScale::default()];
+    for aspect in ASPECTS {
+        modes.push(ContentScale::canvas_items(64.0, 48.0).with_aspect(aspect));
+        modes.push(low_resolution().with_aspect(aspect));
+    }
+    for (width, height) in [(200, 100), (100, 200), (171, 93)] {
+        renderer.resize(width, height);
+        for mode in &modes {
+            let mut draw_with = |has_camera: bool| {
+                let mut tree = SceneTree::new();
+                flat_scene(&mut tree);
+                if has_camera {
+                    add(&mut tree, camera());
+                }
+                tree.set_content_scale(*mode);
+                tree.set_window_size(vec2(width as f32, height as f32), 1.0);
+                draw(&mut renderer, &mut tree).rgba
+            };
+            let (without, with) = (draw_with(false), draw_with(true));
+            assert!(without == with, "{width} x {height}, {mode:?}");
+        }
+    }
+}
+
+#[test]
+fn a_new_texture_shows_at_once() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let of = |color: [u8; 4], n: usize| color.repeat(n);
+    let texture = tree
+        .textures
+        .create_rgba(1, 1, of([255, 0, 0, 255], 1), true);
+    let picture = StandardMaterial3D {
+        albedo_texture: texture,
+        ..unshaded(Color::WHITE)
+    };
+    let node = square(&mut tree, picture);
+    add(&mut tree, node);
+    assert_eq!(middle(&mut renderer, &mut tree), [255, 0, 0]);
+    let green = of([0, 255, 0, 255], 16);
+    tree.textures.update_rgba(texture, 4, 4, green, true);
+    assert_eq!(middle(&mut renderer, &mut tree), [0, 255, 0]);
+
+    // Another scene as the picture, smaller and larger.
+    let mut other = SceneTree::new();
+    other.clear_color = BLUE;
+    add(&mut other, Node::rect("Rect", vec2(20.0, 20.0), RED));
+    for size in [32.0, 80.0, 24.0] {
+        let view = CanvasView {
+            size: Vec2::splat(size),
+            scale: 1.0,
+            center: Vec2::splat(size / 2.0),
+            zoom: 1.0,
+        };
+        other.refresh();
+        tree.draw_scene(texture, &mut other, view);
+        let image = draw(&mut renderer, &mut tree);
+        // 20 pixels of it are red, and a square of 50 pixels shows it.
+        let edge = 25.0 + 20.0 / size * 50.0;
+        let (inside, outside) = (edge as u32 - 3, edge as u32 + 3);
+        assert_eq!(pixel(&image, inside, inside), [255, 0, 0], "{size}");
+        assert_eq!(pixel(&image, outside, outside), [0, 0, 255], "{size}");
+    }
+    // Pixels of its own again.
+    let white = of([255; 4], 1);
+    tree.textures.update_rgba(texture, 1, 1, white, true);
+    assert_eq!(middle(&mut renderer, &mut tree), [255; 3]);
+}
+
+/// 10 x 10 red boxes, with one mesh and one material.
+fn boxes() -> SceneTree {
+    let mut tree = scene();
+    let material = tree.materials_3d.add(unshaded(RED));
+    let mesh = tree.meshes.add(BoxMesh {
+        size: Vec3::splat(0.1),
+        material,
+        ..Default::default()
+    });
+    for i in 0..100 {
+        let at = vec3((i % 10) as f32, (i / 10) as f32, 0.0) * 0.2 - vec3(0.9, 0.9, 0.0);
+        let node = Node::mesh_instance_3d(format!("Box{i}"), mesh);
+        add(&mut tree, node.with_position_3d(at));
+    }
+    tree
+}
+
+/// Two large blue balls, whose mesh and material have the same ids.
+fn balls() -> SceneTree {
+    let mut tree = scene();
+    let material = tree.materials_3d.add(unshaded(BLUE));
+    let mesh = tree.meshes.add(SphereMesh {
+        material,
+        ..Default::default()
+    });
+    for x in [-0.5, 0.5] {
+        let node = Node::mesh_instance_3d("Ball", mesh);
+        add(&mut tree, node.with_position_3d(vec3(x, 0.0, 0.0)));
+    }
+    tree
+}
+
+fn count(image: &Image, color: [u8; 3]) -> usize {
+    let pixels = image.rgba.as_chunks::<4>().0.iter();
+    pixels.filter(|p| p[..3] == color).count()
+}
+
+#[test]
+fn two_trees_with_the_same_ids() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    // 100 boxes of 5 x 5 pixels, and circles with a radius of 25.
+    let circles = 2.0 * std::f64::consts::PI * 625.0;
+    let is_balls = |image: &Image| {
+        let blue = count(image, [0, 0, 255]) as f64;
+        count(image, [255, 0, 0]) == 0 && (blue - circles).abs() < 0.03 * circles
+    };
+    let is_boxes =
+        |image: &Image| count(image, [255, 0, 0]) == 2500 && count(image, [0, 0, 255]) == 0;
+    let (mut a, mut b) = (boxes(), balls());
+    // One after the other in the window.
+    for round in 0..2 {
+        assert!(is_boxes(&draw(&mut renderer, &mut a)), "{round}");
+        assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (100, 100));
+        assert!(is_balls(&draw(&mut renderer, &mut b)), "{round}");
+        assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (2, 2));
+    }
+    // One as a picture in the other, on the left half.
+    let picture = a.textures.create_rgba(1, 1, vec![0; 4], true);
+    let view = CanvasView {
+        size: vec2(100.0, 100.0),
+        scale: 1.0,
+        center: vec2(50.0, 50.0),
+        zoom: 1.0,
+    };
+    b.refresh();
+    let hud = Node::sprite("View", picture, vec2(100.0, 100.0));
+    let hud = add(&mut a, hud.with_position(vec2(0.0, 50.0)));
+    for round in 0..2 {
+        if round == 0 {
+            a.draw_scene(picture, &mut b, view);
+        }
+        let image = draw(&mut renderer, &mut a);
+        // The right half of its picture, and the right half of the boxes.
+        let blue = count(&image, [0, 0, 255]) as f64;
+        assert!((blue - circles / 2.0).abs() < 0.03 * circles, "{blue}");
+        assert_eq!(count(&image, [255, 0, 0]), 1250);
+        let drawn = if round == 0 { 102 } else { 100 };
+        assert_eq!(renderer.meshes_drawn(), drawn, "{round}");
+    }
+    a.node_mut(hud).unwrap().visible = false;
+    assert!(is_boxes(&draw(&mut renderer, &mut a)));
+}
+
+#[test]
+fn a_change_that_no_frame_showed_is_not_lost() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let node = cube(&mut tree, unshaded(RED));
+    let id = add(&mut tree, node);
+    let size_of = |image: &Image| count(image, [255, 0, 0]);
+    assert_eq!(size_of(&draw(&mut renderer, &mut tree)), 2500);
+    let mesh = tree.mesh_instance_3d(id).unwrap().mesh;
+    *tree.meshes.get_mut(mesh).unwrap() = BoxMesh {
+        size: vec3(0.5, 1.0, 1.0),
+        material: match tree.meshes.get(mesh) {
+            Some(rge_core::Mesh::Box(b)) => b.material,
+            _ => unreachable!(),
+        },
+        ..Default::default()
+    }
+    .into();
+    for _ in 0..2 {
+        drop(frame(&mut tree));
+    }
+    assert_eq!(size_of(&draw(&mut renderer, &mut tree)), 1250);
+    assert_eq!(size_of(&draw(&mut renderer, &mut tree)), 1250, "it stays");
+
+    // The same for a material, and for nodes that go.
+    let material = tree.materials_3d.add(unshaded(GREEN));
+    tree.mesh_instance_3d_mut(id).unwrap().material_override = material;
+    draw(&mut renderer, &mut tree);
+    let shown = tree.materials_3d.get_mut(material).unwrap();
+    shown.albedo_color = RED;
+    drop(frame(&mut tree));
+    assert_eq!(size_of(&draw(&mut renderer, &mut tree)), 1250);
+    tree.meshes.remove(mesh);
+    drop(frame(&mut tree));
+    assert_eq!(size_of(&draw(&mut renderer, &mut tree)), 0);
+    assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (0, 0));
+}
+
+/// Another size of the window, and a frame without 3D in between.
+#[test]
+fn windows_change_their_size() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let node = cube(&mut tree, unshaded(RED));
+    add(&mut tree, node);
+    for (width, height) in [(100, 100), (300, 200), (50, 50), (50, 200)] {
+        renderer.resize(width, height);
+        tree.set_window_size(vec2(width as f32, height as f32), 1.0);
+        for is_off in [false, true, false] {
+            tree.disable_3d = is_off;
+            let expected = if is_off {
+                0
+            } else {
+                (height / 2) * (height / 2)
+            };
+            let shown = expected.min(height / 2 * width) as usize;
+            let image = draw(&mut renderer, &mut tree);
+            assert_eq!(count(&image, [255, 0, 0]), shown, "{width} x {height}");
+        }
+    }
+}
+
+/// An instance counts once, with however many surfaces, and each surface has a
+/// material of its own.
+#[test]
+fn surfaces_have_their_own_materials() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let half = |tree: &mut SceneTree, x: f32, color: Color| {
+        let corner = |x: f32, y: f32| vec3(x, y, 0.0);
+        let (left, right) = (x, x + 0.5);
+        MeshSurface {
+            vertices: vec![
+                corner(left, 0.5),
+                corner(right, 0.5),
+                corner(right, -0.5),
+                corner(left, 0.5),
+                corner(right, -0.5),
+                corner(left, -0.5),
+            ],
+            material: tree.materials_3d.add(unshaded(color)),
+            ..Default::default()
+        }
+    };
+    let surfaces = vec![half(&mut tree, -0.5, RED), half(&mut tree, 0.0, BLUE)];
+    let mesh = tree.meshes.add(ArrayMesh { surfaces });
+    let id = add(&mut tree, Node::mesh_instance_3d("Mesh", mesh));
+    let image = draw(&mut renderer, &mut tree);
+    assert_eq!(count(&image, [255, 0, 0]), 1250);
+    assert_eq!(count(&image, [0, 0, 255]), 1250);
+    assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (2, 1));
+    let green = tree.materials_3d.add(unshaded(GREEN));
+    tree.mesh_instance_3d_mut(id).unwrap().material_override = green;
+    let image = draw(&mut renderer, &mut tree);
+    assert_eq!(count(&image, [0, 255, 0]), 2500);
+}

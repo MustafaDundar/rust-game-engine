@@ -1,8 +1,9 @@
 //! # rge_render
 //!
-//! A small instanced 2D renderer built on [wgpu]. It turns a
-//! [`rge_core::DrawList`] into GPU draw calls, batching consecutive quads that
-//! share a texture into a single instanced draw.
+//! A small renderer built on [wgpu]. It turns a [`rge_core::DrawList`] into GPU
+//! draw calls: first the meshes of a 3D scene, if there is one, then everything
+//! 2D on top, batching consecutive quads that share a texture into a single
+//! instanced draw.
 //!
 //! [`Renderer::new`] draws to a window, [`Renderer::new_headless`] into an
 //! image without one (for tests, benchmarks and tools).
@@ -16,8 +17,10 @@ use glam::{Mat4, Vec2};
 use rge_core::{DrawList, TextureId, TextureUpload};
 use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 
+mod scene3d;
 mod surface;
 
+use scene3d::{Canvas3D, Support3D, Target3D};
 use surface::{NoFrame, SurfaceMaker};
 
 /// Maps the world rectangle `min..max` (y pointing down) to clip space.
@@ -260,7 +263,10 @@ struct Offscreen {
 }
 
 struct GpuTexture {
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
+    /// Another number for each texture that was ever made: what is bound to one
+    /// can tell when there is another behind the same id.
+    generation: u64,
     bind_group: wgpu::BindGroup,
 }
 
@@ -332,6 +338,8 @@ struct Canvas {
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
     instances: Vec<Instance>,
+    /// `None` until something 3D is drawn. Then it stays.
+    scene_3d: Option<Canvas3D>,
 }
 
 impl Canvas {
@@ -368,6 +376,7 @@ impl Canvas {
             instance_buffer: Renderer::create_instance_buffer(device, instance_capacity),
             instance_capacity,
             instances: Vec::new(),
+            scene_3d: None,
         }
     }
 }
@@ -413,6 +422,8 @@ pub struct Renderer {
     adapter_info: wgpu::AdapterInfo,
     /// Draw calls in the last frame.
     draw_calls: u32,
+    /// Instances of 3D meshes in the last frame.
+    meshes_drawn: u32,
     /// Format of the views we render into (an sRGB view of the surface if needed).
     target_format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
@@ -430,6 +441,9 @@ pub struct Renderer {
     texture_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
+    support_3d: Support3D,
+    /// Of the last texture (see [`GpuTexture::generation`]).
+    last_generation: u64,
     /// What the list being drawn uses.
     canvas: Canvas,
     /// The same for the scenes drawn into textures.
@@ -782,6 +796,7 @@ impl Renderer {
             headless: None,
             adapter_info,
             draw_calls: 0,
+            meshes_drawn: 0,
             target_format,
             pipeline,
             add_pipeline,
@@ -794,6 +809,8 @@ impl Renderer {
             texture_layout,
             linear_sampler,
             nearest_sampler,
+            support_3d: Support3D::default(),
+            last_generation: 0,
             canvas,
             views: HashMap::new(),
             globals_layout,
@@ -876,10 +893,12 @@ impl Renderer {
                 },
             ],
         });
+        let generation = self.next_generation();
         self.canvas.textures.insert(
             id,
             GpuTexture {
-                _texture: texture.clone(),
+                texture: texture.clone(),
+                generation,
                 bind_group,
             },
         );
@@ -911,6 +930,17 @@ impl Renderer {
     /// How many draw calls the last frame took.
     pub fn draw_calls(&self) -> u32 {
         self.draw_calls
+    }
+
+    /// How many `MeshInstance3D` the last frame showed, also those in the
+    /// pictures of other scenes that were drawn for it.
+    pub fn meshes_drawn(&self) -> u32 {
+        self.meshes_drawn
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.last_generation += 1;
+        self.last_generation
     }
 
     /// Waits until the GPU has finished everything it was given.
@@ -1480,10 +1510,12 @@ impl Renderer {
                 },
             ],
         });
+        let generation = self.next_generation();
         self.canvas.textures.insert(
             upload.id,
             GpuTexture {
-                _texture: texture,
+                texture,
+                generation,
                 bind_group,
             },
         );
@@ -1497,18 +1529,20 @@ impl Renderer {
         }
         // Before looking for a frame: there is none while the window is
         // hidden, and these scenes are not drawn again for the next one.
-        let mut view_draw_calls = 0;
+        let (mut view_draw_calls, mut view_meshes) = (0, 0);
         for v in &list.scene_textures {
             self.render_view(v);
             view_draw_calls += self.draw_calls;
+            view_meshes += self.meshes_drawn;
         }
         self.draw_window(list);
         self.draw_calls += view_draw_calls;
+        self.meshes_drawn += view_meshes;
     }
 
     /// Draws `list` into the window or the headless texture.
     fn draw_window(&mut self, list: &DrawList) {
-        self.draw_calls = 0;
+        (self.draw_calls, self.meshes_drawn) = (0, 0);
 
         if let Some(texture) = self.headless.clone() {
             if let Some(readback) = self.draw_frame(list, &texture, false) {
@@ -1575,7 +1609,7 @@ impl Renderer {
         target: &wgpu::Texture,
         opaque: bool,
     ) -> Option<Readback> {
-        let mut draw_calls = 0;
+        let (mut draw_calls, mut meshes_drawn) = (0, 0);
         let view = target.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.target_format),
             ..Default::default()
@@ -1804,13 +1838,18 @@ impl Renderer {
                 shadowed.push((texture, light, triangles, compose));
             }
         }
+        // What 3D nodes stand in front of, or else everything 2D.
+        let background = match &list.scene_3d {
+            Some(scene) => scene.background.extend(1.0).to_array(),
+            None => list.clear_color.to_linear(),
+        };
         // One extra quad: the background behind black bars (canvas_items mode)
         // or the scaled offscreen image (viewport mode), or alpha 1 everywhere.
         let extra = self.canvas.instances.len() as u32;
         let (extra_size, extra_color) = match render_size {
             Some(_) => (blit_size, [1.0; 4]),
             None if opaque => (list.viewport, [1.0; 4]),
-            None => (list.viewport, list.clear_color.to_linear()),
+            None => (list.viewport, background),
         };
         self.canvas.instances.push(Instance {
             basis: [extra_size.x, 0.0, 0.0, extra_size.y],
@@ -1939,6 +1978,29 @@ impl Renderer {
         if let Some(size) = render_size {
             self.ensure_offscreen(size);
         }
+        // The 3D scene, behind everything 2D and with the background.
+        let target_size = render_size.unwrap_or((target.width(), target.height()));
+        let scene_3d = list.scene_3d.as_ref();
+        let scene_3d = scene_3d.filter(|s| self.prepare_3d(s, list.time, target_size));
+        if let Some(scene) = scene_3d {
+            let offscreen = self.canvas.offscreen.as_ref();
+            let target = Target3D {
+                view: match render_size {
+                    Some(_) => &offscreen.expect("created above").view,
+                    None => &view,
+                },
+                size: target_size,
+                area: screen_rect,
+                has_bars: bars && render_size.is_none(),
+            };
+            let drawn = self.draw_3d(&mut encoder, &target, scene);
+            draw_calls += drawn.draw_calls;
+            meshes_drawn = drawn.meshes;
+        }
+        let load = |color| match scene_3d {
+            Some(_) => wgpu::LoadOp::Load,
+            None => wgpu::LoadOp::Clear(color),
+        };
         // Every item; lit ones read the light map.
         let light_group = match (lighting, self.canvas.light_targets.as_ref()) {
             (Some(_), Some(t)) => &t.light.bind_group,
@@ -1950,11 +2012,8 @@ impl Renderer {
 
         if render_size.is_some() {
             let offscreen = self.canvas.offscreen.as_ref().expect("created above");
-            let mut pass = Self::begin_pass(
-                &mut encoder,
-                &offscreen.view,
-                clear(list.clear_color.to_linear()),
-            );
+            let mut pass =
+                Self::begin_pass_with(&mut encoder, &offscreen.view, load(clear(background)));
             draw_calls += draw_all(&mut pass, full_game, [0, 0]);
             drop(pass);
 
@@ -1968,14 +2027,10 @@ impl Renderer {
             pass.draw(0..6, extra..extra + 1);
             draw_calls += 1;
         } else {
-            let background = if bars {
-                black
-            } else {
-                clear(list.clear_color.to_linear())
-            };
-            let mut pass = Self::begin_pass(&mut encoder, &view, background);
+            let around = if bars { black } else { clear(background) };
+            let mut pass = Self::begin_pass_with(&mut encoder, &view, load(around));
             pass.set_viewport(rect_min.x, rect_min.y, rect_size.x, rect_size.y, 0.0, 1.0);
-            if bars {
+            if bars && scene_3d.is_none() {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_vertex_buffer(0, self.canvas.instance_buffer.slice(..));
                 self.bind_unused(&mut pass);
@@ -2005,6 +2060,7 @@ impl Renderer {
         self.capture = false;
         self.queue.submit([encoder.finish()]);
         self.draw_calls = draw_calls;
+        self.meshes_drawn = meshes_drawn;
         readback
     }
 
