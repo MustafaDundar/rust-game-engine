@@ -3,14 +3,15 @@
 //! when nodes are renamed or moved.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
+use std::time::{Duration, SystemTime};
 
 use rge::PackedScene;
-use rge::rge_core::scene_file::NodeDesc;
+use rge::rge_core::scene_file::PropertyValue;
 use rge::rge_core::{PropertyKind, node_type, node_type_3d, node_types};
 
 use crate::literal::{quote, unquote};
@@ -51,7 +52,8 @@ enum Target {
     Nowhere,
 }
 
-/// What the files of instanced scenes say about their roots. Each is read once.
+/// What the files of instanced scenes say about their roots. Each is looked at
+/// once.
 pub(crate) struct Instances {
     base: PathBuf,
     known: RefCell<HashMap<PathBuf, Option<Rc<Root>>>>,
@@ -60,6 +62,53 @@ pub(crate) struct Instances {
 struct Root {
     name: String,
     type_name: String,
+    /// What the file says of a 3D node.
+    properties: BTreeMap<String, PropertyValue>,
+}
+
+/// The root of a scene file alone.
+struct FileRoot {
+    base_dir: PathBuf,
+    name: String,
+    type_name: Option<String>,
+    instance: Option<String>,
+    properties: BTreeMap<String, PropertyValue>,
+}
+
+/// The time and size of a file, which change with it.
+type Stamp = (SystemTime, u64);
+
+thread_local! {
+    /// The roots of files that did not change since. Each edit of an instance
+    /// asks for its file again, and reading a large one takes a while.
+    static ROOTS: RefCell<HashMap<PathBuf, (Stamp, Rc<FileRoot>)>> = RefCell::default();
+}
+
+/// Reads the root of a scene file. `None` if that is not possible.
+fn file_root(path: &Path) -> Option<Rc<FileRoot>> {
+    let stamp = std::fs::metadata(path).ok();
+    let stamp = stamp.and_then(|m| Some((m.modified().ok()?, m.len())));
+    let known = ROOTS.with_borrow(|roots| {
+        let (old, root) = roots.get(path)?;
+        (Some(*old) == stamp).then(|| root.clone())
+    });
+    if known.is_some() {
+        return known;
+    }
+    let scene = PackedScene::load(path).ok()?;
+    let root = Rc::new(FileRoot {
+        base_dir: scene.base_dir,
+        name: scene.root.name,
+        type_name: scene.root.type_name,
+        instance: scene.root.instance,
+        properties: scene.root.properties,
+    });
+    // Just after a file was written, it may change again at the same time.
+    let old = |time: &SystemTime| time.elapsed().is_ok_and(|t| t > Duration::from_secs(2));
+    if let Some(stamp) = stamp.filter(|s| old(&s.0)) {
+        ROOTS.with_borrow_mut(|roots| roots.insert(path.to_path_buf(), (stamp, root.clone())));
+    }
+    Some(root)
 }
 
 impl Instances {
@@ -76,25 +125,32 @@ impl Instances {
             return known.clone();
         }
         let read = || {
-            let scene = PackedScene::load(&path).ok()?;
-            let NodeDesc {
-                name,
-                type_name,
-                instance,
-                ..
-            } = scene.root;
-            let Some(file) = instance else {
+            let file = file_root(&path)?;
+            let mut properties = file.properties.clone();
+            let Some(instance) = &file.instance else {
+                let type_name = file.type_name.as_deref();
                 return Some(Rc::new(Root {
-                    name: non_empty(&name).unwrap_or("Node").to_owned(),
-                    type_name: type_name.unwrap_or_else(|| "Node2D".to_owned()),
+                    name: non_empty(&file.name).unwrap_or("Node").to_owned(),
+                    type_name: type_name.unwrap_or("Node2D").to_owned(),
+                    properties,
                 }));
             };
             // An instance itself. They cannot go round in circles.
-            let next = (depth < 32).then(|| self.root(scene.base_dir.join(file), depth + 1));
+            let next = (depth < 32).then(|| self.root(file.base_dir.join(instance), depth + 1));
             let inner = next??;
+            // Both say how it is turned.
+            let turns = ["quaternion", "rotation_degrees"];
+            let is_turned = turns.iter().any(|t| properties.contains_key(*t));
+            for (name, value) in &inner.properties {
+                if !(is_turned && turns.contains(&&**name)) {
+                    let entry = properties.entry(name.clone());
+                    entry.or_insert_with(|| value.clone());
+                }
+            }
             Some(Rc::new(Root {
-                name: non_empty(&name).unwrap_or(&inner.name).to_owned(),
+                name: non_empty(&file.name).unwrap_or(&inner.name).to_owned(),
                 type_name: inner.type_name.clone(),
+                properties,
             }))
         };
         let found = read();
@@ -123,6 +179,11 @@ impl Instances {
             Some(_) => self.of(node).map(|r| r.type_name.clone()),
             None => Some(type_name(node).to_owned()),
         }
+    }
+
+    /// A value in the `properties` of the root of an instanced scene, in RON.
+    pub(crate) fn property(&self, node: &NodeText, name: &str) -> Option<String> {
+        ron::to_string(self.of(node)?.properties.get(name)?).ok()
     }
 
     /// The type of the root of a scene file.
@@ -484,4 +545,38 @@ pub(crate) fn dangling_with(scene: &SceneText, instances: &Instances) -> Vec<(No
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The root of a file is kept, but not longer than the file stays.
+    #[test]
+    fn files_are_read_again_when_they_changed() {
+        let path = std::env::temp_dir().join(format!("rge_refs_{}.ron", std::process::id()));
+        let write = |type_name: &str, seconds: u64| {
+            std::fs::write(&path, format!("(name: \"A\", type: \"{type_name}\")")).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            let time = SystemTime::now() - Duration::from_secs(seconds);
+            file.set_modified(time).unwrap();
+        };
+        let type_name = || file_root(&path).and_then(|r| r.type_name.clone());
+        write("Node3D", 100);
+        assert_eq!(type_name().as_deref(), Some("Node3D"));
+        let (first, second) = (file_root(&path), file_root(&path));
+        assert!(Rc::ptr_eq(&first.unwrap(), &second.unwrap()), "it is kept");
+        write("Node2D", 50);
+        assert_eq!(type_name().as_deref(), Some("Node2D"));
+        // Of the same time and size: the first is too new to be kept.
+        let now = SystemTime::now();
+        for name in ["Node3D", "Node2D"] {
+            write(name, 0);
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(now).unwrap();
+            assert_eq!(type_name().as_deref(), Some(name));
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(type_name(), None);
+    }
 }

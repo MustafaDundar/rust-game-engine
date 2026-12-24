@@ -207,6 +207,48 @@ fn comments_and_other_entries_stay() {
     assert!(printed.contains("properties: {\"far\": 2, }"), "{printed}");
 }
 
+/// Each comment is there once, and what follows it is not a part of it.
+#[test]
+fn comments_on_the_line_of_a_bracket() {
+    let count = |d: &Document, comment: &str| d.scene().print().matches(comment).count();
+    let text = "(name: \"N\", type: \"Node3D\",
+    properties: {\"position\": (1, 2, 3), // here
+        \"rotation_degrees\": (1, 2, 3), \"scale\": (2, // big
+            2, 2)},
+    // Last.
+    visible: false, // seen
+    z_index: 3 // high
+    )";
+    for reset_it in [true, false] {
+        let mut d = from_text(text).expect("a scene");
+        if reset_it {
+            reset(&mut d, "N", "properties/position");
+        } else {
+            set(&mut d, "N", "properties/quaternion", "(0, 0, 0, 1)");
+        }
+        assert_eq!(count(&d, "here"), 1, "{}", d.scene().print());
+        check(&d);
+        reset(&mut d, "N", "properties/scale");
+        assert_eq!(count(&d, "big"), 1, "{}", d.scene().print());
+        check(&d);
+        for field in ["visible", "z_index"] {
+            reset(&mut d, "N", field);
+        }
+        for comment in ["here", "big", "Last.", "seen", "high"] {
+            assert_eq!(count(&d, comment), 1, "{comment}: {}", d.scene().print());
+        }
+        check(&d);
+    }
+    // A field that is no map: the same.
+    let text = "(name: \"N\", // name
+    position: (1, // left
+        2))";
+    let mut d = from_text(text).expect("a scene");
+    reset(&mut d, "N", "position");
+    assert_eq!(count(&d, "// left"), 1, "{}", d.scene().print());
+    check(&d);
+}
+
 #[test]
 fn a_node_is_turned_in_one_way() {
     let mut d = mixed();
@@ -261,6 +303,13 @@ fn what_the_engine_would_refuse_is_refused() {
         "(type: \"Node3D\", position: (1, 2))",
         "(type: \"Node2D\", properties: {\"position\": (1, 2, 3)})",
         "(type: \"Node3D\", children: [(type: \"Node3D\", properties: {\"fov\": 3})])",
+        "(type: \"Node3D\", properties: {\"quaternion\": (0, 0, 0, 1), \
+         \"rotation_degrees\": (1, 2, 3)})",
+        "(instance: \"crate_3d.ron\", position: (1, 2))",
+        "(instance: \"crate_3d.ron\", properties: {\"fov\": 3})",
+        "(instance: \"crate_3d.ron\", properties: {\"position\": 3})",
+        "(instance: \"gone.ron\", properties: {\"quaternion\": (0, 0, 0, 1), \
+         \"rotation_degrees\": (1, 2, 3)})",
     ] {
         let edit = Edit::Add {
             parent: find(&d, "World"),
@@ -269,6 +318,70 @@ fn what_the_engine_would_refuse_is_refused() {
         };
         assert!(d.apply(edit, "Paste", None, 0.0).is_err(), "{text}");
     }
+}
+
+/// A node does not become one that cannot have what it has.
+#[test]
+fn another_type_or_instance_must_fit() {
+    let mut d = mixed();
+    for (name, field, value, says) in [
+        ("Eyes", "type", "\"Node2D\"", "is for 3D nodes"),
+        ("Bar", "type", "\"Node3D\"", "is for 2D nodes"),
+    ] {
+        let edit = change(find(&d, name), field, Some(value));
+        let before = d.scene().print();
+        let error = d.apply(edit, "Edit", None, 0.0).expect_err(name);
+        assert!(error.message.contains(says), "{error}");
+        assert_eq!(d.scene().print(), before);
+    }
+    set(&mut d, "Eyes", "properties/fov", "50");
+    let to_node = change(find(&d, "Eyes"), "type", Some("\"Node3D\""));
+    let error = d.apply(to_node.clone(), "Edit", None, 0.0);
+    let error = error.expect_err("a camera has more");
+    assert!(
+        error.message.contains("a Node3D does not have it"),
+        "{error}"
+    );
+    // Without them it does, also in one step.
+    for field in ["fov", "near", "far", "current"] {
+        reset(&mut d, "Eyes", &format!("properties/{field}"));
+    }
+    apply(&mut d, to_node);
+    check(&d);
+
+    let text = "(name: \"A\", children: [(name: \"B\", instance: \"gone.ron\", scale: (2, 2))])";
+    let crate_file = scenes().join("crate_3d.ron");
+    let crate_file = format!("{:?}", crate_file.to_string_lossy());
+    let mut d = from_text(text).unwrap();
+    let to_crate = change(find(&d, "B"), "instance", Some(&crate_file));
+    assert!(d.apply(to_crate.clone(), "Edit", None, 0.0).is_err());
+    // A mistake that the file had before is no reason to refuse others.
+    let mut d =
+        from_text("(name: \"A\", children: [(name: \"B\", type: \"Node3D\", position: (2, 2))])")
+            .unwrap();
+    set(&mut d, "B", "type", "\"Camera3D\"");
+}
+
+/// Its place is one in 2D, or nobody knows, and then the editor says so.
+#[test]
+fn a_moved_instance_without_its_file() {
+    let text = "(name: \"A\", children: [
+        (name: \"To\", position: (10, 0)),
+        (name: \"Flat\", instance: \"gone.ron\", scale: (2, 2)),
+        (name: \"Odd\", instance: \"gone.ron\"),
+    ])";
+    let d = from_text(text).unwrap();
+    let mut stage = Stage::new(Vec2::new(1280.0, 720.0));
+    stage.sync(d.scene(), d.base_dir());
+    let to = find(&d, "To");
+    let (changes, note) = keep_place(&d, &mut stage, &[find(&d, "Flat")], to);
+    assert_eq!(note, None);
+    let expected = FieldChange::new(find(&d, "Flat"), "position", "(-10, 0)");
+    assert_eq!(changes, [expected]);
+    let (changes, note) = keep_place(&d, &mut stage, &[find(&d, "Odd")], to);
+    assert_eq!(changes, []);
+    let expected = "Odd keeps its numbers: its scene cannot be read";
+    assert_eq!(note.as_deref(), Some(expected));
 }
 
 /// An instance is what the root of its scene is.

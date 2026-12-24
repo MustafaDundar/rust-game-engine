@@ -483,10 +483,11 @@ impl NodeText {
         if let Some(i) = i {
             let f = &mut self.fields[i];
             if let Value::Raw(old) = &f.value {
-                // Comments in the old value, unless the new one has them.
-                let mut kept: Vec<&str> = comments(value).collect();
+                // Comments in the old value, unless the new one has them, perhaps
+                // as others that something can follow on the line.
+                let mut kept: Vec<String> = comments(value).map(inline_comment).collect();
                 let lost = comments(old).filter(|c| {
-                    let kept_at = kept.iter().position(|k| k == c);
+                    let kept_at = kept.iter().position(|k| *k == inline_comment(c));
                     kept_at.map(|i| kept.remove(i)).is_none()
                 });
                 let lost = comments_before(lost, line_start(&f.lead));
@@ -564,7 +565,7 @@ impl NodeText {
             }
         }
         if i == self.fields.len() {
-            self.close = format!("{stays}{}", self.close).into();
+            self.close = before_rest(stays, &self.close, line).into();
             if !has_comma(&old.trail)
                 && let Some(last) = self.fields.last_mut()
             {
@@ -575,9 +576,10 @@ impl NodeText {
             // The first one starts right after the bracket.
             next.lead = if i == 0 && line_start(&next.lead).is_none() {
                 let space = space_of(&old.lead);
-                format!("{stays}{space}{}", next.lead.trim_start()).into()
+                let rest = format!("{space}{}", next.lead.trim_start());
+                before_rest(stays, &rest, line).into()
             } else {
-                format!("{stays}{}", next.lead).into()
+                before_rest(stays, &next.lead, line).into()
             };
         }
     }
@@ -1131,6 +1133,19 @@ fn inline_comment(comment: &str) -> String {
         }
         _ => comment.to_owned(),
     }
+}
+
+/// `comments` with what comes after them, on a new line (`line`: a line break with
+/// an indentation) if it would become a part of a `//` comment.
+fn before_rest(mut comments: String, rest: &str, line: Option<&str>) -> String {
+    let after = rest.trim_start_matches([' ', '\t']);
+    let goes_on = !after.is_empty() && !after.starts_with(['\n', '\r']);
+    let last = tokens(&comments).last();
+    if goes_on && last.is_some_and(|t| t.0 == Token::LineComment) {
+        comments.push_str(line.unwrap_or("\n"));
+        return comments + after;
+    }
+    comments + rest
 }
 
 /// Comments, each followed by `line` (a line break with an indentation) or, on

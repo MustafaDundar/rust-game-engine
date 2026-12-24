@@ -100,6 +100,12 @@ fn has_position(node: &NodeText, instances: &Instances) -> bool {
 /// Fields for the 2D place of a node, which 3D nodes do not have.
 pub(crate) const PLACE_2D: [&str; 4] = ["position", "rotation_degrees", "scale", "anchor"];
 
+/// Whether an instance whose file cannot be read must be a 2D node: the scene
+/// gives it a place in 2D.
+fn looks_2d(node: &NodeText) -> bool {
+    PLACE_2D.iter().any(|f| node.field(f).is_some()) && node.field("properties").is_none()
+}
+
 /// Whether a field means something for a node.
 pub(crate) fn has_field(node: &NodeText, field: &str, instances: &Instances) -> bool {
     if node.desc().instance.is_none() {
@@ -117,6 +123,7 @@ pub(crate) fn has_field(node: &NodeText, field: &str, instances: &Instances) -> 
                 let info = instances.type_of(node);
                 info.is_some_and(|t| node_type(&t).is_some_and(|t| t.property(field).is_some()))
             }
+            None if looks_2d(node) => field != "properties",
             None if field == "properties" || PLACE_2D.contains(&field) => {
                 node.field(field).is_some()
             }
@@ -329,10 +336,17 @@ pub fn keep_place(
             note = Some(format!("{name} keeps its numbers: it is in 3D"));
             continue;
         }
-        if !has_position(node, &instances) {
+        if is_container(stage, parent) {
             continue;
         }
-        if is_container(stage, parent) {
+        if !has_position(node, &instances) {
+            // Whether its place is one in 2D is not known.
+            if node.desc().instance.is_some() && instances.is_3d(node).is_none() {
+                let name = shown_name(node);
+                note = Some(format!(
+                    "{name} keeps its numbers: its scene cannot be read"
+                ));
+            }
             continue;
         }
         let name = node.desc().name.clone();
