@@ -179,11 +179,12 @@ impl Made {
         }
     }
 
-    /// Begins to draw 3D for `picture`, on black.
+    /// Begins to draw 3D for `picture`, on `background`.
     pub fn begin_pass<'a>(
         &self,
         encoder: &'a mut wgpu::CommandEncoder,
         picture: &wgpu::TextureView,
+        background: wgpu::Color,
     ) -> wgpu::RenderPass<'a> {
         let seen = self.light.as_ref().map_or(picture, |(view, _)| view);
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -193,7 +194,7 @@ impl Made {
                 depth_slice: None,
                 resolve_target: self.many.as_ref().map(|_| seen),
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(background),
                     store: match self.many {
                         Some(_) => wgpu::StoreOp::Discard,
                         None => wgpu::StoreOp::Store,
@@ -478,7 +479,7 @@ impl crate::Renderer {
                 .write_buffer(&uniforms, 0, bytemuck::bytes_of(&frame));
             let view = picture.create_view(&Default::default());
             let mut encoder = device.create_command_encoder(&Default::default());
-            let mut pass = made.begin_pass(&mut encoder, &view);
+            let mut pass = made.begin_pass(&mut encoder, &view, wgpu::Color::BLACK);
             pass.set_bind_group(0, &group, &[]);
             pass.set_pipeline(pipelines.background(way).expect("made above"));
             pass.draw(0..3, 0..1);

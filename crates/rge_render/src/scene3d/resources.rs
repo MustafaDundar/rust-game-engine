@@ -118,18 +118,17 @@ impl MaterialBlock {
             | u32::from(m.vertex_color_use_as_albedo) << 1
             | u32::from(is_transparent) << 2
             | u32::from(is_crisp) << 3;
-        // What is multiplied with it stays finite.
-        let color = |v: f32| {
-            if v.is_finite() {
-                v.clamp(0.0, 1e9)
-            } else {
-                0.0
-            }
+        // What is multiplied with it stays finite, and so do linear numbers.
+        let color = |v: f32| match v.is_finite() {
+            true => v.clamp(0.0, 1e4),
+            false => 0.0,
         };
+        let Color { r, g, b, a } = m.albedo_color;
+        let [r, g, b, a] = [r, g, b, a].map(color);
         let finite = |v: f32, default| if v.is_finite() { v } else { default };
         let (scale, offset) = (m.uv1_scale, m.uv1_offset);
         Self {
-            albedo: m.albedo_color.to_linear().map(color),
+            albedo: Color::rgba(r, g, b, a).to_linear(),
             uv_scale_offset: [
                 finite(scale.x, 1.0),
                 finite(scale.y, 1.0),

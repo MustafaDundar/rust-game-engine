@@ -22,7 +22,7 @@ mod surface;
 
 #[doc(hidden)]
 pub use scene3d::Way3D;
-use scene3d::{Abilities, Canvas3D, Support3D, Target3D, Ways3D};
+use scene3d::{Abilities, Canvas3D, Support3D, Target3D, Ways3D, plain_background};
 use surface::{NoFrame, SurfaceMaker};
 
 /// Maps the world rectangle `min..max` (y pointing down) to clip space.
@@ -1959,6 +1959,10 @@ impl Renderer {
             },
             size: target_size,
             area: screen_rect,
+            // Without bars.
+            background: scene_3d
+                .filter(|_| render_size.is_some() || !bars)
+                .and_then(plain_background),
         };
         if let Some(scene) = scene_3d {
             let drawn = self.draw_3d(&mut encoder, &target_3d, scene);
@@ -1967,7 +1971,9 @@ impl Renderer {
         }
         let load = |color| match way {
             // The game area gets its colors as the first thing of the pass.
-            Some(way) if way.is_float() => wgpu::LoadOp::Clear(black),
+            Some(way) if way.is_float() => {
+                wgpu::LoadOp::Clear(target_3d.background.unwrap_or(black))
+            }
             Some(_) => wgpu::LoadOp::Load,
             None => wgpu::LoadOp::Clear(color),
         };
@@ -2005,6 +2011,9 @@ impl Renderer {
         } else {
             let around = if bars { black } else { clear(background) };
             let mut pass = Self::begin_pass_with(&mut encoder, &view, load(around));
+            if let Some(scene) = scene_3d {
+                self.tonemap_3d(&mut pass, &target_3d, scene);
+            }
             pass.set_viewport(rect_min.x, rect_min.y, rect_size.x, rect_size.y, 0.0, 1.0);
             if bars && scene_3d.is_none() {
                 pass.set_pipeline(&self.pipeline);
@@ -2014,9 +2023,6 @@ impl Renderer {
                 pass.set_bind_group(1, &self.canvas.textures[&TextureId::WHITE].bind_group, &[]);
                 pass.draw(0..6, extra..extra + 1);
                 draw_calls += 1;
-            }
-            if let Some(scene) = scene_3d {
-                self.tonemap_3d(&mut pass, &target_3d, scene);
             }
             let origin = [rect_min.x.round() as u32, rect_min.y.round() as u32];
             let full = [origin[0], origin[1], game_size.0, game_size.1];

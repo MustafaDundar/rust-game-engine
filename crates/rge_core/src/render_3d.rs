@@ -591,8 +591,11 @@ fn light(color: Color, energy: f32) -> Vec3 {
         true => v.max(0.0),
         false => 0.0,
     };
-    let [r, g, b, _] = color.to_linear();
-    let light = Vec3::new(r, g, b).map(sane) * sane(energy);
+    // Linear numbers of huge ones would be too large for an `f32`.
+    let sane_color = |v: f32| sane(v).min(1e4);
+    let [r, g, b] = [color.r, color.g, color.b].map(sane_color);
+    let [r, g, b, _] = Color::rgb(r, g, b).to_linear();
+    let light = Vec3::new(r, g, b) * sane(energy);
     // So that sums and products of it stay finite.
     light.min(Vec3::splat(1e9))
 }

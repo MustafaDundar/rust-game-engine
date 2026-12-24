@@ -7,7 +7,7 @@
 use bytemuck::{Pod, Zeroable};
 use rge_core::{
     Batch3D, Batches3D, BlendMode, CullMode3D, RenderScene3D, RenderWorld3D, ToneMapper,
-    Transparency,
+    Transparency, Vec3,
 };
 
 use crate::{PipelineParts, Renderer};
@@ -350,6 +350,20 @@ pub(crate) struct Target3D<'a> {
     pub size: (u32, u32),
     /// The game area: origin and size. What is outside of it is left black.
     pub area: [f32; 4],
+    /// What the whole target is cleared with if the background needs nothing
+    /// else, see [`plain_background`].
+    pub background: Option<wgpu::Color>,
+}
+
+/// The color of the background, if there is no curve for it. A GPU rounds what it
+/// clears with not always like what it draws, so whatever has no bars is cleared:
+/// then it is the same color as without a camera.
+pub(crate) fn plain_background(scene: &RenderScene3D) -> Option<wgpu::Color> {
+    let is_plain = scene.tonemap.mode == ToneMapper::Linear;
+    // As `finish` in `mesh.wgsl`.
+    let seen = (scene.background * scene.tonemap.exposure).clamp(Vec3::ZERO, Vec3::splat(4096.0));
+    let [r, g, b] = seen.to_array().map(f64::from);
+    is_plain.then_some(wgpu::Color { r, g, b, a: 1.0 })
 }
 
 impl Target3D<'_> {
@@ -538,15 +552,22 @@ impl Renderer {
         let Some(background) = pipelines.background(made.way) else {
             return drawn;
         };
-        let mut pass = made.begin_pass(encoder, target.view);
-        let [x, y, w, h] = target.area;
-        pass.set_viewport(x, y, w, h, 0.0, 1.0);
+        // Light says where there is nothing but that color: `tonemap_pass.wgsl`.
+        let a = if made.way.is_float() { 0.0 } else { 1.0 };
+        let clear = target.background.map(|color| wgpu::Color { a, ..color });
+        let clear = clear.unwrap_or(wgpu::Color::BLACK);
+        let mut pass = made.begin_pass(encoder, target.view, clear);
         let [x, y, w, h] = target.pixels();
         pass.set_scissor_rect(x, y, w, h);
+        // Whole pixels too: the samples at the edge would stay black.
+        let [x, y, w, h] = [x, y, w, h].map(|v| v as f32);
+        pass.set_viewport(x, y, w, h, 0.0, 1.0);
 
         pass.set_bind_group(0, &canvas.frame.1, &[]);
-        pass.set_pipeline(background);
-        pass.draw(0..3, 0..1);
+        if target.background.is_none() {
+            pass.set_pipeline(background);
+            pass.draw(0..3, 0..1);
+        }
         pass.set_vertex_buffer(1, canvas.places.slice(..));
         drawn.meshes = canvas.meshes_drawn;
         let (mut look, mut material, mut surface) = (None, None, None);
@@ -588,8 +609,8 @@ impl Renderer {
     }
 
     /// If [`Self::draw_3d`] left light: draws its colors into the picture, before
-    /// all that is 2D. The viewport of the pass is the game area, and what is
-    /// outside of it stays as it is.
+    /// all that is 2D. The viewport of the pass is still the whole target, and
+    /// what is outside of the game area stays as it is.
     pub(crate) fn tonemap_3d(
         &self,
         pass: &mut wgpu::RenderPass<'_>,

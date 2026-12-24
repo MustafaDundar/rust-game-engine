@@ -42,6 +42,8 @@ both_ways! {
     light_becomes_colors,
     alpha_and_colors_have_limits,
     glass_over_what_is_brighter_than_white,
+    glass_that_is_brighter_than_white_itself,
+    huge_colors_are_bright,
     numbers_that_are_none,
     light_from_all_sides,
     a_small_scale_makes_nothing_darker,
@@ -56,6 +58,7 @@ both_ways! {
     whatever_is_2d_covers_3d,
     bars_stay_black_and_everything_is_where_the_camera_says,
     smooth_edges_end_at_the_bars,
+    a_target_may_have_another_size_than_the_window,
     edges_are_smooth,
     nothing_comes_from_beyond_a_triangle,
     the_triangles_of_a_floor_do_not_show,
@@ -509,8 +512,8 @@ fn alpha_and_colors_have_limits() {
     assert_near(color, [expected; 3], "too much light");
 }
 
-/// The only difference between the two: a target that keeps light shows through
-/// glass how bright it was.
+/// A difference between the two: a target that keeps light shows through glass
+/// how bright it was.
 fn glass_over_what_is_brighter_than_white() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -528,6 +531,85 @@ fn glass_over_what_is_brighter_than_white() {
     let expected = if IS_FLOAT.get() { 255 } else { 188 };
     let color = middle(&mut renderer, &mut tree);
     assert_near(color, [expected; 3], "half of 4");
+}
+
+/// The other one: how bright the glass is.
+fn glass_that_is_brighter_than_white_itself() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for (alpha, energy, from_all_sides, float, simple) in [
+        // Up to white both are the same.
+        (0.5, 1.0, 0.0, 188, 188),
+        (0.5, 0.5, 0.5, 188, 188),
+        (0.5, 1.0, 0.25, 207, 188),
+        (0.5, 1.0, 0.5, 225, 188),
+        (0.5, 3.0, 0.0, 255, 188),
+        (0.25, 3.0, 0.0, 225, 137),
+    ] {
+        let mut tree = scene();
+        let glass = StandardMaterial3D {
+            albedo_color: Color::WHITE.with_alpha(alpha),
+            transparency: Transparency::Alpha,
+            ..Default::default()
+        };
+        let glass = square(&mut tree, glass);
+        add(&mut tree, glass);
+        add(&mut tree, sun(energy));
+        add(&mut tree, ambient(Color::WHITE, from_all_sides));
+        let expected = if IS_FLOAT.get() { float } else { simple };
+        let color = middle(&mut renderer, &mut tree);
+        let what = format!("alpha {alpha}, light {energy} + {from_all_sides}");
+        assert_near(color, [expected; 3], &what);
+    }
+}
+
+/// Their linear numbers do not fit.
+fn huge_colors_are_bright() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for huge in [1e5, 1e17, 1e30, f32::MAX] {
+        let color = Color::rgb(huge, 0.5, 0.0);
+        let mut tree = scene();
+        tree.clear_color = color;
+        let node = cube(&mut tree, unshaded(color));
+        add(&mut tree, node);
+        let image = draw(&mut renderer, &mut tree);
+        assert_near(pixel(&image, 10, 10), [255, 128, 0], "background");
+        assert_near(pixel(&image, 50, 50), [255, 128, 0], "unshaded");
+        let sun_of = |light_color| {
+            let light = DirectionalLight3D {
+                light_color,
+                ..Default::default()
+            };
+            Node::directional_light_3d("Sun", light)
+        };
+        for (what, albedo_color, light, expected) in [
+            ("light", Color::WHITE, sun_of(color), [255, 128, 0]),
+            (
+                "all sides",
+                Color::WHITE,
+                ambient(color, 1.0),
+                [255, 128, 0],
+            ),
+            ("material", color, sun_of(Color::WHITE), [255, 128, 0]),
+            // None of so much is none.
+            ("light on green", GREEN, sun_of(color), [0, 128, 0]),
+            ("material in blue light", color, sun_of(BLUE), [0, 0, 0]),
+        ] {
+            let mut tree = scene();
+            let material = StandardMaterial3D {
+                albedo_color,
+                ..Default::default()
+            };
+            let node = cube(&mut tree, material);
+            add(&mut tree, node);
+            add(&mut tree, light);
+            let lit = middle(&mut renderer, &mut tree);
+            assert_near(lit, expected, &format!("{what}, {huge}"));
+        }
+    }
 }
 
 /// They are as if they had not been set, or black, and nothing else changes.
@@ -1158,6 +1240,62 @@ fn smooth_edges_end_at_the_bars() {
     }
 }
 
+/// The edge of the game area is then inside of a pixel. That one is drawn or
+/// not, but never a part of it.
+fn a_target_may_have_another_size_than_the_window() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let green = Color::hex(0x40ff80);
+    let mut cut = 0;
+    for ((width, height), window) in [
+        ((123, 8), vec2(141.0, 6.0)),
+        ((90, 120), vec2(101.0, 77.0)),
+        ((101, 40), vec2(202.0, 90.0)),
+        ((57, 99), vec2(40.0, 121.0)),
+    ] {
+        renderer.resize(width, height);
+        for (msaa, aspect) in [Msaa::Disabled, Msaa::X4]
+            .into_iter()
+            .flat_map(|m| ASPECTS.map(|a| (m, a)))
+        {
+            for covered in [false, true] {
+                let mut tree = scene();
+                tree.msaa_3d = msaa;
+                tree.set_content_scale(ContentScale::canvas_items(64.0, 48.0).with_aspect(aspect));
+                tree.set_window_size(window, 1.0);
+                if covered {
+                    let node = cube(&mut tree, unshaded(green));
+                    add(&mut tree, node.with_scale_3d(vec3(100.0, 100.0, 1.0)));
+                } else {
+                    tree.clear_color = green;
+                }
+                let image = draw(&mut renderer, &mut tree);
+                let stretch = tree.draw_list().stretch;
+                let to = vec2(width as f32, height as f32) / stretch.window;
+                let start = stretch.screen_offset * to;
+                let end = start + stretch.screen_size * to;
+                cut += u32::from(start != start.round() || end != end.round());
+                let (start, end) = (start.round(), end.round());
+                for y in 0..height {
+                    for x in 0..width {
+                        let at = vec2(x as f32, y as f32) + 0.5;
+                        let is_inside = at.cmpgt(start).all() && at.cmplt(end).all();
+                        let expected = if is_inside {
+                            [0x40, 0xff, 0x80]
+                        } else {
+                            [0; 3]
+                        };
+                        let what = format!("{width} x {height}, {aspect:?}, {msaa:?}, at {at}");
+                        assert_near(pixel(&image, x, y), expected, &what);
+                    }
+                }
+            }
+        }
+    }
+    assert!(cut > 20, "only {cut} areas end inside of a pixel");
+}
+
 /// A pixel is drawn even if a triangle covers only its corner. Colors, normals
 /// and places in textures must be those of the triangle there.
 fn nothing_comes_from_beyond_a_triangle() {
@@ -1394,10 +1532,15 @@ fn a_camera_alone_changes_nothing_in_2d() {
     }
     for (width, height) in [(200, 100), (100, 200), (171, 93)] {
         renderer.resize(width, height);
-        for mode in &modes {
+        for (i, mode) in modes.iter().enumerate() {
+            // Drivers round some of these in another way when they draw them.
+            let grey = [0.1, 0.3, 0.72, 0.57, 0.9][(i + width as usize) % 5];
             let mut draw_with = |has_camera: bool| {
                 let mut tree = SceneTree::new();
                 flat_scene(&mut tree);
+                if i % 2 == 0 {
+                    tree.clear_color = Color::rgb(grey, 0.35, 0.1);
+                }
                 if has_camera {
                     add(&mut tree, camera());
                 }

@@ -21,6 +21,10 @@ fn vs_tonemap(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_tonemap(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // Both are of the same size.
-    let seen = textureLoad(light, vec2<i32>(position.xy), 0).rgb;
-    return vec4(tonemap(seen, frame.tonemap.x, frame.tonemap_params), 1.0);
+    let seen = textureLoad(light, vec2<i32>(position.xy), 0);
+    // Nothing was drawn there, and the picture has the color of the background.
+    if seen.a == 0.0 {
+        discard;
+    }
+    return vec4(tonemap(seen.rgb, frame.tonemap.x, frame.tonemap_params), 1.0);
 }
