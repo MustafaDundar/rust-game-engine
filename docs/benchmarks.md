@@ -94,64 +94,70 @@ Graphics: llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan, software)
 ### With 3D nodes
 
 There are `Node3D` and `Camera3D` now, and nothing 3D is drawn yet. The transforms of 3D nodes are in a
-table of their own, and only nodes that moved, and those below them, are looked at.
+table of their own, and only nodes that moved, and those below them, are looked at. This table shows the median
+of seven runs.
 
 | Scenario | Size | Frames | Median ms | p99 ms | Nodes visited | Transforms updated | Pairs tested | Draw items | Draw calls | Notes |
 |---|---|--:|--:|--:|--:|--:|--:|--:|--:|---|
-| Idle nodes | 50,000 | 300 | 0.856 | 1.001 | 50,501 | 0 | 0 | 0 | – | of which draw_list 0.849 ms |
-| Moving nodes | 10,000 | 300 | 0.958 | 1.064 | 60,101 | 10,000 | 0 | 0 | – | of which draw_list 0.155 ms |
-| Add nodes | 16,000 | 20 | 5.070 | 7.075 | 95,335 | 16,000 | 0 | – | – | |
-| Remove nodes | 16,000 | 20 | 4.259 | 4.570 | 48,000 | 0 | 0 | – | – | |
-| Add nodes | 50,000 | 20 | 18.437 | 24.065 | 297,635 | 50,000 | 0 | – | – | |
-| Remove nodes | 50,000 | 20 | 14.892 | 15.372 | 150,000 | 0 | 0 | – | – | |
-| Add nodes, one name | 16,000 | 20 | 6.822 | 8.849 | 112,150 | 16,000 | 0 | – | – | |
-| Remove nodes, one name | 16,000 | 20 | 5.291 | 5.817 | 48,000 | 0 | 0 | – | – | |
-| Rigid bodies | 2,000 | 300 | 5.322 | 7.185 | 11,900 | 1,873 | 4,332 | 0 | – | of which draw_list 0.027 ms |
-| Moving characters | 1,000 | 300 | 1.166 | 1.387 | 9,415 | 1,000 | 3,852 | 0 | – | of which draw_list 0.015 ms |
-| Ray casts | 10,000 among 1,000 bodies | 300 | 5.567 | 6.022 | 2,014 | 0 | 32,653 | 0 | – | of which draw_list 0.012 ms |
-| Sprites: step | 20,000 | 300 | 1.049 | 1.280 | 21,000 | 20,200 | 0 | 0 | – | |
-| Sprites: draw_list | 20,000 | 300 | 1.249 | 1.580 | 20,201 | 0 | 0 | 20,000 | – | |
-| Sprites: render | 20,000 | 300 | 1.366 | 1.582 | – | – | – | – | 200 | |
-| Tile map: step | 1,000 x 1,000 | 300 | 0.016 | 0.030 | 17 | 1 | 0 | 0 | – | |
-| Tile map: draw_list | 1,000 x 1,000 | 300 | 0.530 | 0.653 | 5 | 0 | 0 | 3,726 | – | |
-| Tile map: render | 1,000 x 1,000 | 300 | 0.277 | 0.370 | – | – | – | – | 1 | |
-| Characters on a tile map | 100 on 1,000 x 1,000 | 300 | 0.228 | 0.270 | 1,005 | 100 | 321 | 328 | – | of which draw_list 0.082 ms |
-| Idle 3D nodes | 50,000 | 300 | 0.986 | 1.064 | 50,501 | 0 | 0 | 0 | – | of which draw_list 0.979 ms |
-| Moving 3D nodes | 10,000 | 300 | 1.009 | 1.089 | 50,101 | 10,000 | 0 | 0 | – | of which draw_list 0.182 ms |
-| 3D nodes under one moving parent | 10,000 | 300 | 0.437 | 0.511 | 20,006 | 10,001 | 0 | 0 | – | of which draw_list 0.185 ms |
+| Idle nodes | 50,000 | 300 | 0.969 | 1.064 | 50,501 | 0 | 0 | 0 | – | of which draw_list 0.962 ms |
+| Moving nodes | 10,000 | 300 | 0.950 | 1.178 | 60,101 | 10,000 | 0 | 0 | – | of which draw_list 0.161 ms |
+| Add nodes | 16,000 | 20 | 4.973 | 6.864 | 95,335 | 16,000 | 0 | – | – | |
+| Remove nodes | 16,000 | 20 | 4.249 | 4.674 | 48,000 | 0 | 0 | – | – | |
+| Add nodes | 50,000 | 20 | 17.016 | 23.850 | 297,635 | 50,000 | 0 | – | – | |
+| Remove nodes | 50,000 | 20 | 14.095 | 16.320 | 150,000 | 0 | 0 | – | – | |
+| Add nodes, one name | 16,000 | 20 | 6.931 | 8.148 | 112,150 | 16,000 | 0 | – | – | |
+| Remove nodes, one name | 16,000 | 20 | 5.709 | 5.929 | 48,000 | 0 | 0 | – | – | |
+| Rigid bodies | 2,000 | 300 | 5.591 | 7.049 | 11,900 | 1,873 | 4,332 | 0 | – | of which draw_list 0.029 ms |
+| Moving characters | 1,000 | 300 | 1.207 | 1.434 | 9,415 | 1,000 | 3,852 | 0 | – | of which draw_list 0.015 ms |
+| Ray casts | 10,000 among 1,000 bodies | 300 | 5.821 | 6.038 | 2,014 | 0 | 32,653 | 0 | – | of which draw_list 0.013 ms |
+| Sprites: step | 20,000 | 300 | 1.033 | 1.259 | 21,000 | 20,200 | 0 | 0 | – | |
+| Sprites: draw_list | 20,000 | 300 | 1.202 | 1.480 | 20,201 | 0 | 0 | 20,000 | – | |
+| Sprites: render | 20,000 | 300 | 1.347 | 1.595 | – | – | – | – | 200 | |
+| Tile map: step | 1,000 x 1,000 | 300 | 0.015 | 0.030 | 17 | 1 | 0 | 0 | – | |
+| Tile map: draw_list | 1,000 x 1,000 | 300 | 0.536 | 0.662 | 5 | 0 | 0 | 3,726 | – | |
+| Tile map: render | 1,000 x 1,000 | 300 | 0.277 | 0.354 | – | – | – | – | 1 | |
+| Characters on a tile map | 100 on 1,000 x 1,000 | 300 | 0.221 | 0.258 | 1,005 | 100 | 321 | 328 | – | of which draw_list 0.079 ms |
+| Idle 3D nodes | 50,000 | 300 | 0.959 | 1.053 | 50,501 | 0 | 0 | 0 | – | of which draw_list 0.952 ms |
+| Moving 3D nodes | 10,000 | 300 | 0.873 | 0.995 | 50,201 | 10,000 | 0 | 0 | – | of which draw_list 0.160 ms |
+| 3D nodes under one moving parent | 10,000 | 300 | 0.364 | 0.430 | 20,006 | 10,001 | 0 | 0 | – | of which draw_list 0.157 ms |
 
 What stands out:
 
 - 3D nodes that rest cost nothing in a step. The draw list still walks over them, as over idle 2D nodes.
 - 10,000 3D nodes that move themselves take as long as 2D ones, with a matrix twice as large.
+- It does not matter how deep they are: 10,000 that change below a chain of 1,000 nodes take 0.4 to 0.5
+  ms, as below one of 10. Each node above them is looked at once in an update.
 
-The scenes in 2D do the same work as before, with the same counters. The median ms of five full runs of
+The scenes in 2D do the same work as before, with the same counters. The median ms of seven full runs of
 each, taking turns:
 
 | Scenario | Size | Before 3D nodes | With them |
 |---|---|--:|--:|
-| Idle nodes | 50,000 | 0.930 | 0.856 |
-| Moving nodes | 10,000 | 1.057 | 0.958 |
-| Add nodes | 16,000 | 5.470 | 5.070 |
-| Remove nodes | 16,000 | 4.695 | 4.259 |
-| Add nodes | 50,000 | 20.249 | 18.437 |
-| Remove nodes | 50,000 | 15.487 | 14.892 |
-| Add nodes, one name | 16,000 | 7.008 | 6.822 |
-| Remove nodes, one name | 16,000 | 5.771 | 5.291 |
-| Rigid bodies | 2,000 | 5.808 | 5.322 |
-| Moving characters | 1,000 | 1.211 | 1.166 |
-| Ray casts | 10,000 among 1,000 bodies | 5.654 | 5.567 |
-| Sprites: step | 20,000 | 1.067 | 1.049 |
-| Sprites: draw_list | 20,000 | 1.261 | 1.249 |
-| Sprites: render | 20,000 | 1.384 | 1.366 |
-| Tile map: step | 1,000 x 1,000 | 0.015 | 0.016 |
-| Tile map: draw_list | 1,000 x 1,000 | 0.528 | 0.530 |
+| Idle nodes | 50,000 | 0.961 | 0.969 |
+| Moving nodes | 10,000 | 1.111 | 0.950 |
+| Add nodes | 16,000 | 5.419 | 4.973 |
+| Remove nodes | 16,000 | 4.651 | 4.249 |
+| Add nodes | 50,000 | 18.286 | 17.016 |
+| Remove nodes | 50,000 | 15.326 | 14.095 |
+| Add nodes, one name | 16,000 | 6.940 | 6.931 |
+| Remove nodes, one name | 16,000 | 5.701 | 5.709 |
+| Rigid bodies | 2,000 | 5.761 | 5.591 |
+| Moving characters | 1,000 | 1.249 | 1.207 |
+| Ray casts | 10,000 among 1,000 bodies | 5.956 | 5.821 |
+| Sprites: step | 20,000 | 1.004 | 1.033 |
+| Sprites: draw_list | 20,000 | 1.206 | 1.202 |
+| Sprites: render | 20,000 | 1.347 | 1.347 |
+| Tile map: step | 1,000 x 1,000 | 0.015 | 0.015 |
+| Tile map: draw_list | 1,000 x 1,000 | 0.527 | 0.536 |
 | Tile map: render | 1,000 x 1,000 | 0.275 | 0.277 |
-| Characters on a tile map | 100 on 1,000 x 1,000 | 0.228 | 0.228 |
+| Characters on a tile map | 100 on 1,000 x 1,000 | 0.218 | 0.221 |
 
 These differences are smaller than those between single runs of the same program. The step of the sprites
 was 8% slower at first, in each of 15 runs: code that only nodes with a new kind need was built into the
 loop that places all nodes. It is kept out of it now.
+
+Not in the table: a step with 10,000 tweens of `position:x` in 2D takes 0.75 instead of 0.71 ms, the
+medians of 60 pairs of runs. The value of a tween has room for a rotation now.
 
 Memory for each node, everything that is kept for it included, after three frames:
 
