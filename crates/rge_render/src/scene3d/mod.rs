@@ -310,9 +310,11 @@ impl Renderer {
         let mut canvas =
             canvas.unwrap_or_else(|| Canvas3D::new(&self.device, &self.globals_layout, bytes));
 
-        world.batches(&scene.camera.frustum(), &mut canvas.batches);
+        let has_changed = world.batches(&scene.camera.frustum(), &mut canvas.batches);
         let mut last = None;
-        for batch in in_order(&canvas.batches) {
+        // What is drawn as before has its pipelines.
+        let all = has_changed.then(|| in_order(&canvas.batches));
+        for batch in all.into_iter().flatten() {
             let new = Some((batch.material, batch.mirrored));
             if last == new {
                 continue;
@@ -330,14 +332,22 @@ impl Renderer {
             }
             pipelines.meshes.insert(look, made);
         }
-        canvas.forget(world);
-        let parts = MaterialParts {
-            layout: &pipelines.material_layout,
-            linear: &self.linear_sampler,
-            nearest: &self.nearest_sampler,
-            textures: &self.canvas.textures,
-        };
-        let errors = canvas.upload(&self.device, &self.queue, world, &parts);
+        let mut errors = Vec::new();
+        // There may also be another texture behind a known id.
+        if has_changed || canvas.generation != self.last_generation {
+            let parts = MaterialParts {
+                layout: &pipelines.material_layout,
+                linear: &self.linear_sampler,
+                nearest: &self.nearest_sampler,
+                textures: &self.canvas.textures,
+            };
+            errors = canvas.upload(&self.device, &self.queue, world, &parts);
+            canvas.generation = self.last_generation;
+        }
+        if has_changed {
+            canvas.forget(world);
+            canvas.write_places(&self.device, &self.queue, world);
+        }
         canvas.ensure_depth(&self.device, size);
         let frame = Frame3D::new(scene, time);
         self.queue
@@ -414,10 +424,9 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         pass.set_vertex_buffer(1, canvas.places.slice(..));
-        let batches = &canvas.batches;
+        drawn.meshes = canvas.meshes_drawn;
         let (mut look, mut material, mut surface) = (None, None, None);
-        let mut is_seen = vec![false; scene.world.instances.len()];
-        for batch in in_order(batches) {
+        for batch in in_order(&canvas.batches) {
             let (Some(triangles), Some(group)) = (
                 canvas.surface(batch.mesh, batch.surface),
                 canvas.material(batch.material),
@@ -445,13 +454,9 @@ impl Renderer {
                 surface = new;
             }
             let range = batch.first..batch.first + batch.count;
-            pass.draw_indexed(0..triangles.count, 0, range.clone());
+            pass.draw_indexed(0..triangles.count, 0, range);
             drawn.draw_calls += 1;
-            for &i in &batches.instances[range.start as usize..range.end as usize] {
-                is_seen[i as usize] = true;
-            }
         }
-        drawn.meshes = is_seen.iter().filter(|seen| **seen).count() as u32;
         drawn
     }
 }
