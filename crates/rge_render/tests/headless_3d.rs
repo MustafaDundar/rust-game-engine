@@ -1005,6 +1005,129 @@ fn two_trees_with_the_same_ids() {
     assert!(is_boxes(&draw(&mut renderer, &mut a)));
 }
 
+/// What is kept from frame to frame never shows: after each change the picture
+/// is that of a renderer that sees the scene for the first time.
+#[test]
+fn a_kept_renderer_draws_like_a_new_one() {
+    type Change = fn(&mut SceneTree, NodeId, [TextureId; 2]);
+    fn material(tree: &mut SceneTree, id: NodeId) -> &mut StandardMaterial3D {
+        let id = tree.mesh_instance_3d(id).unwrap().material_override;
+        tree.materials_3d.get_mut(id).unwrap()
+    }
+    // Each on top of the ones before, and whether it can be seen.
+    let changes: [(&str, bool, Change); 16] = [
+        ("the first frame", true, |_, _, _| {}),
+        ("nothing", false, |_, _, _| {}),
+        ("the camera moves", true, |tree, _, _| {
+            let camera = tree.get_node("Camera").unwrap();
+            tree.transform_3d_mut(camera).unwrap().position.x += 0.3;
+        }),
+        ("the camera sees more", true, |tree, _, _| {
+            let camera = tree.get_node("Camera").unwrap();
+            tree.camera_3d_mut(camera).unwrap().size = 2.5;
+        }),
+        ("a box moves", true, |tree, id, _| {
+            tree.transform_3d_mut(id).unwrap().position.y += 0.2;
+        }),
+        ("a box turns inside out", true, |tree, id, _| {
+            tree.transform_3d_mut(id).unwrap().scale.x = -1.2;
+        }),
+        ("a color", true, |tree, id, _| {
+            material(tree, id).albedo_color = Color::hex(0x40ff80);
+        }),
+        ("a texture", true, |tree, id, [picture, _]| {
+            material(tree, id).albedo_texture = picture;
+        }),
+        (
+            "other pixels in the texture",
+            true,
+            |tree, _, [picture, _]| {
+                let pixels = [[255, 0, 255, 255], [20, 200, 90, 255]].concat();
+                tree.textures.update_rgba(picture, 2, 1, pixels, true);
+            },
+        ),
+        (
+            "a texture that nothing shows",
+            false,
+            |tree, _, [_, other]| {
+                tree.textures
+                    .update_rgba(other, 1, 1, vec![9, 8, 7, 255], true);
+            },
+        ),
+        ("another filter", true, |tree, id, _| {
+            material(tree, id).texture_filter = TextureFilter3D::Linear;
+        }),
+        ("glass", true, |tree, id, _| {
+            let material = material(tree, id);
+            material.transparency = Transparency::Alpha;
+            material.albedo_color.a = 0.4;
+        }),
+        ("another mesh", true, |tree, id, _| {
+            let mesh = tree.mesh_instance_3d(id).unwrap().mesh;
+            *tree.meshes.get_mut(mesh).unwrap() = SphereMesh::default().into();
+        }),
+        ("a hidden box", true, |tree, id, _| {
+            tree.node_mut(id).unwrap().visible = false;
+        }),
+        ("a new box", true, |tree, id, _| {
+            let mesh = tree.mesh_instance_3d(id).unwrap().mesh;
+            let node = Node::mesh_instance_3d("New", mesh);
+            add(tree, node.with_position_3d(vec3(-0.4, 0.4, 1.0)));
+        }),
+        ("the light", true, |tree, _, _| {
+            let sun = tree.get_node("Sun").unwrap();
+            tree.set_rotation_degrees_3d(sun, vec3(-50.0, 40.0, 0.0));
+        }),
+    ];
+    let mut tree = scene();
+    let pixels = [[255, 0, 0, 255], [0, 0, 255, 255]].concat();
+    let pictures = [(); 2].map(|()| tree.textures.create_rgba(2, 1, pixels.clone(), true));
+    let mesh = tree.meshes.add(BoxMesh {
+        size: Vec3::splat(0.6),
+        ..Default::default()
+    });
+    let ids = [(RED, -0.5), (GREEN, 0.1), (BLUE, 0.4)].map(|(albedo_color, x)| {
+        let material = tree.materials_3d.add(StandardMaterial3D {
+            albedo_color,
+            texture_filter: TextureFilter3D::Nearest,
+            ..Default::default()
+        });
+        let node = Node::mesh_instance_3d("Box", mesh).with_material_override(material);
+        add(&mut tree, node.with_position_3d(vec3(x, x, x)))
+    });
+    add(&mut tree, sun(0.8));
+    add(&mut tree, ambient(Color::WHITE, 0.2));
+    let frames = changes.map(|(what, is_seen, change)| {
+        change(&mut tree, ids[1], pictures);
+        let (list, textures) = frame(&mut tree);
+        (what, is_seen, list, textures)
+    });
+
+    let Some((_guard, mut kept)) = renderer(100, 100) else {
+        return;
+    };
+    let mut images: Vec<Image> = Vec::new();
+    for (what, is_seen, list, textures) in &frames {
+        let image = kept.render_to_image(list, textures.clone());
+        let image = image.expect("a frame");
+        if let Some(last) = images.last() {
+            assert_eq!(image.rgba != last.rgba, *is_seen, "{what}");
+        }
+        images.push(image);
+    }
+    // One renderer at a time.
+    drop((kept, _guard));
+    let mut textures = Vec::new();
+    for ((what, _, list, new), image) in frames.into_iter().zip(images) {
+        textures.extend(new);
+        let Some((_guard, mut renderer)) = renderer(100, 100) else {
+            return;
+        };
+        let expected = renderer.render_to_image(&list, textures.clone());
+        assert!(expected.expect("a frame").rgba == image.rgba, "{what}");
+    }
+}
+
 #[test]
 fn a_change_that_no_frame_showed_is_not_lost() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {

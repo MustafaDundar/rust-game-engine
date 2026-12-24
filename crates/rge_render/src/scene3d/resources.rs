@@ -166,9 +166,13 @@ pub(crate) struct Canvas3D {
     pub(super) batches: Batches3D,
     meshes: HashMap<MeshId, GpuMesh>,
     materials: HashMap<Material3DId, GpuMaterial>,
+    /// The last texture of the renderer when `materials` were looked at.
+    pub(super) generation: u64,
     /// Of the instances in `batches`, in that order.
     pub(super) places: wgpu::Buffer,
     places_capacity: usize,
+    /// How many different instances `batches` draws.
+    pub(super) meshes_drawn: u32,
     /// As large as what is drawn into.
     depth: Option<((u32, u32), wgpu::TextureView)>,
 }
@@ -199,8 +203,10 @@ impl Canvas3D {
             batches: Batches3D::default(),
             meshes: HashMap::new(),
             materials: HashMap::new(),
+            generation: 0,
             places: Self::create_places(device, places_capacity),
             places_capacity,
+            meshes_drawn: 0,
             depth: None,
         }
     }
@@ -243,7 +249,16 @@ impl Canvas3D {
             self.upload_material(device, queue, world, batch.material, parts);
         }
         self.batches = batches;
+        errors
+    }
 
+    /// Writes where the instances of `batches` are, after [`Self::upload`].
+    pub fn write_places(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        world: &RenderWorld3D,
+    ) {
         let instances = self.batches.instances.iter();
         let places: Vec<Place> = instances
             .map(|&i| Place::of(&world.instances[i as usize]))
@@ -253,7 +268,18 @@ impl Canvas3D {
             self.places = Self::create_places(device, self.places_capacity);
         }
         queue.write_buffer(&self.places, 0, bytemuck::cast_slice(&places));
-        errors
+
+        // One may have more surfaces than one, also in different batches.
+        let mut is_drawn = vec![false; world.instances.len()];
+        for batch in super::in_order(&self.batches) {
+            if self.surface(batch.mesh, batch.surface).is_some() {
+                let all = &self.batches.instances[batch.first as usize..][..batch.count as usize];
+                for &i in all {
+                    is_drawn[i as usize] = true;
+                }
+            }
+        }
+        self.meshes_drawn = is_drawn.iter().filter(|drawn| **drawn).count() as u32;
     }
 
     fn upload_mesh(

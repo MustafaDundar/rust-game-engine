@@ -226,8 +226,14 @@ impl RenderWorld3D {
 
     /// What to draw for a view, in the right order and without what lies outside
     /// of it. `out` is kept for the next frame of the same view: an order that
-    /// still holds is not made again.
-    pub fn batches(&self, view: &Frustum3D, out: &mut Batches3D) {
+    /// still holds is not made again. Returns `false` if nothing here and in the
+    /// view changed since: then `out` stays as it is.
+    pub fn batches(&self, view: &Frustum3D, out: &mut Batches3D) -> bool {
+        let made_for = Some((self.revision, *view));
+        if out.made_for == made_for {
+            return false;
+        }
+        out.made_for = made_for;
         if out.layout != self.layout {
             out.layout = self.layout;
             self.sort(out);
@@ -267,6 +273,7 @@ impl RenderWorld3D {
             }
             out.instances.push(s.instance);
         }
+        true
     }
 
     /// Finds all surfaces, puts the opaque ones into groups that need the same
@@ -445,6 +452,8 @@ pub struct Batches3D {
     pub opaque: Vec<Batch3D>,
     /// The farthest first.
     pub transparent: Vec<Batch3D>,
+    /// The revision and the view that all this was made for.
+    made_for: Option<(u64, Frustum3D)>,
     /// The layout that all below was made for, whatever the view sees of it.
     layout: u64,
     /// What `opaque` is made of, with instances in `order`.

@@ -825,6 +825,44 @@ fn only_what_the_view_sees_is_in_batches() {
     );
 }
 
+#[test]
+fn batches_are_only_made_again_after_a_change() {
+    let mut tree = empty();
+    let mesh = cube(&mut tree);
+    let red = colored(&mut tree, Color::RED);
+    let node = Node::mesh_instance_3d("Mesh", mesh).with_material_override(red);
+    let id = add(&mut tree, node);
+    let mut out = Batches3D::default();
+    let mut changed = |tree: &mut SceneTree| {
+        let s = scene(tree);
+        s.world.batches(&s.camera.frustum(), &mut out)
+    };
+    assert_eq!([(); 3].map(|()| changed(&mut tree)), [true, false, false]);
+    let camera = tree.get_node("Camera").unwrap();
+    let changes: [&dyn Fn(&mut SceneTree); 6] = [
+        &|tree| tree.transform_3d_mut(id).unwrap().position.x += 1.0,
+        &|tree| tree.transform_3d_mut(camera).unwrap().position.x += 1.0,
+        &|tree| tree.camera_3d_mut(camera).unwrap().fov = 50.0,
+        &|tree| tree.set_window_size(vec2(100.0, 300.0), 1.0),
+        &|tree| tree.materials_3d.get_mut(red).unwrap().albedo_color = Color::BLUE,
+        &|tree| assert!(tree.meshes.get_mut(mesh).is_some()),
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        change(&mut tree);
+        assert_eq!([(); 2].map(|()| changed(&mut tree)), [true, false], "{i}");
+    }
+
+    // The same view of another tree, and of a world that a test changed.
+    let mut other = empty();
+    let s = scene(&mut other);
+    let view = s.camera.frustum();
+    assert!(s.world.batches(&view, &mut out) && !s.world.batches(&view, &mut out));
+    assert!(out.instances.is_empty());
+    let mut world = (*s.world).clone();
+    world.mark_changed();
+    assert!(world.batches(&view, &mut out));
+}
+
 /// So each one is bound once.
 #[test]
 fn opaque_ones_go_by_mesh_within_a_material() {
