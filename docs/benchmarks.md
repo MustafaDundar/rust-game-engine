@@ -144,6 +144,54 @@ replaced in each frame, `render` takes 5.1 ms here instead of 0.3 with `TextureF
 mipmaps (100 boxes, median of 60 frames). The driver of this machine draws on the processor, so a graphics card
 will differ.
 
+### Smooth edges and bright light
+
+3D is drawn into a target that keeps light brighter than white, with four samples for each pixel, and one
+triangle more turns that light into colors. "Before" had neither. The median ms of five full runs of each,
+taking turns, with 10,000 meshes and the same 4 draw calls:
+
+| Scenario | Before | Now, `Msaa::Disabled` | Now, `Msaa::X4` |
+|---|--:|--:|--:|
+| 3D meshes: step | 0.021 | 0.023 | 0.026 |
+| 3D meshes: draw_list | 0.805 | 0.791 | 0.762 |
+| 3D meshes: render | 0.202 | 0.242 | 0.253 |
+| 3D meshes, camera turns: step | 0.018 | 0.020 | 0.030 |
+| 3D meshes, camera turns: draw_list | 0.705 | 0.764 | 0.804 |
+| 3D meshes, camera turns: render | 0.423 | 0.464 | 0.555 |
+| Moving 3D meshes: step | 1.269 | 1.400 | 1.547 |
+| Moving 3D meshes: draw_list | 0.475 | 0.509 | 0.522 |
+| Moving 3D meshes: render | 0.585 | 0.618 | 0.643 |
+
+- `render` has one more pass to record: about 0.04 ms.
+- The rest is probably the driver. It draws on the same four processor cores, and has four times as many samples
+  to look after while the next frame is prepared: `step` does the same work as before and takes longer too.
+- What MSAA costs a graphics card is not in these rows, and this machine cannot measure it. On phones it is what
+  matters: press M in the example `meshes_3d`.
+
+Graphics memory for the targets of 3D, by the way in which it is drawn:
+
+| Way | Bytes for each pixel | At 1920 x 1080 |
+|---|--:|--:|
+| Float target, 4 samples | 56 | 116 MB |
+| No float target, 4 samples | 32 | 66 MB |
+| Float target, 1 sample | 12 | 25 MB |
+| No float target, 1 sample (as before) | 4 | 8 MB |
+
+A tree without a 3D camera has none of them. 2D takes as long as before, within what the runs differ. The median
+ms of five short runs of each, taking turns:
+
+| Scenario | Size | Before | Now |
+|---|---|--:|--:|
+| Idle nodes | 50,000 | 0.998 | 0.985 |
+| Moving nodes | 10,000 | 1.147 | 1.127 |
+| Tile map: step | 1,000 x 1,000 | 0.018 | 0.018 |
+| Tile map: draw_list | 1,000 x 1,000 | 0.722 | 0.686 |
+| Tile map: render | 1,000 x 1,000 | 0.308 | 0.300 |
+| Characters on a tile map | 100 on 1,000 x 1,000 | 0.225 | 0.223 |
+| Sprites: step | 20,000 | 1.164 | 1.122 |
+| Sprites: draw_list | 20,000 | 1.516 | 1.329 |
+| Sprites: render | 20,000 | 1.461 | 1.434 |
+
 ### With 3D nodes
 
 This was measured when there were `Node3D` and `Camera3D`, but nothing 3D was drawn. The
