@@ -926,6 +926,17 @@ impl Renderer {
         }
     }
 
+    /// Makes something out of a material's shader, and tells what the GPU has
+    /// against it: mistakes only its rules know, such as a binding that is not
+    /// there, would otherwise stop the program. Browsers with WebGPU report them
+    /// later, in their console.
+    fn catching<T>(&self, make: impl FnOnce(&wgpu::Device) -> T) -> (T, Option<wgpu::Error>) {
+        let scope = (self.adapter_info.backend != wgpu::Backend::BrowserWebGpu)
+            .then(|| self.device.push_error_scope(wgpu::ErrorFilter::Validation));
+        let made = make(&self.device);
+        (made, scope.and_then(caught))
+    }
+
     /// The pipeline for a shader (or none) and blend mode, made on first use.
     /// A shader that does not compile is logged once and drawn plainly.
     fn prepare_pipeline(
@@ -944,12 +955,21 @@ impl Renderer {
                 let module = materials.shaders.get(id.0 as usize).and_then(|s| {
                     let source = material_wgsl(s);
                     match validate_wgsl(&source) {
-                        Ok(()) => Some(self.device.create_shader_module(
-                            wgpu::ShaderModuleDescriptor {
-                                label: Some("rge material shader"),
-                                source: wgpu::ShaderSource::Wgsl(source.into()),
-                            },
-                        )),
+                        Ok(()) => {
+                            let (module, error) = self.catching(|device| {
+                                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                                    label: Some("rge material shader"),
+                                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                                })
+                            });
+                            match error {
+                                None => Some(module),
+                                Some(e) => {
+                                    self.error(format!("{} cannot be used:\n{e}", name(*id)));
+                                    None
+                                }
+                            }
+                        }
                         Err(e) => {
                             self.error(format!("{} does not compile:\n{e}", name(*id)));
                             None
@@ -971,14 +991,8 @@ impl Renderer {
             Some(id) => self.canvas.shader_modules[&id].as_ref().expect("filtered"),
             None => &self.base_shader,
         };
-        // Mistakes only the GPU's rules know, such as a binding that is not there,
-        // would otherwise stop the program. Browsers with WebGPU report them
-        // later, in their console.
-        let scope = (self.adapter_info.backend != wgpu::Backend::BrowserWebGpu)
-            .then(|| self.device.push_error_scope(wgpu::ErrorFilter::Validation));
-        let pipeline = self
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let (pipeline, error) = self.catching(|device| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("rge material pipeline"),
                 layout: Some(&self.pipeline_layout),
                 vertex: wgpu::VertexState {
@@ -1002,8 +1016,9 @@ impl Renderer {
                 }),
                 multiview_mask: None,
                 cache: None,
-            });
-        if let (Some(error), Some(id)) = (scope.and_then(caught), shader) {
+            })
+        });
+        if let (Some(error), Some(id)) = (error, shader) {
             self.error(format!("{} cannot be used:\n{error}", name(id)));
             self.canvas.shader_modules.insert(id, None);
             return self.prepare_pipeline(materials, None, blend);
