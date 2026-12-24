@@ -382,6 +382,41 @@ fn only_what_moved_is_computed() {
     assert_eq!(tree.counters().since(before).transforms_walked, 1);
 }
 
+/// Each node on the way up is looked at once, not once for every node that
+/// changed below it.
+#[test]
+fn a_deep_chain_is_climbed_once() {
+    let mut tree = SceneTree::new();
+    let mut chain = vec![tree.root()];
+    for _ in 0..200 {
+        let last = chain[chain.len() - 1];
+        chain.push(tree.add_child(last, node("Link", 1.0)));
+    }
+    let last = chain[chain.len() - 1];
+    let leaves: Vec<_> = (0..100)
+        .map(|_| tree.add_child(last, node("Leaf", 0.0)))
+        .collect();
+    update(&mut tree);
+    let move_all = |tree: &mut SceneTree| {
+        for &leaf in &leaves {
+            tree.transform_3d_mut(leaf).unwrap().position.x += 1.0;
+        }
+    };
+    move_all(&mut tree);
+    let before = tree.counters();
+    tree.update_transforms();
+    let work = tree.counters().since(before);
+    assert_eq!(work.transforms_updated, 100);
+    // The leaves twice, when they were noted and when they were placed.
+    assert_eq!(work.nodes_visited, 100 + 100 + 200);
+    assert_eq!(x(&tree, leaves[99]), 201.0);
+    // One in the middle changes after the first of the leaves.
+    move_all(&mut tree);
+    tree.transform_3d_mut(chain[100]).unwrap().position.x += 10.0;
+    update(&mut tree);
+    assert!(leaves.iter().all(|&leaf| x(&tree, leaf) == 212.0));
+}
+
 #[test]
 fn a_2d_tree_pays_nothing() {
     let build = |other: NodeKind| {
@@ -605,6 +640,64 @@ fn look_at_without_a_direction() {
     // Flat itself, it can still be moved.
     assert!(tree.set_global_position_3d(flat, Vec3::ONE));
     assert_eq!(tree.global_position_3d(flat), Vec3::ONE);
+}
+
+/// Rounding makes a short way out of none, and it leads anywhere.
+#[test]
+fn look_at_the_own_place_below_turned_parents() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    let turned = |i: f32| {
+        let parent = Transform3D::from_euler(vec3(3.0 + i, 1.0, -2.0), vec3(0.2, i, 0.1));
+        Node::node3d("Parent").with_transform_3d(parent)
+    };
+    for i in 0..100 {
+        let i = i as f32;
+        let parent = tree.add_child(root, turned(i));
+        let own = Transform3D::from_euler(vec3(1.3, 0.7, 2.9), vec3(0.3, 0.2, 0.1));
+        let id = tree.add_child(parent, Node::node3d("Eye").with_transform_3d(own));
+        let place = tree.global_position_3d(id);
+        assert!(!tree.look_at_3d(id, place, Vec3::Y), "{i}");
+        // Another node at the same place, below another parent.
+        let other = tree.add_child(root, turned(-0.7 * i));
+        let other = tree.add_child(other, Node::node3d("Other"));
+        assert!(tree.set_global_position_3d(other, place));
+        let near = tree.global_position_3d(other);
+        assert!(!tree.look_at_3d(id, near, Vec3::Y), "{i}: {place} {near}");
+        assert_eq!(tree.transform_3d(id), Some(own));
+        // A centimetre is a way.
+        assert!(tree.look_at_3d(id, place + vec3(0.0, 0.0, 0.01), Vec3::Y));
+        assert!(tree.global_forward_3d(id).z > 0.99, "{i}");
+    }
+}
+
+/// Turned after it was scaled to nothing, a matrix has a way back that is finite,
+/// but means nothing.
+#[test]
+fn nothing_is_set_below_a_flat_grandparent() {
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    for i in 0..100 {
+        let turned = |x, y, z| Transform3D::from_euler(Vec3::ZERO, vec3(x, y, z));
+        let flat = Transform3D {
+            scale: vec3(1.0, 0.0, 1.0),
+            ..turned(0.2, i as f32, 0.1)
+        };
+        let flat = tree.add_child(root, Node::node3d("Flat").with_transform_3d(flat));
+        let parent = Node::node3d("Parent").with_transform_3d(turned(i as f32, 0.1, 0.9));
+        let parent = tree.add_child(flat, parent);
+        let id = tree.add_child(parent, node("N", 1.0));
+        assert!(!tree.set_global_position_3d(id, vec3(1.0, 2.0, 3.0)), "{i}");
+        assert!(!tree.set_global_transform_3d(id, Affine3::IDENTITY), "{i}");
+        assert!(!tree.look_at_3d(id, vec3(1.0, 2.0, 3.0), Vec3::Y), "{i}");
+        assert_eq!(tree.transform_3d(id), Some(at(1.0, 0.0, 0.0)));
+        // Thin is not flat.
+        let thin = vec3(1.0, 0.001, 1.0);
+        tree.transform_3d_mut(flat).unwrap().scale = thin;
+        assert!(tree.set_global_position_3d(id, vec3(1.0, 2.0, 3.0)), "{i}");
+        let place = tree.global_position_3d(id);
+        assert!(place.abs_diff_eq(vec3(1.0, 2.0, 3.0), 1e-2), "{i}: {place}");
+    }
 }
 
 #[test]

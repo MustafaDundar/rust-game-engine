@@ -48,8 +48,13 @@ impl Transform3D {
     /// [`Self::from_euler`]. Others may make it too: the pitch is never beyond a
     /// quarter turn here.
     pub fn euler(&self) -> Vec3 {
-        let (y, x, z) = unit(self.rotation).to_euler(EulerRot::YXZ);
-        Vec3::new(x, y, z)
+        let q = unit(self.rotation);
+        let (y, x, _) = q.to_euler(EulerRot::YXZ);
+        // The roll is what these two leave. Almost straight up or down the yaw
+        // is hardly known, and a roll worked out alone would not make up for it.
+        let left = Quat::from_euler(EulerRot::YXZ, y, x, 0.0).inverse() * q;
+        let left = if left.w < 0.0 { -left } else { left };
+        Vec3::new(x, y, 2.0 * left.z.atan2(left.w))
     }
 
     /// Where -Z points, in the parent's space (length 1).
@@ -176,6 +181,24 @@ mod tests {
         // Looking up turns nothing to the side.
         let up = Transform3D::from_euler(Vec3::ZERO, vec3(0.5, 0.0, 0.0)).forward();
         assert!(up.abs_diff_eq(vec3(0.0, 0.5f32.sin(), -0.5f32.cos()), 1e-6));
+    }
+
+    #[test]
+    fn angles_almost_straight_up_make_the_same_rotation() {
+        for i in 0..400 {
+            let pitch = 90.0 - 0.3 * 0.97f32.powi(i);
+            for (yaw, roll) in [(3.0, 0.0), (77.0, 11.0), (259.0, 77.0), (-120.0, 200.0)] {
+                for pitch in [pitch, -pitch] {
+                    let angles = vec3(pitch, yaw, roll).map(f32::to_radians);
+                    let t = Transform3D::from_euler(Vec3::ZERO, angles);
+                    let back = Transform3D::from_euler(Vec3::ZERO, t.euler());
+                    for axis in Vec3::AXES {
+                        let (a, b) = (t.rotation * axis, back.rotation * axis);
+                        assert!(a.abs_diff_eq(b, 2e-5), "{pitch} {yaw} {roll}: {a} {b}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

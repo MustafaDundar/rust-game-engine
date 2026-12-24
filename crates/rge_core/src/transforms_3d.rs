@@ -9,7 +9,7 @@
 
 use glam::{Affine3, Affine3A, Mat3, Quat, Vec3};
 
-use crate::touched::PLACE_3D;
+use crate::touched::{CLEAR_3D, PLACE_3D};
 use crate::transform_3d::is_same_rotation;
 use crate::transforms::Role;
 use crate::{NodeId, SceneTree, Transform3D};
@@ -63,7 +63,9 @@ pub(crate) struct Transforms3D {
     free: Vec<u32>,
     /// Slots whose bit `PLACE_3D` was set since the last update.
     noted: Vec<u32>,
-    /// Empty between uses; kept for its memory.
+    /// Slots whose bit `CLEAR_3D` is set. Empty between uses, like `stack`; kept
+    /// for their memory.
+    clear: Vec<u32>,
     stack: Vec<NodeId>,
 }
 
@@ -130,6 +132,23 @@ fn least_along(direction: Vec3) -> Vec3 {
         Vec3::Z
     }
 }
+
+/// Up to this part of the largest number that went into it, a difference of two
+/// places may be nothing but rounding.
+const ROUNDING: f32 = 2e-6;
+
+/// Whether the axes of a matrix lie in one plane, as well as can be told: turned
+/// after it was scaled to nothing, its determinant is not exactly 0.
+fn is_flat(m: &Mat3) -> bool {
+    let axes = [m.x_axis, m.y_axis, m.z_axis].map(|a| a.try_normalize());
+    let [Some(x), Some(y), Some(z)] = axes else {
+        return true;
+    };
+    x.cross(y).dot(z).abs() <= FLAT
+}
+
+/// The volume between three axes of length 1 that may come from rounding.
+const FLAT: f32 = 5e-6;
 
 /// Whether two transforms have the same bits; NaN is NaN.
 #[cfg(test)]
@@ -306,8 +325,9 @@ impl SceneTree {
     /// its Y as far to `up` as it can (mostly `Vec3::Y`). It keeps its position
     /// and scale. Holds below parents that are scaled or mirrored, too.
     ///
-    /// Returns false, and changes nothing, if `target` is where the node is, if
-    /// a parent is scaled to nothing or if a number is not finite. If `up` is
+    /// Returns false, and changes nothing, if `target` is where the node is (or
+    /// so near that the numbers cannot tell), if a parent is scaled to nothing
+    /// or if a number is not finite. If `up` is
     /// zero or along the way to the target, another direction replaces it.
     pub fn look_at_3d(&mut self, id: NodeId, target: Vec3, up: Vec3) -> bool {
         // In the parent's space, where the rotation counts.
@@ -316,8 +336,15 @@ impl SceneTree {
         };
         let to_parent = to_parent.unwrap_or(Affine3::IDENTITY);
         let mut t = self.transforms_3d.local(id.index).transform;
-        let way = to_parent.transform_point3(target) - t.position;
-        let Some(back) = (-way).try_normalize().filter(|_| up.is_finite()) else {
+        // The way is measured in the world, where the target was given.
+        let from = self.global_position_3d(id);
+        let way = target - from;
+        let parent = self.parent_3d(id).map(|p| self.global_position_3d(p));
+        let terms = [target, from, parent.unwrap_or_default()];
+        let largest = terms.map(|v| v.abs().max_element()).into_iter();
+        let is_there = way.abs().max_element() <= largest.fold(0.0, f32::max) * ROUNDING;
+        let back = to_parent.transform_vector3(-way).try_normalize();
+        let Some(back) = back.filter(|_| !is_there && up.is_finite()) else {
             let path = self.path_of(id);
             log::warn!("look_at_3d: no direction from '{path}' to {target} with {up} as up");
             return false;
@@ -352,8 +379,9 @@ impl SceneTree {
         let Some(parent) = self.parent_3d(id) else {
             return Some(None);
         };
-        let inverse = self.global_transform_3d(parent).inverse();
-        if !inverse.is_finite() {
+        let global = self.global_transform_3d(parent);
+        let inverse = global.inverse();
+        if is_flat(&global.matrix3) || !inverse.is_finite() {
             let path = self.path_of(parent);
             log::warn!("{method}: '{path}' is scaled to nothing, or not finite");
             return None;
@@ -458,10 +486,14 @@ impl SceneTree {
                 self.touched.remove(slot, PLACE_3D);
                 continue;
             };
-            placed += self.place_branch_3d(self.highest_noted(id), &mut table);
+            placed += self.place_branch_3d(self.highest_noted(id, &mut table.clear), &mut table);
         }
-        self.totals.add_nodes(noted.len() + placed);
+        self.totals
+            .add_nodes(noted.len() + placed + table.clear.len());
         self.totals.add_transforms(placed);
+        for slot in table.clear.drain(..) {
+            self.touched.remove(slot, CLEAR_3D);
+        }
         noted.clear();
         table.noted = noted;
         self.transforms_3d = table;
@@ -469,13 +501,27 @@ impl SceneTree {
 
     /// The last noted node on the way up from `id`, a noted one, through 3D
     /// parents: no node is placed twice when that one goes first.
-    fn highest_noted(&self, id: NodeId) -> NodeId {
+    ///
+    /// Those above it get the bit `CLEAR_3D` and go into `clear`, so that in one
+    /// update no node is climbed over twice: up to the highest noted one all are
+    /// placed right after this.
+    fn highest_noted(&self, id: NodeId, clear: &mut Vec<u32>) -> NodeId {
         let (mut highest, mut at) = (id, id);
+        let before = clear.len();
         while let Some(parent) = self.parent_3d(at) {
+            if self.touched.has(parent.index, CLEAR_3D) {
+                break;
+            }
             if self.touched.has(parent.index, PLACE_3D) {
                 highest = parent;
+                clear.truncate(before);
+            } else {
+                clear.push(parent.index);
             }
             at = parent;
+        }
+        for &slot in &clear[before..] {
+            self.touched.put(slot, CLEAR_3D);
         }
         highest
     }
@@ -527,7 +573,7 @@ impl SceneTree {
                     "{path}: {stored} is stored, not {global}"
                 );
             }
-            assert!(!self.touched.has(id.index, PLACE_3D));
+            assert!(!self.touched.has(id.index, PLACE_3D | CLEAR_3D));
             stack.extend(n.children.iter().map(|&c| (c, global)));
         }
     }
