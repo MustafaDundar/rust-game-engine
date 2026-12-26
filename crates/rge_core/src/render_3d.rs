@@ -15,7 +15,7 @@ use crate::resources_3d::next_version;
 use crate::transforms::Role;
 use crate::{
     Aabb, AmbientLightSource, BackgroundMode, CameraView3D, Color, Environment, Material3DId,
-    MeshData, MeshId, MeshInstance3D, NodeId, SceneTree, StandardMaterial3D, ToneMapper,
+    MeshData, MeshId, MeshInstance3D, NodeId, NodeKind, SceneTree, StandardMaterial3D, ToneMapper,
     Transparency,
 };
 
@@ -30,6 +30,8 @@ pub struct RenderScene3D {
     /// The light from all sides, energy included.
     pub ambient: Vec3,
     pub sun: Option<RenderSun3D>,
+    /// The lamps whose light may be seen, at most [`MAX_LIGHTS_3D`].
+    pub lights: Vec<RenderLight3D>,
     /// All is drawn as if its material were unshaded.
     pub unshaded: bool,
     pub msaa: Msaa,
@@ -65,10 +67,6 @@ impl RenderTonemap {
     /// finite are the default.
     pub fn new(e: &Environment) -> Self {
         let default = Environment::default();
-        let within = |value: f32, default: f32, min: f32, max: f32| match value.is_finite() {
-            true => value.clamp(min, max),
-            false => default,
-        };
         let white = within(e.tonemap_white, default.tonemap_white, 1.0, 1000.0);
         let params = match e.tonemap_mode {
             ToneMapper::Linear => [0.0; 4],
@@ -115,6 +113,38 @@ pub struct RenderSun3D {
     pub toward: Vec3,
     /// Linear, energy included.
     pub light: Vec3,
+    /// How strong its reflections are.
+    pub specular: f32,
+}
+
+/// So many lamps give light in one picture. A renderer has room for as many.
+pub const MAX_LIGHTS_3D: usize = 32;
+
+/// The light of an `OmniLight3D` or a `SpotLight3D`. All numbers are finite.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RenderLight3D {
+    pub position: Vec3,
+    /// Linear, energy included, as [`RenderSun3D::light`].
+    pub light: Vec3,
+    /// How strong its reflections are.
+    pub specular: f32,
+    /// More than 0.
+    pub range: f32,
+    pub attenuation: f32,
+    /// `None` shines to all sides.
+    pub cone: Option<RenderCone3D>,
+}
+
+/// Where a `SpotLight3D` shines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RenderCone3D {
+    /// The way the light goes (length 1).
+    pub direction: Vec3,
+    /// The cosine of the angle from its middle to its side, less than 1.
+    pub angle_cos: f32,
+    pub attenuation: f32,
 }
 
 /// All that there is to draw in 3D, from wherever it is seen.
@@ -200,7 +230,9 @@ impl RenderWorld3D {
             let surfaces = self.meshes.get(&i.mesh).map(|m| &m.data.surfaces);
             surfaces.into_iter().flatten().any(|s| {
                 let material = self.materials.get(&self.material(i, s.material));
-                material.is_none_or(|(_, m)| m.shading_mode != crate::ShadingMode::Unshaded)
+                material.is_none_or(|(_, m)| {
+                    m.shading_mode != crate::ShadingMode::Unshaded && !is_emissive(m)
+                })
             })
         })
     }
@@ -280,8 +312,9 @@ impl RenderWorld3D {
                 Some(now) if known.is_some_and(|(version, _)| *version == now.version) => {}
                 Some(now) => {
                     // What the order goes by, and whether it needs light.
-                    let kind =
-                        |m: &StandardMaterial3D| (m.transparency, m.cull_mode, m.shading_mode);
+                    let kind = |m: &StandardMaterial3D| {
+                        (m.transparency, m.cull_mode, m.shading_mode, is_emissive(m))
+                    };
                     has_layout_changed |= known.is_none_or(|(_, m)| kind(m) != kind(&now.value));
                     materials.push((id, (now.version, now.value.clone())));
                 }
@@ -563,6 +596,8 @@ pub(crate) struct Found3D {
     /// The first one, and whether there are more.
     pub sun: Option<NodeId>,
     pub has_more_suns: bool,
+    /// The lamps, in tree order.
+    pub lights: Vec<NodeId>,
     pub environment: Option<NodeId>,
 }
 
@@ -581,8 +616,69 @@ pub(crate) struct Drawn3D {
 #[derive(Default)]
 struct Warned {
     suns: bool,
+    lights: bool,
     light: bool,
     camera: bool,
+}
+
+/// Clamps finite values into `min..=max`, replacing non-finite ones with `default`.
+fn within(value: f32, default: f32, min: f32, max: f32) -> f32 {
+    match value.is_finite() {
+        true => value.clamp(min, max),
+        false => default,
+    }
+}
+
+/// Whether a material gives light of its own.
+fn is_emissive(m: &StandardMaterial3D) -> bool {
+    m.emission_enabled && light(m.emission, m.emission_energy_multiplier) != Vec3::ZERO
+}
+
+/// A sphere around all that a lamp can light: its middle and radius. That of a
+/// narrow cone is much smaller than the range.
+fn lit_sphere(l: &RenderLight3D) -> (Vec3, f32) {
+    let Some(cone) = &l.cone else {
+        return (l.position, l.range);
+    };
+    let cos = cone.angle_cos;
+    let (ahead, radius) = if cos >= std::f32::consts::FRAC_1_SQRT_2 {
+        // Through the tip and the rim.
+        (0.5 / cos, 0.5 / cos)
+    } else if cos > 0.0 {
+        // Around the rim.
+        (cos, (1.0 - cos * cos).sqrt())
+    } else {
+        return (l.position, l.range);
+    };
+    // A bit more, for rounding.
+    let middle = l.position + cone.direction * (ahead * l.range);
+    (middle, radius * l.range * 1.001)
+}
+
+/// Keeps the [`MAX_LIGHTS_3D`] lamps that matter most from `eye`, in their
+/// original tree order.
+fn keep_lights(seen: Vec<RenderLight3D>, eye: Vec3) -> Vec<RenderLight3D> {
+    let eye = eye.as_dvec3();
+    let score = |l: &RenderLight3D| {
+        let brightness = f64::from(l.light.max_element());
+        let range = f64::from(l.range);
+        let reach = if eye.is_finite() {
+            let distance = l.position.as_dvec3().distance(eye);
+            range / (distance + 1.0)
+        } else {
+            range
+        };
+        brightness * reach * reach
+    };
+    let mut ranked: Vec<(f64, usize, RenderLight3D)> = seen
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| (score(&l), i, l))
+        .collect();
+    ranked.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    ranked.truncate(MAX_LIGHTS_3D);
+    ranked.sort_unstable_by_key(|&(_, i, _)| i);
+    ranked.into_iter().map(|(_, _, l)| l).collect()
 }
 
 /// Linear. Energies and colors that make no sense are none.
@@ -637,8 +733,28 @@ impl SceneTree {
             Some(RenderSun3D {
                 toward: -self.global_forward_3d(id),
                 light: light(l.light_color, l.light_energy),
+                specular: within(l.light_specular, 0.0, 0.0, 1e4),
             })
         });
+
+        let mut has_lamps = false;
+        let mut seen = Vec::new();
+        for &id in &found.lights {
+            let Some(lamp) = self.render_light_3d(id) else {
+                continue;
+            };
+            has_lamps = true;
+            let (middle, radius) = lit_sphere(&lamp);
+            if camera.sees_sphere(middle, radius) {
+                seen.push(lamp);
+            }
+        }
+        let has_more_lights = seen.len() > MAX_LIGHTS_3D;
+        let lights = if has_more_lights {
+            keep_lights(seen, camera.position())
+        } else {
+            seen
+        };
 
         let Drawn3D {
             world,
@@ -650,7 +766,11 @@ impl SceneTree {
             warned.suns = true;
             log::warn!("only the first visible DirectionalLight3D gives light");
         }
-        let is_dark = sun.is_none() && ambient == Vec3::ZERO && !self.debug.unshaded;
+        if has_more_lights && !warned.lights {
+            warned.lights = true;
+            log::warn!("at most {MAX_LIGHTS_3D} lamps give light in one view");
+        }
+        let is_dark = sun.is_none() && !has_lamps && ambient == Vec3::ZERO && !self.debug.unshaded;
         if is_dark && !warned.light && *checked != world.layout {
             *checked = world.layout;
             if world.needs_light() {
@@ -671,11 +791,41 @@ impl SceneTree {
             background,
             ambient,
             sun,
+            lights,
             unshaded: self.debug.unshaded,
             msaa: self.msaa_3d,
             tonemap,
             world,
         })
+    }
+
+    /// What a lamp gives. `None` if that is nothing, or if its place makes no sense.
+    fn render_light_3d(&self, id: NodeId) -> Option<RenderLight3D> {
+        let made = match &self.node(id)?.kind {
+            NodeKind::OmniLight3D(l) => RenderLight3D {
+                position: self.global_position_3d(id),
+                light: light(l.light_color, l.light_energy),
+                specular: within(l.light_specular, 0.0, 0.0, 1e4),
+                range: within(l.omni_range, 0.0, 0.0, 1e6),
+                attenuation: within(l.omni_attenuation, 1.0, -10.0, 10.0),
+                cone: None,
+            },
+            NodeKind::SpotLight3D(l) => RenderLight3D {
+                position: self.global_position_3d(id),
+                light: light(l.light_color, l.light_energy),
+                specular: within(l.light_specular, 0.0, 0.0, 1e4),
+                range: within(l.spot_range, 0.0, 0.0, 1e6),
+                attenuation: within(l.spot_attenuation, 1.0, -10.0, 10.0),
+                cone: Some(RenderCone3D {
+                    direction: self.global_forward_3d(id),
+                    angle_cos: within(l.spot_angle, 45.0, 0.1, 180.0).to_radians().cos(),
+                    attenuation: within(l.spot_angle_attenuation, 1.0, 0.001, 1e3),
+                }),
+            },
+            _ => return None,
+        };
+        let gives_light = made.position.is_finite() && made.range > 0.0 && made.light != Vec3::ZERO;
+        gives_light.then_some(made)
     }
 
     fn update_world_3d(&mut self, drawn: &mut Drawn3D, found: &[(NodeId, MeshInstance3D)]) {

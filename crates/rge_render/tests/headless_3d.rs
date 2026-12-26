@@ -39,6 +39,15 @@ thread_local!(static IS_FLOAT: Cell<bool> = const { Cell::new(true) });
 both_ways! {
     colors_and_the_sun,
     the_sun_comes_from_where_it_should,
+    a_lamp_fades_with_distance,
+    inside_and_outside_a_spot,
+    lamps_add_up,
+    highlights_follow_the_lamp,
+    metal_reflects_its_color,
+    glass_reflects_with_its_alpha,
+    emission_and_light_are_tonemapped_together,
+    extreme_lamps_and_surfaces,
+    seen_edge_on,
     light_becomes_colors,
     alpha_and_colors_have_limits,
     glass_over_what_is_brighter_than_white,
@@ -223,6 +232,343 @@ fn middle(renderer: &mut Renderer, tree: &mut SceneTree) -> [u8; 3] {
     pixel(&image, image.width / 2, image.height / 2)
 }
 
+/// On the ray through pixel (50, 50), in front of the square at z = 0.
+fn above_middle(z: f32) -> Vec3 {
+    vec3(0.01, -0.01, z)
+}
+
+fn a_lamp_fades_with_distance() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let surface = square(&mut tree, StandardMaterial3D::default());
+    add(&mut tree, surface);
+    let lamp = OmniLight3D {
+        light_color: Color::rgb(1.0, srgb(0.25), 0.0),
+        light_energy: 0.5,
+        light_specular: 0.0,
+        omni_range: 4.0,
+        ..Default::default()
+    };
+    let id = add(&mut tree, Node::omni_light_3d("Lamp", lamp));
+    for (d, decay) in [(0.5, 1), (1.0, 1), (2.0, 2), (3.0, 0), (4.0, 1), (4.5, 1)] {
+        tree.set_global_position_3d(id, above_middle(d));
+        tree.omni_light_3d_mut(id).unwrap().omni_attenuation = decay as f32;
+        let d = f64::from(d);
+        let weight = (1.0 - (d / 4.0).powi(4)).max(0.0).powi(2) / d.powi(decay);
+        let expected = [0.5, 0.125, 0.0].map(|c| byte(c * weight));
+        let what = format!("{d} metres, attenuation {decay}");
+        assert_near(middle(&mut renderer, &mut tree), expected, &what);
+    }
+}
+
+fn inside_and_outside_a_spot() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let surface = square(
+        &mut tree,
+        StandardMaterial3D {
+            metallic_specular: 0.0,
+            ..Default::default()
+        },
+    );
+    add(&mut tree, surface);
+    let spot = SpotLight3D {
+        light_color: BLUE,
+        spot_range: 1.0,
+        spot_attenuation: 0.0,
+        spot_angle: 45.0,
+        spot_angle_attenuation: 2.0,
+        ..Default::default()
+    };
+    let node = Node::spot_light_3d("Spot", spot).with_position_3d(above_middle(0.2));
+    let id = add(&mut tree, node);
+    let image = draw(&mut renderer, &mut tree);
+    // Ten pixels to either side the cosine is cos(45°). Godot uses the
+    // reciprocal of spot_angle_attenuation, here a square root.
+    for dx in [0, 5, 9, 10, 12] {
+        let d = 0.2_f64.hypot(f64::from(dx) * 0.02);
+        let cosine = 0.2 / d;
+        let rim = (1.0 - cosine) / (1.0 - 0.5_f64.sqrt());
+        let cone = 1.0 - rim.clamp(0.0001, 1.0).sqrt();
+        let expected = byte(cosine * cone * (1.0 - d.powi(4)).powi(2));
+        for x in [50 - dx, 50 + dx] {
+            assert_near(pixel(&image, x, 50), [0, 0, expected], "across the cone");
+        }
+    }
+    tree.set_rotation_degrees_3d(id, vec3(0.0, 90.0, 0.0));
+    assert_eq!(middle(&mut renderer, &mut tree), [0; 3]);
+}
+
+fn lamps_add_up() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let surface = square(&mut tree, StandardMaterial3D::default());
+    add(&mut tree, surface);
+    let mut ids = Vec::new();
+    for i in 0..32 {
+        let lamp = OmniLight3D {
+            light_energy: 1.0 / 32.0,
+            light_specular: 0.0,
+            light_color: match i {
+                0 => RED,
+                31 => BLUE,
+                _ => GREEN,
+            },
+            omni_range: 2.0,
+            ..Default::default()
+        };
+        let node = Node::omni_light_3d(format!("Lamp{i}"), lamp);
+        ids.push(add(&mut tree, node.with_position_3d(above_middle(1.0))));
+        if i == 2 || i == 31 {
+            let one = (15.0_f64 / 16.0).powi(2) / 32.0;
+            let counts = if i == 2 { [1, 2, 0] } else { [1, 30, 1] };
+            let expected = counts.map(|n| byte(f64::from(n) * one));
+            assert_near(
+                middle(&mut renderer, &mut tree),
+                expected,
+                "sum in linear light",
+            );
+            assert_eq!(renderer.draw_calls(), 1);
+        }
+    }
+    // Those that are hidden leave no light behind.
+    for id in ids.drain(1..) {
+        tree.node_mut(id).unwrap().visible = false;
+    }
+    let one = byte((15.0_f64 / 16.0).powi(2) / 32.0);
+    let left = middle(&mut renderer, &mut tree);
+    assert_near(left, [one, 0, 0], "only the first is left");
+}
+
+fn highlights_follow_the_lamp() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for (scale, roughness) in [(Vec3::ONE, 0.5), (vec3(-1.5, 0.8, 2.0), 0.75)] {
+        let mut tree = scene();
+        let surface = square(
+            &mut tree,
+            StandardMaterial3D {
+                albedo_color: Color::BLACK,
+                roughness,
+                ..Default::default()
+            },
+        );
+        add(&mut tree, surface.with_scale_3d(scale));
+        let lamp = OmniLight3D {
+            omni_range: 1.0,
+            omni_attenuation: 0.0,
+            ..Default::default()
+        };
+        let id = add(&mut tree, Node::omni_light_3d("Lamp", lamp));
+        for (x, offset) in [(60, 0.2), (40, -0.2)] {
+            tree.set_global_position_3d(id, above_middle(0.2) + Vec3::X * offset);
+            let image = draw(&mut renderer, &mut tree);
+            // Black plastic, seen head on. At its peak pi*D = 1/r^4,
+            // visibility = 1/4 and Fresnel = 0.04.
+            let r4 = f64::from(roughness).powi(4);
+            let peak = 0.01 / r4 * (1.0 - 0.2_f64.powi(4)).powi(2);
+            assert_near(pixel(&image, x, 50), [byte(peak); 3], "the peak");
+            // At the centre the light is 45° off axis, the half vector 22.5°.
+            let nl = 0.5_f64.sqrt();
+            let nh2 = (1.0 + nl) * 0.5;
+            let distribution = r4 / (1.0 - nh2 + r4 * nh2).powi(2);
+            let visibility = 0.5 / (2.0 * nl + (1.0 - nl) * r4.sqrt());
+            let fresnel = 0.04 + 0.96 * (1.0 - nh2.sqrt()).powi(5);
+            let fade = (1.0 - 0.08_f64.powi(2)).powi(2);
+            let side = byte(nl * distribution * visibility * fresnel * fade);
+            assert_near(pixel(&image, 50, 50), [side; 3], "beside the peak");
+        }
+    }
+}
+
+fn metal_reflects_its_color() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let surface = square(
+        &mut tree,
+        StandardMaterial3D {
+            albedo_color: Color::rgb(1.0, srgb(0.25), srgb(0.0625)),
+            metallic: 1.0,
+            metallic_specular: 0.0,
+            roughness: 0.5,
+            ..Default::default()
+        },
+    );
+    add(&mut tree, surface);
+    let color = [1.0, 0.25, 0.0625];
+    let id = add(&mut tree, sun(0.125));
+    // No diffuse. The highlight is 0.125 / (4 * 0.5^4) times albedo.
+    assert_near(
+        middle(&mut renderer, &mut tree),
+        color.map(|c| byte(0.5 * c)),
+        "metal",
+    );
+    tree.directional_light_3d_mut(id).unwrap().light_specular = 0.0;
+    assert_eq!(middle(&mut renderer, &mut tree), [0; 3]);
+    add(&mut tree, ambient(Color::WHITE, 1.0));
+    // Lazarov at roughness 1/2 and N.V = 1.
+    let bias = 1.04 * (0.5 * 2.0_f64.powf(-9.28) + 0.02875);
+    let expected = color.map(|c| byte(c * (0.754 - bias) + bias - 0.029));
+    assert_near(
+        middle(&mut renderer, &mut tree),
+        expected,
+        "ambient reflection",
+    );
+}
+
+fn glass_reflects_with_its_alpha() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let surface = square(
+        &mut tree,
+        StandardMaterial3D {
+            albedo_color: Color::BLACK.with_alpha(0.25),
+            transparency: Transparency::Alpha,
+            metallic_specular: 1.0,
+            roughness: 0.5,
+            ..Default::default()
+        },
+    );
+    add(&mut tree, surface);
+    add(&mut tree, sun(1.0));
+    // Alpha times 0.16 / (4 * 0.5^4).
+    assert_near(middle(&mut renderer, &mut tree), [byte(0.16); 3], "glass");
+}
+
+fn emission_and_light_are_tonemapped_together() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let material = tree.materials_3d.add(StandardMaterial3D {
+        albedo_color: GREEN,
+        roughness: 0.5,
+        emission: Color::rgb(srgb(0.25), 0.0, 0.0),
+        emission_energy_multiplier: 8.0,
+        ..Default::default()
+    });
+    let node = square(&mut tree, StandardMaterial3D::default()).with_material_override(material);
+    add(&mut tree, node);
+    let lamp = OmniLight3D {
+        omni_range: 2.0,
+        light_specular: 0.25,
+        ..Default::default()
+    };
+    add(
+        &mut tree,
+        Node::omni_light_3d("Lamp", lamp).with_position_3d(above_middle(1.0)),
+    );
+    let (env, white) = tonemap(ToneMapper::Reinhardt, 0.75);
+    add(&mut tree, Node::world_environment("World", env));
+    // Diffuse green plus a white highlight of 0.16 * (2 * 0.25).
+    let weight = (15.0_f64 / 16.0).powi(2);
+    let shown =
+        |rgb: [f64; 3]| tonemapped(ToneMapper::Reinhardt, white, rgb.map(|v| v * 0.75)).map(byte);
+    for emitted in [0.0, 2.0] {
+        tree.materials_3d
+            .get_mut(material)
+            .unwrap()
+            .emission_enabled = emitted > 0.0;
+        let expected = shown([emitted + 0.08 * weight, 1.08 * weight, 0.08 * weight]);
+        assert_near(middle(&mut renderer, &mut tree), expected, "red emission");
+    }
+    tree.materials_3d.get_mut(material).unwrap().shading_mode = ShadingMode::Unshaded;
+    assert_near(
+        middle(&mut renderer, &mut tree),
+        shown([0.0, 1.0, 0.0]),
+        "unshaded",
+    );
+}
+
+fn extreme_lamps_and_surfaces() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for (z, decay, roughness, red) in [
+        (0.0, 10.0, 0.0, 0),
+        (0.00001, 10.0, 0.0001, 255),
+        (500_000.0, -10.0, 0.0, 255),
+        (500_000.0, 10.0, 0.5, 0),
+    ] {
+        let mut tree = scene();
+        let node = square(
+            &mut tree,
+            StandardMaterial3D {
+                roughness,
+                emission_enabled: true,
+                emission: BLUE,
+                emission_energy_multiplier: 0.5,
+                ..Default::default()
+            },
+        );
+        add(&mut tree, node);
+        let lamp = OmniLight3D {
+            light_color: RED,
+            light_energy: 1e9,
+            omni_range: 1e6,
+            omni_attenuation: decay,
+            ..Default::default()
+        };
+        add(
+            &mut tree,
+            Node::omni_light_3d("Lamp", lamp).with_position_3d(above_middle(z)),
+        );
+        assert_near(
+            middle(&mut renderer, &mut tree),
+            [red, 0, 188],
+            "extreme light",
+        );
+    }
+}
+
+/// A normal at right angles to the view and facing the sun.
+fn seen_edge_on() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let material = tree.materials_3d.add(StandardMaterial3D {
+        albedo_color: Color::BLACK,
+        roughness: 0.5,
+        ..Default::default()
+    });
+    let mesh = tree.meshes.add(ArrayMesh::new(vec![MeshSurface {
+        vertices: vec![
+            vec3(-0.5, -0.5, 0.0),
+            vec3(0.0, 0.5, 0.0),
+            vec3(0.5, -0.5, 0.0),
+        ],
+        normals: vec![Vec3::X; 3],
+        material,
+        ..Default::default()
+    }]));
+    add(&mut tree, Node::mesh_instance_3d("Triangle", mesh));
+    add(
+        &mut tree,
+        sun(1.0).with_rotation_degrees_3d(vec3(0.0, 90.0, 0.0)),
+    );
+    // N.L = 1, N.V is bounded below by 0.0001. N.H and L.H are cos(45°).
+    let fresnel = 0.04 + 0.96 * (1.0 - 0.5_f64.sqrt()).powi(5);
+    let distribution = 0.0625 / (0.5_f64 + 0.5 * 0.0625).powi(2);
+    let visibility = 0.5 / (0.75 * 0.0002 + 0.25 * 1.0001);
+    let expected = byte(fresnel * distribution * visibility);
+    assert_near(middle(&mut renderer, &mut tree), [expected; 3], "edge on");
+    // Godot omits the direct highlight at exactly zero roughness.
+    tree.materials_3d.get_mut(material).unwrap().roughness = 0.0;
+    assert_eq!(middle(&mut renderer, &mut tree), [0; 3]);
+}
+
 fn colors_and_the_sun() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -240,13 +586,14 @@ fn colors_and_the_sun() {
     }
     assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (1, 1));
 
-    // Half the light is 0.5 in linear numbers, so 188 of 255 in the picture.
+    // Head on, GGX adds 0.04 / 4 to white. At 60 degrees it adds
+    // 0.5 * (0.04 + 0.96 * (1 - cos(30°))^5) / 3 to 0.5.
     let turned = Quat::from_rotation_y(60f32.to_radians());
     for (energy, rotation, value) in [
         (1.0, Quat::IDENTITY, 255),
         (0.5, Quat::IDENTITY, 188),
-        (1.0, turned, 188),
-        (1.0, turned.inverse(), 188),
+        (1.0, turned, 189),
+        (1.0, turned.inverse(), 189),
         // From behind.
         (1.0, Quat::from_rotation_y(std::f32::consts::PI), 0),
         (4.0, Quat::IDENTITY, 255),
@@ -298,7 +645,12 @@ fn the_sun_comes_from_where_it_should() {
                     continue;
                 }
                 let normal = n.extend((1.0 - n.length_squared()).sqrt());
-                let light = normal.dot(toward).max(0.0);
+                // At roughness 1, pi times D is 1 and visibility is
+                // 1 / (2 * (N.L + N.V)). V points along +Z.
+                let nl = normal.dot(toward).max(0.0);
+                let lh = ((1.0 + toward.z) * 0.5).sqrt();
+                let fresnel = 0.04 + 0.96 * (1.0 - lh).powi(5);
+                let light = (nl + nl * fresnel / (2.0 * (nl + normal.z))).min(1.0);
                 let seen = linear(pixel(&image, x, y)[0]);
                 assert!(
                     (seen - light).abs() < 0.015,
@@ -422,12 +774,12 @@ fn light_becomes_colors() {
         (Reinhardt, 1.0, Some((4.0, [1.0; 3])), [255; 3]),
         (Filmic, 1.0, Some((4.0, [1.0; 3])), [250; 3]),
         (Aces, 1.0, Some((4.0, [1.0; 3])), [253; 3]),
-        (Agx, 1.0, Some((4.0, [1.0; 3])), [239; 3]),
-        (Filmic, 1.0, Some((4.0, pale)), [250, 130, 94]),
-        (Aces, 1.0, Some((4.0, pale)), [255, 196, 146]),
-        (Agx, 1.0, Some((4.0, pale)), [255, 176, 150]),
+        (Agx, 1.0, Some((4.0, [1.0; 3])), [240; 3]),
+        (Filmic, 1.0, Some((4.0, pale)), [250, 131, 94]),
+        (Aces, 1.0, Some((4.0, pale)), [255, 197, 146]),
+        (Agx, 1.0, Some((4.0, pale)), [255, 177, 151]),
         // And before light is limited to what the target can hold.
-        (Linear, 0.0001, Some((8000.0, [1.0; 3])), [231; 3]),
+        (Linear, 0.0001, Some((8000.0, [1.0; 3])), [232; 3]),
     ] {
         let what = format!("{mode:?}, exposure {exposure}, {sunny:?}");
         let (environment, white) = tonemap(mode, exposure);
@@ -436,7 +788,8 @@ fn light_becomes_colors() {
             tonemapped(mode, white, light).map(byte)
         };
         let mut tree = scene();
-        let light = sunny.map_or([1.0; 3], |(energy, light)| light.map(|c| c * energy));
+        // Head on, white reflects 1 diffuse and 0.01 specular.
+        let light = sunny.map_or([1.0; 3], |(energy, light)| light.map(|c| c * energy * 1.01));
         let worked_out = colors(light);
         assert_near(worked_out, expected, &format!("{what}: the test itself"));
         let material = match sunny {
@@ -449,6 +802,7 @@ fn light_becomes_colors() {
             let light = DirectionalLight3D {
                 light_energy,
                 light_color: Color::rgb(srgb(r), srgb(g), srgb(b)),
+                ..Default::default()
             };
             add(&mut tree, Node::directional_light_3d("Sun", light));
         }
@@ -539,13 +893,14 @@ fn glass_that_is_brighter_than_white_itself() {
         return;
     };
     for (alpha, energy, from_all_sides, float, simple) in [
-        // Up to white both are the same.
+        // Before blending: 1.01 times the sun plus 1.015696 times ambient.
+        // Without a float target the sum stops at white.
         (0.5, 1.0, 0.0, 188, 188),
-        (0.5, 0.5, 0.5, 188, 188),
-        (0.5, 1.0, 0.25, 207, 188),
-        (0.5, 1.0, 0.5, 225, 188),
+        (0.5, 0.5, 0.5, 189, 188),
+        (0.5, 1.0, 0.25, 208, 188),
+        (0.5, 1.0, 0.5, 226, 188),
         (0.5, 3.0, 0.0, 255, 188),
-        (0.25, 3.0, 0.0, 225, 137),
+        (0.25, 3.0, 0.0, 226, 137),
     ] {
         let mut tree = scene();
         let glass = StandardMaterial3D {
@@ -585,29 +940,65 @@ fn huge_colors_are_bright() {
             };
             Node::directional_light_3d("Sun", light)
         };
-        for (what, albedo_color, light, expected) in [
-            ("light", Color::WHITE, sun_of(color), [255, 128, 0]),
+        for (what, albedo_color, light, expected, diffuse) in [
+            (
+                "light",
+                Color::WHITE,
+                sun_of(color),
+                [255, 128, 0],
+                [255, 128, 0],
+            ),
             (
                 "all sides",
                 Color::WHITE,
                 ambient(color, 1.0),
                 [255, 128, 0],
+                [255, 128, 0],
             ),
-            ("material", color, sun_of(Color::WHITE), [255, 128, 0]),
-            // None of so much is none.
-            ("light on green", GREEN, sun_of(color), [0, 128, 0]),
-            ("material in blue light", color, sun_of(BLUE), [0, 0, 0]),
+            // Plastic reflects the sun even in channels with no albedo.
+            (
+                "material",
+                color,
+                sun_of(Color::WHITE),
+                [255, 130, 25],
+                [255, 128, 0],
+            ),
+            (
+                "light on green",
+                GREEN,
+                sun_of(color),
+                [255, 128, 0],
+                [0, 128, 0],
+            ),
+            (
+                "material in blue light",
+                color,
+                sun_of(BLUE),
+                [0, 0, 25],
+                [0, 0, 0],
+            ),
         ] {
             let mut tree = scene();
-            let material = StandardMaterial3D {
+            let material = tree.materials_3d.add(StandardMaterial3D {
                 albedo_color,
                 ..Default::default()
-            };
-            let node = cube(&mut tree, material);
+            });
+            let node =
+                cube(&mut tree, StandardMaterial3D::default()).with_material_override(material);
             add(&mut tree, node);
             add(&mut tree, light);
             let lit = middle(&mut renderer, &mut tree);
             assert_near(lit, expected, &format!("{what}, {huge}"));
+            // With no reflection, even the strongest light times zero is zero.
+            tree.materials_3d
+                .get_mut(material)
+                .unwrap()
+                .metallic_specular = 0.0;
+            assert_near(
+                middle(&mut renderer, &mut tree),
+                diffuse,
+                &format!("diffuse {what}, {huge}"),
+            );
         }
     }
 }
@@ -643,6 +1034,10 @@ fn numbers_that_are_none() {
         [pixel(&image, 30, 30), pixel(&image, 10, 10)]
     };
     let usual = with(&|_, _, _| {});
+    // Only the reflection remains on black plastic.
+    let reflected = (0.01 + 0.015696) * 0.5;
+    let on_black = tonemapped(ToneMapper::Agx, 16.29, [reflected; 3]).map(byte);
+    let no_highlight = with(&|_, l, _| l.light_specular = 0.0);
     let no_sun = with(&|_, l, _| l.light_energy = 0.0);
     let no_ambient = with(&|_, _, e| e.ambient_light_energy = 0.0);
     let black = [0; 3];
@@ -650,11 +1045,26 @@ fn numbers_that_are_none() {
     assert!(usual[0] != no_sun[0] && usual[0] != no_ambient[0]);
     for none in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let color = Color::rgb(none, none, none);
-        let changes: [(&str, [[u8; 3]; 2], Change<'_>); 13] = [
-            ("albedo", [black, usual[1]], &|m, _, _| {
+        let changes: [(&str, [[u8; 3]; 2], Change<'_>); 19] = [
+            ("albedo", [on_black, usual[1]], &|m, _, _| {
                 m.albedo_color = color
             }),
             ("alpha", usual, &|m, _, _| m.albedo_color.a = none),
+            ("metallic", usual, &|m, _, _| m.metallic = none),
+            ("specular", usual, &|m, _, _| m.metallic_specular = none),
+            ("roughness", usual, &|m, _, _| m.roughness = none),
+            ("emission", usual, &|m, _, _| {
+                m.emission_enabled = true;
+                m.emission = color;
+            }),
+            ("its energy", usual, &|m, _, _| {
+                m.emission_enabled = true;
+                m.emission = Color::WHITE;
+                m.emission_energy_multiplier = none;
+            }),
+            ("highlight", no_highlight, &|_, l, _| {
+                l.light_specular = none
+            }),
             ("scale", usual, &|m, _, _| m.uv1_scale = Vec3::splat(none)),
             ("offset", usual, &|m, _, _| m.uv1_offset = Vec3::splat(none)),
             ("sun", no_sun, &|_, l, _| l.light_energy = none),
@@ -695,10 +1105,11 @@ fn light_from_all_sides() {
         middle(&mut renderer, &mut tree)
     };
     let alone = with(vec![ambient(Color::hex(0x808080), 1.0)]);
-    assert_near(alone, [128; 3], "ambient alone");
-    // 0.25 and 0.25 make 0.5, before it is made sRGB.
+    // The environment BRDF at roughness 1 gives 0.4524 * 0.04 - 0.0024.
+    assert_near(alone, [129; 3], "ambient alone");
+    // 0.25 * (1.015696 + 1.01) in linear light.
     let both = with(vec![ambient(Color::WHITE, 0.25), sun(0.25)]);
-    assert_near(both, [188; 3], "ambient and sun");
+    assert_near(both, [189; 3], "ambient and sun");
     assert_near(with(vec![]), [0; 3], "no light at all");
     // That of the background, which is not the color of the light here.
     let sky = Environment {
@@ -709,7 +1120,7 @@ fn light_from_all_sides() {
         ..Default::default()
     };
     let by_sky = with(vec![Node::world_environment("World", sky)]);
-    assert_near(by_sky, [0x33, 0x66, 0x99], "lit by the background");
+    assert_near(by_sky, [0x33, 0x67, 0x9a], "lit by the background");
 }
 
 /// A model in millimetres is lit like one in metres.
@@ -755,8 +1166,8 @@ fn normals_of_an_uneven_scale() {
     let id = add(&mut tree, node);
     add(&mut tree, sun(1.0));
     // The plane becomes steeper: (0, 1, 2) / sqrt 5. Moved like a point it would
-    // be (0, 2, 1) / sqrt 5, and the picture 178.
-    assert_near(middle(&mut renderer, &mut tree), [243; 3], "twice as high");
+    // be (0, 2, 1) / sqrt 5. Both reflect another 0.01 head on.
+    assert_near(middle(&mut renderer, &mut tree), [244; 3], "twice as high");
     // Turned inside out too: seen from behind, it shows nothing.
     let mirrored = Transform3D {
         scale: vec3(1.0, 2.0, -1.0),
@@ -774,9 +1185,8 @@ fn normals_of_an_uneven_scale() {
             ..turned(Quat::from_rotation_y(turn))
         };
         tree.set_transform_3d(id, flat);
-        // cos(turn) of the light: 255 without a turn.
-        let expected = Color::rgb(turn.cos(), 0.0, 0.0);
-        let expected = (srgb(expected.r) * 255.0).round() as u8;
+        // With light and view parallel, N.L cancels out of the reflection.
+        let expected = byte(f64::from(turn.cos()) + 0.01);
         let what = format!("flat, turned by {turn}");
         assert_near(middle(&mut renderer, &mut tree), [expected; 3], &what);
     }

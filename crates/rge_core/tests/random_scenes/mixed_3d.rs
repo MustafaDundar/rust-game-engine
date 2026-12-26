@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use glam::Affine3A;
 use rge_core::prelude::*;
-use rge_core::{Batches3D, RenderScene3D, Transparency};
+use rge_core::{Batches3D, MAX_LIGHTS_3D, RenderScene3D, Transparency};
 
 use super::reference::{check_current, check_stored};
 
@@ -117,16 +117,28 @@ impl World {
     }
 
     fn kind(&self) -> NodeKind {
-        match self.below(12) {
+        match self.below(15) {
             0..4 => NodeKind::Node3D,
             4 | 5 => self.mesh_kind(),
             6 => NodeKind::Camera3D(Camera3D::default()),
             7 | 8 => NodeKind::Node2D,
-            10 => self.mesh_kind(),
             9 => NodeKind::CanvasLayer {
                 layer: 1,
                 follow_safe_area: self.one_in(2),
             },
+            10 => self.mesh_kind(),
+            11 => NodeKind::OmniLight3D(OmniLight3D {
+                omni_range: self.number().abs() * 4.0 + 1.0,
+                light_energy: self.number().abs(),
+                ..Default::default()
+            }),
+            12 => NodeKind::SpotLight3D(SpotLight3D {
+                spot_range: self.number().abs() * 4.0 + 1.0,
+                spot_angle: self.number().abs() * 30.0 + 10.0,
+                light_energy: self.number().abs(),
+                ..Default::default()
+            }),
+            13 => NodeKind::DirectionalLight3D(DirectionalLight3D::default()),
             _ => NodeKind::Node,
         }
     }
@@ -169,6 +181,14 @@ impl World {
             6..8 => {
                 if let Some(m) = tree.materials_3d.get_mut(id) {
                     m.albedo_color.r = self.number();
+                    m.metallic = self.number().abs() / 4.0;
+                    m.roughness = self.number().abs() / 4.0;
+                    m.emission_enabled = self.one_in(3);
+                    m.emission = if self.one_in(2) {
+                        Color::RED
+                    } else {
+                        Color::BLACK
+                    };
                     m.transparency = match self.one_in(2) {
                         true => Transparency::Alpha,
                         false => Transparency::Disabled,
@@ -206,6 +226,28 @@ impl World {
             assert_eq!(tree.current_camera_3d(), None);
             return;
         };
+        assert!(scene.lights.len() <= MAX_LIGHTS_3D);
+        for l in &scene.lights {
+            assert!(
+                l.position.is_finite()
+                    && l.light.is_finite()
+                    && l.light != Vec3::ZERO
+                    && l.specular.is_finite()
+                    && l.specular >= 0.0
+                    && l.range.is_finite()
+                    && l.range > 0.0
+                    && l.attenuation.is_finite()
+            );
+            if let Some(cone) = l.cone {
+                assert!(
+                    cone.direction.is_normalized()
+                        && cone.angle_cos.is_finite()
+                        && cone.angle_cos < 1.0
+                        && cone.attenuation.is_finite()
+                        && cone.attenuation > 0.0
+                );
+            }
+        }
         let world = &scene.world;
         let instances = world.instances.iter();
         let instances: Vec<_> = instances
@@ -258,9 +300,19 @@ impl World {
             assert_eq!(last.world.instances, copy.instances, "it was kept");
             assert_eq!(versions(&last.world), versions(&copy), "it was kept");
             // Of a material only what the order and the light go by.
+            let is_emissive = |m: &StandardMaterial3D| {
+                let c = m.emission;
+                let bright = [c.r, c.g, c.b].iter().any(|&v| v.is_finite() && v > 0.0);
+                m.emission_enabled
+                    && bright
+                    && m.emission_energy_multiplier.is_finite()
+                    && m.emission_energy_multiplier > 0.0
+            };
             let kinds = |w: &rge_core::RenderWorld3D| {
                 let all = w.materials.iter();
-                let kind = |m: &StandardMaterial3D| (m.transparency, m.cull_mode, m.shading_mode);
+                let kind = |m: &StandardMaterial3D| {
+                    (m.transparency, m.cull_mode, m.shading_mode, is_emissive(m))
+                };
                 let mut kinds: Vec<_> = all.map(|(id, (_, m))| (*id, kind(m))).collect();
                 kinds.sort_unstable_by_key(|(id, _)| *id);
                 kinds

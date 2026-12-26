@@ -1,6 +1,6 @@
 //! Meshes in 3D: Godot's primitive meshes and one made in code on a round
-//! stage, a crate that hangs from a turning one, a pane of glass, a sun that
-//! goes across the sky, and 2D labels that follow 3D things.
+//! stage. A crane swings a crate and a spotlight around a warm lamp.
+//! Turn the sun down to see the reflections on brass, glass and plastic.
 //!
 //! Run with: `cargo run --example meshes_3d`
 //! Controls: drag or arrows: look from another side · wheel, W/S or a pinch:
@@ -434,8 +434,17 @@ fn stage(tree: &mut SceneTree) -> Node {
     };
 
     // Colors to choose from, each a material that any mesh can use.
-    let [red, yellow, green, blue] =
-        [0xe76f51, 0xeab64c, 0x2f9e8f, 0x4f7fc0].map(|color| tree.materials_3d.add(matte(color)));
+    let red = tree.materials_3d.add(matte(0xe76f51));
+    let brass = tree.materials_3d.add(StandardMaterial3D {
+        metallic: 1.0,
+        roughness: 0.32,
+        ..matte(0xeab64c)
+    });
+    let green = tree.materials_3d.add(matte(0x2f9e8f));
+    let blue = tree.materials_3d.add(StandardMaterial3D {
+        roughness: 0.38,
+        ..matte(0x3368b2)
+    });
     let vertex_colors = tree.materials_3d.add(StandardMaterial3D {
         vertex_color_use_as_albedo: true,
         ..Default::default()
@@ -443,6 +452,7 @@ fn stage(tree: &mut SceneTree) -> Node {
     let glass = tree.materials_3d.add(StandardMaterial3D {
         albedo_color: Color::hex(0x7fc4e8).with_alpha(0.45),
         transparency: Transparency::Alpha,
+        roughness: 0.25,
         // Seen from both sides.
         cull_mode: CullMode3D::Disabled,
         ..Default::default()
@@ -456,7 +466,7 @@ fn stage(tree: &mut SceneTree) -> Node {
     let sphere = tree.meshes.add(SphereMesh {
         radius: 0.48,
         height: 0.96,
-        material: yellow,
+        material: brass,
         ..Default::default()
     });
     let cylinder = tree.meshes.add(CylinderMesh {
@@ -591,13 +601,32 @@ fn crane(tree: &mut SceneTree) -> Node {
         uv1_scale: vec3(3.0, 2.0, 1.0),
         ..Default::default()
     });
-    let iron = tree.materials_3d.add(matte(0x4a5260));
-    // It looks as if it shone; it does not light the others yet.
-    let light = tree.materials_3d.add(StandardMaterial3D {
-        albedo_color: Color::hex(0xffefb8),
-        shading_mode: ShadingMode::Unshaded,
-        ..Default::default()
+    let iron = tree.materials_3d.add(StandardMaterial3D {
+        metallic: 1.0,
+        roughness: 0.55,
+        ..matte(0x8894a0)
     });
+    // Emission lights the bulb itself. The omni light around it lights the stage.
+    let light = tree.materials_3d.add(StandardMaterial3D {
+        emission_enabled: true,
+        emission: Color::hex(0xffce76),
+        emission_energy_multiplier: 1.25,
+        ..matte(0x604530)
+    });
+    let warm = OmniLight3D {
+        light_color: Color::hex(0xffac54),
+        light_energy: 2.0,
+        omni_range: 5.5,
+        ..Default::default()
+    };
+    // On the other end of the turning arm, directed down and out.
+    let spot = SpotLight3D {
+        light_color: Color::hex(0x53caff),
+        light_energy: 5.0,
+        spot_angle: 21.0,
+        spot_angle_attenuation: 0.5,
+        ..Default::default()
+    };
     let crate_mesh = tree.meshes.add(BoxMesh {
         size: Vec3::splat(0.9),
         material: wood,
@@ -624,8 +653,13 @@ fn crane(tree: &mut SceneTree) -> Node {
     });
     Node::node3d("Crane").with_children([
         Node::mesh_instance_3d("Post", post).with_position_3d(Vec3::Y * 1.35),
-        Node::mesh_instance_3d("Lamp", lamp).with_position_3d(Vec3::Y * 2.88),
-        mark("Unshaded lamp", Vec3::Y * 3.4),
+        Node::omni_light_3d("Lamp", warm)
+            .with_position_3d(Vec3::Y * 2.88)
+            .with_child(Node::mesh_instance_3d("Bulb", lamp)),
+        Node::spot_light_3d("Spot", spot)
+            .with_position_3d(Vec3::Y * 2.65)
+            .with_rotation_degrees_3d(vec3(-40.0, 90.0, 0.0)),
+        mark("OmniLight3D", Vec3::Y * 3.4),
         Node::mesh_instance_3d("Crate", crate_mesh).with_position_3d(Vec3::Y * 1.75),
         Node::mesh_instance_3d("Arm", arm)
             .with_position_3d(vec3(0.8, 1.9, 0.0))
@@ -735,7 +769,7 @@ fn setup(tree: &mut SceneTree) {
         "PlaneMesh of glass",
         "CapsuleMesh",
         "ArrayMesh from code",
-        "Unshaded lamp",
+        "OmniLight3D",
         "Child of the crate",
     ];
     let root = tree.root();

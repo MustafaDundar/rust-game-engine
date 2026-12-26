@@ -92,6 +92,18 @@ pub struct StandardMaterial3D {
     /// Multiplied with `albedo_color`. It repeats beyond its edges, as with
     /// Godot's `texture_repeat`.
     pub albedo_texture: TextureId,
+    /// 0 for wood, stone or plastic, 1 for metal: it has no color but that of
+    /// what it reflects.
+    pub metallic: f32,
+    /// How much a surface that is no metal reflects. 0.5 is right for most.
+    pub metallic_specular: f32,
+    /// 0 is a mirror for lights, 1 is dull.
+    pub roughness: f32,
+    /// Whether `emission` counts.
+    pub emission_enabled: bool,
+    /// Light that the surface gives by itself. It lights nothing else.
+    pub emission: Color,
+    pub emission_energy_multiplier: f32,
     pub shading_mode: ShadingMode,
     pub transparency: Transparency,
     pub cull_mode: CullMode3D,
@@ -110,6 +122,12 @@ impl Default for StandardMaterial3D {
         Self {
             albedo_color: Color::WHITE,
             albedo_texture: TextureId::WHITE,
+            metallic: 0.0,
+            metallic_specular: 0.5,
+            roughness: 1.0,
+            emission_enabled: false,
+            emission: Color::BLACK,
+            emission_energy_multiplier: 1.0,
             shading_mode: ShadingMode::PerPixel,
             transparency: Transparency::Disabled,
             cull_mode: CullMode3D::Back,

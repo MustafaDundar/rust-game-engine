@@ -103,10 +103,12 @@ struct MaterialBlock {
     albedo: [f32; 4],
     uv_scale_offset: [f32; 4],
     flags: [u32; 4],
+    surface: [f32; 4],
+    emission: [f32; 4],
 }
 
 impl MaterialBlock {
-    /// Colors that make no sense are black, and other numbers their default.
+    /// Colors and energies that make no sense are none, and other numbers their default.
     fn new(m: &StandardMaterial3D) -> Self {
         let is_unshaded = m.shading_mode == ShadingMode::Unshaded;
         let is_transparent = m.transparency == Transparency::Alpha;
@@ -127,6 +129,17 @@ impl MaterialBlock {
         let [r, g, b, a] = [r, g, b, a].map(color);
         let finite = |v: f32, default| if v.is_finite() { v } else { default };
         let (scale, offset) = (m.uv1_scale, m.uv1_offset);
+        let metallic = finite(m.metallic, 0.0).clamp(0.0, 1.0);
+        let specular = finite(m.metallic_specular, 0.5).clamp(0.0, 1.0);
+        let roughness = finite(m.roughness, 1.0).clamp(0.0, 1.0);
+        let emission = if m.emission_enabled {
+            let c = m.emission;
+            let [r, g, b, _] = Color::rgb(color(c.r), color(c.g), color(c.b)).to_linear();
+            let energy = finite(m.emission_energy_multiplier, 0.0).clamp(0.0, 1e9);
+            (Vec3::new(r, g, b) * energy).extend(0.0).to_array()
+        } else {
+            [0.0; 4]
+        };
         Self {
             albedo: Color::rgba(r, g, b, a).to_linear(),
             uv_scale_offset: [
@@ -136,6 +149,8 @@ impl MaterialBlock {
                 finite(offset.y, 0.0),
             ],
             flags: [flags, 0, 0, 0],
+            surface: [metallic, 0.16 * specular * specular, roughness, 0.0],
+            emission,
         }
     }
 }
@@ -445,11 +460,44 @@ mod tests {
         assert!(too_large(3, indices + 1, most).is_some());
     }
 
+    #[test]
+    fn material_numbers_are_linear_and_finite() {
+        let mut m = StandardMaterial3D {
+            metallic: 2.0,
+            roughness: -1.0,
+            metallic_specular: f32::NAN,
+            emission: Color::rgb(f32::INFINITY, 0.5, 1.0),
+            emission_energy_multiplier: 2.0,
+            ..Default::default()
+        };
+        let off = MaterialBlock::new(&m);
+        assert_eq!(off.surface, [1.0, 0.04, 0.0, 0.0]);
+        assert_eq!(off.emission, [0.0; 4]);
+        m.emission_enabled = true;
+        let [r, g, b, _] = MaterialBlock::new(&m).emission;
+        assert_eq!([r, b], [0.0, 2.0]);
+        assert!((g - 0.428082).abs() < 1e-5);
+    }
+
     /// As `mesh.wgsl` and the vertex formats have it.
     #[test]
     fn what_the_gpu_gets_has_no_gaps() {
         assert_eq!((size_of::<Vertex>(), size_of::<Place>()), (32, 48));
-        assert_eq!(size_of::<MaterialBlock>(), 48);
-        assert_eq!(size_of::<super::super::Frame3D>(), 256);
+        assert_eq!(size_of::<MaterialBlock>(), 80);
+        use super::super::{Frame3D, Lamp};
+        assert_eq!(size_of::<Lamp>(), 64);
+        assert_eq!(std::mem::offset_of!(Frame3D, tonemap), 224);
+        assert_eq!(std::mem::offset_of!(Frame3D, lamps), 256);
+        assert_eq!(size_of::<Frame3D>(), 2304);
+        let module = naga::front::wgsl::parse_str(super::super::MESH_WGSL).unwrap();
+        for (name, size) in [("Lamp", 64), ("Frame", 2304), ("Material", 80)] {
+            let span = module.types.iter().find_map(|(_, ty)| match ty.inner {
+                naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some(name) => {
+                    Some(span)
+                }
+                _ => None,
+            });
+            assert_eq!(span, Some(size), "{name}");
+        }
     }
 }

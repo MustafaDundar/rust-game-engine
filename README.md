@@ -37,9 +37,9 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   `RigidBody2D`, `RayCast2D`, `AnimationPlayer`, `AnimationTree`, `CPUParticles2D`, `Timer`,
   `AudioStreamPlayer`, `AudioStreamPlayer2D`, `AudioListener2D`, `NavigationRegion2D`,
   `NavigationAgent2D`, `NavigationObstacle2D`
-- **First 3D**: `MeshInstance3D` with Godot's primitive meshes or your own, `StandardMaterial3D`,
-  one sun (`DirectionalLight3D`), a `WorldEnvironment` with ambient light, and `Camera3D`, with 2D
-  drawn in front. In code, scene files, tweens, animations and the editor. No shadows yet. See
+- **First 3D**: `MeshInstance3D` with Godot's primitive meshes or your own, `StandardMaterial3D` with
+  metal, roughness and glow, a sun (`DirectionalLight3D`), lamps (`OmniLight3D`, `SpotLight3D`), a
+  `WorldEnvironment` with ambient light, and `Camera3D`, with 2D drawn in front. In code, scene files, tweens, animations and the editor. No shadows yet. See
   [3D](#3d)
 - **Scene files**: the engine's version of Godot's `.tscn` and `PackedScene`. You describe a tree
   in a readable RON file and load it with `tree.load_scene(parent, "level.ron")`. Scenes can be
@@ -1290,8 +1290,8 @@ tree.add_child(tree.root(), Node::node3d("World").with_children([
 ]));
 ```
 
-**Without a light, meshes are black**: add a `DirectionalLight3D`, a `WorldEnvironment` with ambient light, or
-materials with `ShadingMode::Unshaded`. The log says so once.
+**Without a light, meshes are black**: add a `DirectionalLight3D`, a lamp, a `WorldEnvironment` with ambient
+light, or materials with `ShadingMode::Unshaded`. The log says so once.
 
 **Meshes**: `BoxMesh`, `SphereMesh`, `PlaneMesh`, `CylinderMesh` (a cone with `top_radius: 0.0`) and
 `CapsuleMesh` have Godot's sizes and UVs. A `BoxMesh` has one picture for all six sides, three beside each
@@ -1315,6 +1315,38 @@ let triangle = tree.meshes.add(ArrayMesh::new(vec![triangle]));
 **Materials**: `albedo_color` times `albedo_texture`, lit or `Unshaded`. For glass, set `transparency` to
 `Transparency::Alpha`; whole objects are sorted by their distance then, so two that go through each other can
 look wrong. `material_override` of a node counts before the material of its mesh.
+
+**Lamps**: an `OmniLight3D` shines to all sides, a `SpotLight3D` in a cone along its -Z. Nothing beyond their
+range (5 meters if you say nothing) gets light:
+
+```rust
+let lamp = OmniLight3D { light_color: Color::hex(0xffb060), light_energy: 2.0, omni_range: 8.0, ..Default::default() };
+tree.add_child(root, Node::omni_light_3d("Lamp", lamp).with_position_3d(vec3(0.0, 2.5, 0.0)));
+
+let torch = SpotLight3D { spot_angle: 25.0, spot_range: 12.0, ..Default::default() };
+tree.add_child(player, Node::spot_light_3d("Torch", torch)); // shines where the player looks
+```
+
+Every pixel looks at every lamp of the picture, so a few cost little and many cost a lot. Lamps whose light the
+camera cannot see are left out. Of the others at most 32 are used: the brightest ones, with the longest range, that
+are nearest to the camera.
+
+**Metal, plastic and glow**: `roughness` goes from 0, which has small bright highlights, to 1, which is dull.
+`metallic: 1.0` is metal: its color is that of its highlights. `emission` is light that a surface gives by
+itself. It lights nothing else, so put a lamp there too:
+
+```rust
+let gold = StandardMaterial3D { albedo_color: Color::hex(0xffc850), metallic: 1.0, roughness: 0.3, ..Default::default() };
+let neon = StandardMaterial3D {
+    emission_enabled: true,
+    emission: Color::hex(0x30e0ff),
+    emission_energy_multiplier: 2.0,
+    ..Default::default()
+};
+```
+
+Metal shows lights and the ambient color, not the things around it: there are no reflections yet. Without
+ambient light it is dark wherever no lamp is reflected.
 
 **Meshes and materials are shared.** A node has only an id, so what you change with `get_mut` changes on every
 node with that id. The instances of one scene file share theirs too, as in Godot. For one that changes alone, make
@@ -1416,7 +1448,7 @@ or once in the `resources` of the root, under a name that `"#name"` refers to:
 ```
 
 A scene with meshes, materials, a 3D light or a `WorldEnvironment` starts with `format: 3`, one with only `Node3D`
-and `Camera3D` with `format: 2`. Saving and the editor add it. Older versions of RGE cannot read such files;
+and `Camera3D` with `format: 2`. Lamps, metal, roughness, emission and `light_specular` need `format: 4`. Saving and the editor add it. Older versions of RGE cannot read such files;
 scenes without 3D nodes are saved as before. An `ArrayMesh` made in code cannot be saved, and the log names
 each node that loses one. To create many instances of one scene, keep its `PackedScene` instead of loading the file each time.
 
@@ -1451,8 +1483,14 @@ What differs from Godot:
   themselves, without an import setting. The picture of another scene (`draw_scene`) has none.
 - The `colors` of an `ArrayMesh` are sRGB, like every `Color`. In Godot they are linear unless the material has
   `vertex_color_is_srgb`, so the same numbers look darker here.
-- One `DirectionalLight3D` gives light, the first visible one. There are no shadows, no other lights and no
-  metal, roughness or normal maps yet.
+- One `DirectionalLight3D` gives light, the first visible one. There are no shadows, no reflections, and no
+  textures for metal, roughness, emission or normals yet.
+- All lamps count for all meshes, up to 32 in one picture. In Godot's Compatibility renderer it is 8 of each
+  type for each mesh.
+- Metal reflects the ambient color. In Godot it reflects the background or the sky, and in the Compatibility
+  renderer nothing at all without a sky.
+- Tweens and animations change the properties of nodes, not those of a material. Change these in code with
+  `tree.materials_3d.get_mut`.
 - Far surfaces that are close to each other can flicker. Raise `near` of the camera then: 0.05, as in Godot, is
   made for things right in front of it.
 - `tree.disable_3d = true` draws no 3D (`Viewport.disable_3d`), and `tree.debug.unshaded` shows it without light.
@@ -1570,8 +1608,8 @@ handler never runs while another script is mutably borrowed.
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [x] A scene editor
-- [x] 3D: meshes, a simple material, one sun and ambient light, mipmaps, many meshes with one draw call, smooth edges, tonemapping
-- [ ] More 3D: metal and roughness, more lights, shadows, glTF files, physics
+- [x] 3D: meshes, metal, roughness and glow, a sun, lamps and ambient light, mipmaps, many meshes with one draw call, smooth edges, tonemapping
+- [ ] More 3D: shadows, normal maps, reflections, glTF files, physics
 - [ ] Tile map, animation and script editing in the editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -1602,8 +1640,10 @@ Desteklenenler:
 - Alttan geçilebilen platformlar
 - `.ron` sahne dosyaları: Godot'daki `.tscn` gibi; seviyeler kod yazmadan düzenlenebilir
 - Sahne editörü (Linux, Windows, macOS): `cargo run -p rge_editor` ile açılır ve kendisi de RGE ile yazılmıştır. Sahne ağacı, yakınlaştırılabilen görünüm, özellik paneli, geri al/yinele ve sahneyi çalıştırma düğmesi vardır; dosyalardaki yorumları ve düzeni korur
-- İlk 3B çizim: Godot'daki gibi `MeshInstance3D` (kutu, küre, düzlem, silindir, kapsül ya da kodla yapılan `ArrayMesh`), `StandardMaterial3D` (renk, resim, cam gibi saydamlık), tek güneş (`DirectionalLight3D`), ortam ışığı ve arka plan (`WorldEnvironment`), `Camera3D`; 2B her zaman önde çizilir. Sahne dosyalarında ve editörde de vardır; gölge henüz yok — `meshes_3d` örneği
-  - Işık yoksa ağlar (mesh) siyah görünür: bir güneş ya da ortam ışığı ekleyin
+- İlk 3B çizim: Godot'daki gibi `MeshInstance3D` (kutu, küre, düzlem, silindir, kapsül ya da kodla yapılan `ArrayMesh`), `StandardMaterial3D` (renk, resim, metal, pürüzlülük, ışıma, cam gibi saydamlık), tek güneş (`DirectionalLight3D`), lambalar (`OmniLight3D` her yöne, `SpotLight3D` koni içinde), ortam ışığı ve arka plan (`WorldEnvironment`), `Camera3D`; 2B her zaman önde çizilir. Sahne dosyalarında ve editörde de vardır; gölge henüz yok — `meshes_3d` örneği
+  - Işık yoksa ağlar (mesh) siyah görünür: bir güneş, lamba ya da ortam ışığı ekleyin
+  - `metallic: 1.0` metal yapar, `roughness` küçüldükçe parlama küçülür ve keskinleşir. Metal yalnızca ışıkları ve ortam rengini yansıtır, çevresindeki eşyaları henüz yansıtmaz. `emission` yüzeyi parlatır ama çevresini aydınlatmaz, yanına bir lamba da koyun
+  - Bir resimde en çok 32 lamba sayılır; kameranın ışığını göremediği lambalar hesaba girmez
   - Kodla yapılan üçgenlerin ön yüzü, köşeleri **saat yönünde** görünen yüzdür (Godot'daki gibi, glTF'in tersi)
   - Ağlar ve materyaller **paylaşılır**: aynı sahne dosyasının kopyaları da aynı materyali kullanır, birinde yapılan değişiklik hepsinde görünür. Tek bir düğüm için `duplicate` ile kopya alın; bölüm değişince kullanılmayanları `remove_unused_resources_3d()` siler
   - Aynı ağı ve aynı materyali kullanan bütün düğümler, ağın her yüzeyi (surface) için tek çizim çağrısıyla (draw call) çizilir (eksi ölçekle aynalananlar ayrı çizilir), kameranın görmediği ağlar atlanır: 1.000 kasa için tek ağ ve tek materyal yeter

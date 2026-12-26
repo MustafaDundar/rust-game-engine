@@ -8,8 +8,8 @@ use crate::transforms_3d::Local3D;
 use crate::{
     AmbientLightSource, BackgroundMode, Camera3D, Color, CullMode3D, DirectionalLight3D,
     Environment, KeepAspect, Material3DId, Mesh, MeshId, MeshInstance3D, NodeId, NodeKind,
-    PlaneOrientation, Projection, SceneTree, ShadingMode, StandardMaterial3D, TextureFilter3D,
-    TextureId, ToneMapper, Transparency, Variant,
+    OmniLight3D, PlaneOrientation, Projection, SceneTree, ShadingMode, SpotLight3D,
+    StandardMaterial3D, TextureFilter3D, TextureId, ToneMapper, Transparency, Variant,
 };
 #[cfg(feature = "scene")]
 use crate::{Node, transforms_3d::turn};
@@ -199,6 +199,14 @@ enum Access {
     Light {
         get: fn(&DirectionalLight3D) -> Variant,
         set: fn(&mut DirectionalLight3D, &Variant),
+    },
+    OmniLight {
+        get: fn(&OmniLight3D) -> Variant,
+        set: fn(&mut OmniLight3D, &Variant),
+    },
+    SpotLight {
+        get: fn(&SpotLight3D) -> Variant,
+        set: fn(&mut SpotLight3D, &Variant),
     },
     Environment {
         get: fn(&Environment) -> Variant,
@@ -406,7 +414,7 @@ names! {
 
 /// A property that is a field of the same name.
 macro_rules! field {
-    (@ $section:literal, $access:ident, $field:ident, $kind:expr, $default:literal,
+    (@ $since:literal, $section:literal, $access:ident, $field:ident, $kind:expr, $default:literal,
      $of:ident => $settings:expr) => {
         Property3D {
             name: stringify!($field),
@@ -414,7 +422,7 @@ macro_rules! field {
             kind: $kind,
             default: $default,
             in_files: true,
-            since: 3,
+            since: $since,
             access: Access::$access {
                 get: |$of| $settings.map_or(Variant::Nil, |s| s.$field.to_variant()),
                 set: |$of, value| {
@@ -427,19 +435,27 @@ macro_rules! field {
     };
     // Of one type of mesh.
     ($type:ident, $field:ident, $kind:expr, $default:literal) => {
-        field!(@ "Mesh", Mesh, $field, $kind, $default, mesh => match mesh {
+        field!(@ 3, "Mesh", Mesh, $field, $kind, $default, mesh => match mesh {
             Mesh::$type(m) => Some(m),
             _ => None,
         })
     };
     ($access:ident $section:literal, $field:ident, $kind:expr, $default:literal) => {
-        field!(@ $section, $access, $field, $kind, $default, settings => Some(settings))
+        field!(@ 3, $section, $access, $field, $kind, $default, settings => Some(settings))
+    };
+    (since $since:literal, $access:ident $section:literal, $field:ident, $kind:expr, $default:literal) => {
+        field!(@ $since, $section, $access, $field, $kind, $default, settings => Some(settings))
     };
 }
 
 const VEC3: Property3DKind = Property3DKind::Vec3 { step: 0.1 };
 const LENGTH: Property3DKind = float(0.0, 1e6, 0.1);
 const ENERGY: Property3DKind = float(0.0, 1000.0, 0.1);
+const UNIT: Property3DKind = float(0.0, 1.0, 0.01);
+const SPECULAR: Property3DKind = float(0.0, 1e4, 0.01);
+const ATTENUATION: Property3DKind = float(-10.0, 10.0, 0.01);
+const SPOT_ANGLE: Property3DKind = float(0.1, 180.0, 0.1);
+const SPOT_ANGLE_ATTENUATION: Property3DKind = float(0.001, 1000.0, 0.01);
 const MESH: Property3DKind = Property3DKind::Resource(ResourceKind3D::Mesh);
 const MATERIAL: Property3DKind = Property3DKind::Resource(ResourceKind3D::Material);
 
@@ -528,15 +544,21 @@ const RESOURCES: &[ResourceType3D] = &[
         name: "StandardMaterial3D",
         of: ResourceKind3D::Material,
         properties: &[
-            field!(Material "Material", albedo_color, Property3DKind::Color, "\"#ffffff\""),
-            field!(Material "Material", albedo_texture, Property3DKind::Texture, ""),
-            field!(Material "Material", shading_mode, SHADING_MODE, "\"per_pixel\""),
-            field!(Material "Material", transparency, TRANSPARENCY, "\"disabled\""),
-            field!(Material "Material", cull_mode, CULL_MODE, "\"back\""),
-            field!(Material "Material", texture_filter, TEXTURE_FILTER, "\"linear_with_mipmaps\""),
-            field!(Material "Material", uv1_scale, VEC3, "(1, 1, 1)"),
-            field!(Material "Material", uv1_offset, VEC3, "(0, 0, 0)"),
-            field!(Material "Material", vertex_color_use_as_albedo, Property3DKind::Bool, "false"),
+            field!(Material "Albedo", albedo_color, Property3DKind::Color, "\"#ffffff\""),
+            field!(Material "Albedo", albedo_texture, Property3DKind::Texture, ""),
+            field!(since 4, Material "Metallic", metallic, UNIT, "0"),
+            field!(since 4, Material "Metallic", metallic_specular, UNIT, "0.5"),
+            field!(since 4, Material "Roughness", roughness, UNIT, "1"),
+            field!(since 4, Material "Emission", emission_enabled, Property3DKind::Bool, "false"),
+            field!(since 4, Material "Emission", emission, Property3DKind::Color, "\"#000000\""),
+            field!(since 4, Material "Emission", emission_energy_multiplier, ENERGY, "1"),
+            field!(Material "Shading", shading_mode, SHADING_MODE, "\"per_pixel\""),
+            field!(Material "Transparency", transparency, TRANSPARENCY, "\"disabled\""),
+            field!(Material "Transparency", cull_mode, CULL_MODE, "\"back\""),
+            field!(Material "Sampling", texture_filter, TEXTURE_FILTER, "\"linear_with_mipmaps\""),
+            field!(Material "UV1", uv1_scale, VEC3, "(1, 1, 1)"),
+            field!(Material "UV1", uv1_offset, VEC3, "(0, 0, 0)"),
+            field!(Material "Vertex Color", vertex_color_use_as_albedo, Property3DKind::Bool, "false"),
         ],
         since: 3,
         #[cfg(feature = "scene")]
@@ -655,10 +677,49 @@ const TYPES: &[NodeType3D] = &[
             SCALE,
             field!(Light "Light", light_color, Property3DKind::Color, "\"#ffffff\""),
             field!(Light "Light", light_energy, ENERGY, "1"),
+            field!(since 4, Light "Light", light_specular, SPECULAR, "1"),
         ],
         since: 3,
         #[cfg(feature = "scene")]
         new: || NodeKind::DirectionalLight3D(DirectionalLight3D::default()),
+    },
+    NodeType3D {
+        name: "OmniLight3D",
+        properties: &[
+            POSITION,
+            ROTATION_DEGREES,
+            ROTATION,
+            QUATERNION,
+            SCALE,
+            field!(since 4, OmniLight "Light", light_color, Property3DKind::Color, "\"#ffffff\""),
+            field!(since 4, OmniLight "Light", light_energy, ENERGY, "1"),
+            field!(since 4, OmniLight "Light", light_specular, SPECULAR, "0.5"),
+            field!(since 4, OmniLight "Omni", omni_range, LENGTH, "5"),
+            field!(since 4, OmniLight "Omni", omni_attenuation, ATTENUATION, "1"),
+        ],
+        since: 4,
+        #[cfg(feature = "scene")]
+        new: || NodeKind::OmniLight3D(OmniLight3D::default()),
+    },
+    NodeType3D {
+        name: "SpotLight3D",
+        properties: &[
+            POSITION,
+            ROTATION_DEGREES,
+            ROTATION,
+            QUATERNION,
+            SCALE,
+            field!(since 4, SpotLight "Light", light_color, Property3DKind::Color, "\"#ffffff\""),
+            field!(since 4, SpotLight "Light", light_energy, ENERGY, "1"),
+            field!(since 4, SpotLight "Light", light_specular, SPECULAR, "0.5"),
+            field!(since 4, SpotLight "Spot", spot_range, LENGTH, "5"),
+            field!(since 4, SpotLight "Spot", spot_attenuation, ATTENUATION, "1"),
+            field!(since 4, SpotLight "Spot", spot_angle, SPOT_ANGLE, "45"),
+            field!(since 4, SpotLight "Spot", spot_angle_attenuation, SPOT_ANGLE_ATTENUATION, "1"),
+        ],
+        since: 4,
+        #[cfg(feature = "scene")]
+        new: || NodeKind::SpotLight3D(SpotLight3D::default()),
     },
     NodeType3D {
         name: "WorldEnvironment",
@@ -754,6 +815,8 @@ impl Property3D {
             (Access::Camera { get, .. }, NodeKind::Camera3D(c)) => get(c),
             (Access::MeshInstance { get, .. }, NodeKind::MeshInstance3D(m)) => get(m),
             (Access::Light { get, .. }, NodeKind::DirectionalLight3D(l)) => get(l),
+            (Access::OmniLight { get, .. }, NodeKind::OmniLight3D(l)) => get(l),
+            (Access::SpotLight { get, .. }, NodeKind::SpotLight3D(l)) => get(l),
             (Access::Environment { get, .. }, NodeKind::WorldEnvironment(e)) => get(e),
             // Only one type of node has these, or none.
             _ => Variant::Nil,
@@ -789,6 +852,8 @@ pub(crate) fn set_from_file(node: &mut Node, name: &str, value: &Variant) -> Res
         (Access::Camera { set, .. }, NodeKind::Camera3D(c)) => set(c, &value),
         (Access::MeshInstance { set, .. }, NodeKind::MeshInstance3D(m)) => set(m, &value),
         (Access::Light { set, .. }, NodeKind::DirectionalLight3D(l)) => set(l, &value),
+        (Access::OmniLight { set, .. }, NodeKind::OmniLight3D(l)) => set(l, &value),
+        (Access::SpotLight { set, .. }, NodeKind::SpotLight3D(l)) => set(l, &value),
         (Access::Environment { set, .. }, NodeKind::WorldEnvironment(e)) => set(e, &value),
         _ => {}
     }
@@ -972,6 +1037,16 @@ impl SceneTree {
             }
             Access::Light { set, .. } => {
                 if let Some(l) = self.directional_light_3d_mut(id) {
+                    set(l, &value);
+                }
+            }
+            Access::OmniLight { set, .. } => {
+                if let Some(l) = self.omni_light_3d_mut(id) {
+                    set(l, &value);
+                }
+            }
+            Access::SpotLight { set, .. } => {
+                if let Some(l) = self.spot_light_3d_mut(id) {
                     set(l, &value);
                 }
             }

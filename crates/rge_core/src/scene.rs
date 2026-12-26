@@ -3206,6 +3206,10 @@ impl SceneTree {
                     found_3d.sun.get_or_insert(id);
                     None
                 }
+                NodeKind::OmniLight3D(_) | NodeKind::SpotLight3D(_) => {
+                    found_3d.lights.push(id);
+                    None
+                }
                 NodeKind::WorldEnvironment(_) => {
                     found_3d.environment.get_or_insert(id);
                     None

@@ -365,3 +365,58 @@ fn a_tree_starts_from_the_place_of_the_node() {
     assert!(same_turn(rotation(&tree, node), to));
     assert!(near(at(&tree, node), vec3(1.0, 1.0, 9.0)));
 }
+
+#[test]
+fn tweens_and_animations_change_lamp_properties() {
+    let mut tree = SceneTree::new();
+    let sun = add(
+        &mut tree,
+        Node::directional_light_3d("Sun", DirectionalLight3D::default()),
+    );
+    let omni = add(
+        &mut tree,
+        Node::omni_light_3d("Omni", OmniLight3D::default()),
+    );
+    let spot = add(
+        &mut tree,
+        Node::spot_light_3d("Spot", SpotLight3D::default()),
+    );
+
+    tree.create_tween(sun)
+        .set_parallel(true)
+        .tween_property(sun, "light_specular", 0.0, 1.0)
+        .tween_property(omni, "omni_range", 15.0, 1.0)
+        .tween_property(omni, "omni_attenuation", 3.0, 1.0)
+        .tween_property(omni, "light_specular", 1.5, 1.0)
+        .tween_property(spot, "spot_angle", 85.0, 1.0)
+        .tween_property(spot, "spot_angle_attenuation", 5.0, 1.0);
+    steps(&mut tree, 0.5, 1);
+    assert!((tree.directional_light_3d(sun).unwrap().light_specular - 0.5).abs() < 1e-5);
+    let o = tree.omni_light_3d(omni).unwrap();
+    assert!((o.omni_range - 10.0).abs() < 1e-5);
+    assert!((o.omni_attenuation - 2.0).abs() < 1e-5);
+    assert!((o.light_specular - 1.0).abs() < 1e-5);
+    let s = tree.spot_light_3d(spot).unwrap();
+    assert!((s.spot_angle - 65.0).abs() < 1e-5);
+    assert!((s.spot_angle_attenuation - 3.0).abs() < 1e-5);
+    // Finish the tween before starting the animation.
+    steps(&mut tree, 0.5, 1);
+
+    let animation = Animation::new(1.0)
+        .value_track(
+            "Omni:light_color",
+            [(0.0, Color::BLACK), (1.0, Color::WHITE)],
+        )
+        .value_track("Omni:omni_range", [(0.0, 2.0), (1.0, 10.0)])
+        .value_track("Spot:spot_range", [(0.0, 4.0), (1.0, 12.0)])
+        .value_track("Spot:spot_attenuation", [(0.0, 0.0), (1.0, 2.0)])
+        .value_track("Spot:spot_angle", [(0.0, 20.0), (1.0, 60.0)]);
+    play(&mut tree, animation);
+    steps(&mut tree, 0.5, 1);
+    let o = tree.omni_light_3d(omni).unwrap();
+    assert!((o.light_color.r - 0.5).abs() < 1e-5 && (o.omni_range - 6.0).abs() < 1e-5);
+    let s = tree.spot_light_3d(spot).unwrap();
+    assert!((s.spot_range - 8.0).abs() < 1e-5);
+    assert!((s.spot_attenuation - 1.0).abs() < 1e-5);
+    assert!((s.spot_angle - 40.0).abs() < 1e-5);
+}

@@ -500,13 +500,54 @@ fn versions_of_files() {
     assert_eq!(scene.root().desc().format, Some(9));
 
     for text in [
-        "(format: 4, name: \"A\")",
-        "(format: 4, name: \"A\", gravity: 1)",
+        "(format: 5, name: \"A\")",
+        "(format: 5, name: \"A\", gravity: 1)",
     ] {
         let error = from_text(text).err().expect("it is newer");
-        let says = "this scene has format 4; this version of RGE reads up to 3";
+        let says = "this scene has format 5; this version of RGE reads up to 4";
         assert!(error.contains(says), "{error}");
     }
+}
+
+#[test]
+fn lamps_and_shiny_materials_raise_format_to_4() {
+    let mut d = from_text(SHARED).expect("a scene");
+    // Editing an old material property keeps format 3.
+    let root = d.scene().root().uid();
+    apply(
+        &mut d,
+        change(root, "resources/wood/albedo_color", Some("\"#112233\"")),
+    );
+    assert_eq!(d.scene().root().desc().format, Some(3));
+    // Editing a new material property raises format to 4.
+    apply(&mut d, change(root, "resources/wood/metallic", Some("0.8")));
+    assert_eq!(d.scene().root().desc().format, Some(4));
+    check(&d);
+
+    // Inline material property raises format to 4 too.
+    let mut d = from_text(SHARED).expect("a scene");
+    set(&mut d, "C", "properties/mesh/material/roughness", "0.2");
+    assert_eq!(d.scene().root().desc().format, Some(4));
+    check(&d);
+
+    // Adding a lamp raises format to 4; setting light_specular on a sun does too.
+    for kind in ["OmniLight3D", "SpotLight3D"] {
+        let mut d = from_text(SHARED).expect("a scene");
+        add(
+            &mut d,
+            "Room",
+            &format!("(name: \"Lamp\", type: \"{kind}\")"),
+        );
+        assert_eq!(d.scene().root().desc().format, Some(4));
+        check(&d);
+    }
+    let mut d =
+        from_text("(format: 3, name: \"A\", type: \"DirectionalLight3D\")").expect("a scene");
+    set(&mut d, "A", "properties/light_energy", "2");
+    assert_eq!(d.scene().root().desc().format, Some(3));
+    set(&mut d, "A", "properties/light_specular", "0.5");
+    assert_eq!(d.scene().root().desc().format, Some(4));
+    check(&d);
 }
 
 #[test]
