@@ -484,27 +484,27 @@ fn what_is_unknown_may_be_newer() {
 
 #[test]
 fn newer_files_are_refused() {
-    let says = "this scene has format 4; this version of RGE reads up to 3";
+    let says = "this scene has format 5; this version of RGE reads up to 4";
     for text in [
-        "(format: 4, name: \"A\")",
-        "(format: 4, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
-        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(4))",
+        "(format: 5, name: \"A\")",
+        "(format: 5, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
+        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(5))",
     ] {
         let message = error(text);
         assert!(message.contains(says), "{message}");
     }
     // Known fields with new values.
-    assert!(error("(format: 4, name: \"A\", position: (1, 2, 3))").contains(says));
+    assert!(error("(format: 5, name: \"A\", position: (1, 2, 3))").contains(says));
     // In the root alone. What else is wrong is said of files that are not newer.
-    let child = parse("(name: \"A\", children: [(name: \"B\", format: 4)])");
+    let child = parse("(name: \"A\", children: [(name: \"B\", format: 5)])");
     load(&child);
-    for text in ["(format: 3, gravity: 3)", "(gravity: 3)", "(format: 2"] {
+    for text in ["(format: 4, gravity: 3)", "(gravity: 3)", "(format: 2"] {
         assert!(!error(text).contains("this scene has"), "{text}");
     }
 
     let dir = std::env::temp_dir().join(format!("rge_newer_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("new.ron"), "(format: 4, name: \"N\", odd: 1)").unwrap();
+    std::fs::write(dir.join("new.ron"), "(format: 5, name: \"N\", odd: 1)").unwrap();
     let scene = PackedScene::parse(
         "(name: \"A\", children: [(name: \"B\", instance: \"new.ron\")])",
         &dir,
@@ -537,7 +537,11 @@ fn scenes_get_the_format_they_need() {
     let since = node_types_3d()
         .iter()
         .flat_map(|t| t.properties.iter().map(|p| p.since).chain([t.since]))
-        .chain(resource_types_3d().iter().map(|t| t.since))
+        .chain(
+            resource_types_3d()
+                .iter()
+                .flat_map(|t| t.properties.iter().map(|p| p.since).chain([t.since])),
+        )
         .max()
         .unwrap();
     parse(&format!("(format: {since})"));
@@ -1132,6 +1136,165 @@ fn scenes_with_meshes_need_format_3() {
     assert!(text.starts_with("(\n    format: 2,\n    name:"), "{text}");
     let same = PackedScene::parse(&text, scenes()).unwrap();
     assert_eq!(same.to_ron().unwrap(), text);
+}
+
+#[test]
+fn scenes_with_lamps_or_shiny_materials_need_format_4() {
+    let format = |text: &str| parse(&parse(text).to_ron().unwrap()).root.format;
+    for (text, expected) in [
+        ("(type: \"OmniLight3D\")", Some(4)),
+        ("(type: \"SpotLight3D\")", Some(4)),
+        ("(children: [(type: \"OmniLight3D\")])", Some(4)),
+        (
+            "(type: \"DirectionalLight3D\", properties: {\"light_specular\": 0.5})",
+            Some(4),
+        ),
+        (
+            "(type: \"DirectionalLight3D\", properties: {\"light_energy\": 2})",
+            Some(3),
+        ),
+        (
+            "(instance: \"b.ron\", properties: {\"light_specular\": 0.5})",
+            Some(4),
+        ),
+        (
+            "(instance: \"b.ron\", properties: {\"omni_range\": 10})",
+            Some(4),
+        ),
+        (
+            "(instance: \"b.ron\", properties: {\"spot_angle\": 30})",
+            Some(4),
+        ),
+        (
+            "(instance: \"b.ron\", properties: {\"light_color\": \"#ffffff\"})",
+            Some(3),
+        ),
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"metallic\": 1}})",
+            Some(4),
+        ),
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"metallic_specular\": 0.2}})",
+            Some(4),
+        ),
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"roughness\": 0.3}})",
+            Some(4),
+        ),
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"emission_enabled\": true}})",
+            Some(4),
+        ),
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"emission\": \"#ff0000\"}})",
+            Some(4),
+        ),
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"emission_energy_multiplier\": 2}})",
+            Some(4),
+        ),
+        (
+            "(resources: {\"c\": {\"type\": \"BoxMesh\", \"material\": \
+             {\"type\": \"StandardMaterial3D\", \"metallic\": 0.5}}})",
+            Some(4),
+        ),
+        (
+            "(type: \"MeshInstance3D\", properties: {\"material_override\": \
+             {\"type\": \"StandardMaterial3D\", \"roughness\": 0.2}})",
+            Some(4),
+        ),
+        (
+            "(type: \"MeshInstance3D\", properties: {\"mesh\": {\"type\": \"BoxMesh\", \
+             \"material\": {\"type\": \"StandardMaterial3D\", \"emission_enabled\": true}}})",
+            Some(4),
+        ),
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"albedo_color\": \"#ff0000\"}})",
+            Some(3),
+        ),
+        (
+            "(type: \"MeshInstance3D\", properties: {\"material_override\": \
+             {\"type\": \"StandardMaterial3D\", \"albedo_color\": \"#ff0000\"}})",
+            Some(3),
+        ),
+        (
+            "(children: [(name: \"Sun\", type: \"DirectionalLight3D\"), (type: \"AnimationPlayer\", \
+             library: {\"a\": (length: 1, tracks: [(path: \"Sun:light_specular\", \
+             keys: [(0, 0), (1, 1)])])})])",
+            Some(4),
+        ),
+        (
+            "(children: [(name: \"Sun\", type: \"DirectionalLight3D\"), (type: \"AnimationPlayer\", \
+             library: {\"a\": (length: 1, tracks: [(path: \"Sun:light_energy\", \
+             keys: [(0, 0), (1, 1)])])})])",
+            Some(3),
+        ),
+        // Not a mesh or material.
+        (
+            "(type: \"Node3D\", properties: {\"custom\": {\"a\": 1}})",
+            Some(2),
+        ),
+    ] {
+        assert_eq!(format(text), expected, "{text}");
+    }
+    // A format-3 scene without any of the new properties stays format 3 byte for byte.
+    let folder = Folder::new("format3");
+    let parsed = folder.parse(ROOM);
+    let (tree, id) = load(&parsed);
+    let packed = PackedScene::pack(&tree, id, &folder.0).unwrap();
+    let saved = packed.to_ron().unwrap();
+    assert!(saved.starts_with("(\n    format: 3,\n"), "{saved}");
+    assert_eq!(folder.parse(&saved).to_ron().unwrap(), saved);
+}
+
+#[test]
+fn every_property_of_a_lamp_is_saved() {
+    for type_name in ["DirectionalLight3D", "OmniLight3D", "SpotLight3D"] {
+        let t = node_type_3d(type_name).unwrap();
+        let plain = load(&parse(&format!("(type: \"{type_name}\")")));
+        let read_kind = |(tree, id): &(SceneTree, NodeId)| tree.node(*id).unwrap().kind.clone();
+        let plain_kind = read_kind(&plain);
+        for p in t
+            .properties
+            .iter()
+            .filter(|p| p.in_files && p.section != "Transform")
+        {
+            let other: Vec<String> = match p.kind {
+                Property3DKind::Float { min, max, .. } => vec![min.to_string(), max.to_string()],
+                Property3DKind::Color => vec!["(0.45, 0.1, 0.9)".into()],
+                other => panic!("{other:?} is not tested"),
+            };
+            for value in other.iter().map(|v| &**v).chain([p.default]) {
+                let text = format!(
+                    "(type: \"{type_name}\", properties: {{\"{}\": {value}}})",
+                    p.name
+                );
+                let (tree, id) = load(&parse(&text));
+                let loaded = read_kind(&(tree, id));
+                let is_default = loaded == plain_kind;
+                let is_same = match (value.parse::<f32>(), p.default.parse::<f32>()) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => value == p.default,
+                };
+                assert_eq!(is_default, is_same, "{type_name} {}: {value}", p.name);
+                let (tree, id) = load(&parse(&text));
+                let saved = PackedScene::pack(&tree, id, "").unwrap().to_ron().unwrap();
+                assert_eq!(saved.contains(p.name), !is_default, "{saved}");
+                let expected_format = if is_default {
+                    t.since
+                } else {
+                    t.since.max(p.since)
+                };
+                assert!(
+                    saved.contains(&format!("format: {expected_format}")),
+                    "{type_name} {}: {saved}",
+                    p.name
+                );
+                let again = load(&parse(&saved));
+                assert_eq!(read_kind(&again), loaded, "{saved}");
+            }
+        }
+    }
 }
 
 #[test]

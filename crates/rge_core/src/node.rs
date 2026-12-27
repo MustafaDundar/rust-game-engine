@@ -265,6 +265,10 @@ pub enum NodeKind {
     MeshInstance3D(crate::MeshInstance3D),
     /// The sun of the 3D world: it shines along its -Z.
     DirectionalLight3D(crate::DirectionalLight3D),
+    /// A lamp in the 3D world that shines to all sides.
+    OmniLight3D(crate::OmniLight3D),
+    /// A lamp in the 3D world that shines in a cone along its -Z.
+    SpotLight3D(crate::SpotLight3D),
     /// The background of the 3D world, and light from all sides. The first
     /// visible one in tree order counts. It has no place: 3D children start at
     /// the origin.
@@ -491,7 +495,9 @@ impl NodeKind {
             NodeKind::Node3D
             | NodeKind::Camera3D(_)
             | NodeKind::MeshInstance3D(_)
-            | NodeKind::DirectionalLight3D(_) => Space::World3D,
+            | NodeKind::DirectionalLight3D(_)
+            | NodeKind::OmniLight3D(_)
+            | NodeKind::SpotLight3D(_) => Space::World3D,
         }
     }
 
@@ -521,6 +527,8 @@ impl NodeKind {
             NodeKind::Camera3D(_) => "Camera3D",
             NodeKind::MeshInstance3D(_) => "MeshInstance3D",
             NodeKind::DirectionalLight3D(_) => "DirectionalLight3D",
+            NodeKind::OmniLight3D(_) => "OmniLight3D",
+            NodeKind::SpotLight3D(_) => "SpotLight3D",
             NodeKind::WorldEnvironment(_) => "WorldEnvironment",
             NodeKind::Sprite2D { .. } => "Sprite2D",
             NodeKind::ColorRect { .. } => "ColorRect",
@@ -856,6 +864,16 @@ impl Node {
     /// The sun of the 3D world.
     pub fn directional_light_3d(name: impl Into<String>, light: crate::DirectionalLight3D) -> Self {
         Self::new(name, NodeKind::DirectionalLight3D(light))
+    }
+
+    /// A lamp in the 3D world that shines to all sides.
+    pub fn omni_light_3d(name: impl Into<String>, light: crate::OmniLight3D) -> Self {
+        Self::new(name, NodeKind::OmniLight3D(light))
+    }
+
+    /// A lamp in the 3D world that shines in a cone along its -Z.
+    pub fn spot_light_3d(name: impl Into<String>, light: crate::SpotLight3D) -> Self {
+        Self::new(name, NodeKind::SpotLight3D(light))
     }
 
     /// The background of the 3D world, and light from all sides.

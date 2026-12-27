@@ -1781,20 +1781,46 @@ impl NodeDesc {
             let since = known.filter_map(|t| t.property(name)).map(|p| p.since);
             since.min().unwrap_or(2)
         });
-        let resources = self.resources.values().map(|desc| {
-            let of_type = |t: &&ResourceType3D| {
-                matches!(desc.get("type"), Some(PropertyValue::Str(name)) if t.name == name)
-            };
-            let known = resource_types_3d().iter().find(of_type);
-            let since = |t: &'static ResourceType3D| {
-                let properties = desc.keys().filter_map(|name| t.property(name));
-                properties.map(|p| p.since).chain([t.since]).max()
-            };
-            known.and_then(since).unwrap_or(3)
+        let is_resource = |name: &str| {
+            let mut known = types.iter().filter_map(|t| t.property(name));
+            known.any(|p| matches!(p.kind, crate::Property3DKind::Resource(_)))
+        };
+        let inline = self.properties.iter().filter_map(|(name, v)| match v {
+            PropertyValue::Map(desc) if is_resource(name) => Some(resource_format(desc)),
+            _ => None,
         });
+        // Older versions read animations of what they know in any format.
+        let tracks = self.library.values().flat_map(|a| &a.tracks);
+        let animated = tracks.filter_map(|t| {
+            let path = crate::animation::split_path(&t.path).1;
+            let name = path.split(':').next()?;
+            let known = types.iter().filter_map(|t| t.property(name));
+            known.map(|p| p.since).min().filter(|since| *since > 3)
+        });
+        let resources = self.resources.values().map(resource_format);
         let below = self.children.iter().filter_map(Self::needed_format);
-        own.chain(properties).chain(resources).chain(below).max()
+        own.chain(properties)
+            .chain(inline)
+            .chain(animated)
+            .chain(resources)
+            .chain(below)
+            .max()
     }
+}
+
+/// The version of the file format that a mesh or material map (and any resource
+/// inside it) needs.
+fn resource_format(desc: &BTreeMap<String, PropertyValue>) -> u32 {
+    let of_type = |t: &&ResourceType3D| matches!(desc.get("type"), Some(PropertyValue::Str(name)) if t.name == name);
+    let own = resource_types_3d().iter().find(of_type).map_or(3, |t| {
+        let properties = desc.keys().filter_map(|name| t.property(name));
+        properties.map(|p| p.since).fold(t.since, u32::max)
+    });
+    let inner = desc.values().filter_map(|v| match v {
+        PropertyValue::Map(m) => Some(resource_format(m)),
+        _ => None,
+    });
+    inner.fold(own, u32::max)
 }
 
 /// The newest version of the file format that can be read.
@@ -2643,6 +2669,8 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
         "Camera3D" => NodeKind::Camera3D(crate::Camera3D::default()),
         "MeshInstance3D" => NodeKind::MeshInstance3D(crate::MeshInstance3D::default()),
         "DirectionalLight3D" => NodeKind::DirectionalLight3D(crate::DirectionalLight3D::default()),
+        "OmniLight3D" => NodeKind::OmniLight3D(crate::OmniLight3D::default()),
+        "SpotLight3D" => NodeKind::SpotLight3D(crate::SpotLight3D::default()),
         "WorldEnvironment" => NodeKind::WorldEnvironment(Box::default()),
         "Sprite2D" => {
             let tex = texture(&d.texture)?.unwrap_or(TextureId::WHITE);
@@ -3719,6 +3747,8 @@ fn describe(
         | NodeKind::Camera3D(_)
         | NodeKind::MeshInstance3D(_)
         | NodeKind::DirectionalLight3D(_)
+        | NodeKind::OmniLight3D(_)
+        | NodeKind::SpotLight3D(_)
         | NodeKind::WorldEnvironment(_) => {}
         NodeKind::Sprite2D {
             texture,

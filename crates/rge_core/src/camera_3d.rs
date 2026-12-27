@@ -239,6 +239,56 @@ impl CameraView3D {
         -self.to_camera(world).z < self.camera.near
     }
 
+    /// Where the eye stands in the world.
+    pub(crate) fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    /// Whether a sphere of `radius` around `center` can touch the view.
+    /// Conservative: also `true` for some spheres that are just outside, near
+    /// an edge or corner.
+    pub(crate) fn sees_sphere(&self, center: Vec3, radius: f32) -> bool {
+        if !self.position.is_finite() || !center.is_finite() || !radius.is_finite() {
+            return true;
+        }
+        let delta = center.as_dvec3() - self.position.as_dvec3();
+        let p = glam::DVec3::new(
+            self.axes.x_axis.as_dvec3().dot(delta),
+            self.axes.y_axis.as_dvec3().dot(delta),
+            self.axes.z_axis.as_dvec3().dot(delta),
+        );
+        let depth = -p.z;
+        let r = f64::from(radius.max(0.0));
+        // Room for float rounding in the view and projection matrices far from
+        // the origin.
+        let world = center
+            .abs()
+            .max_element()
+            .max(self.position.abs().max_element());
+        let margin = r + (f64::from(world) + r) * (16.0 * f64::from(f32::EPSILON));
+        let (near, far) = (f64::from(self.camera.near), f64::from(self.camera.far));
+        // The depths of the picture are floats too: in the distance they are
+        // coarse, and what is a bit beyond `far` can still be seen.
+        let coarse = match self.camera.projection {
+            Projection::Perspective => depth * depth / near,
+            Projection::Orthogonal => depth.abs() + far,
+        };
+        let beyond = margin + coarse * (4.0 * f64::from(f32::EPSILON));
+        if depth < near - margin || depth > far + beyond {
+            return false;
+        }
+        let half = self.half();
+        let (hx, hy) = (f64::from(half.x), f64::from(half.y));
+        match self.camera.projection {
+            Projection::Orthogonal => p.x.abs() <= hx + margin && p.y.abs() <= hy + margin,
+            Projection::Perspective => {
+                let nx = (1.0 + hx * hx).sqrt();
+                let ny = (1.0 + hy * hy).sqrt();
+                p.x.abs() - hx * depth <= margin * nx && p.y.abs() - hy * depth <= margin * ny
+            }
+        }
+    }
+
     /// From the world to the space of the camera: x to the right, y up, and the
     /// camera looks along -Z.
     pub fn view_matrix(&self) -> Mat4 {

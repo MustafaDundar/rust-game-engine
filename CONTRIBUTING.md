@@ -35,6 +35,15 @@ cargo test --workspace
   ```bash
   RGE_UPDATE_GOLDENS=1 cargo test -p rge --test golden
   ```
+
+  On a Mac, `brew install mesa vulkan-loader` has the driver too, and a feature makes wgpu look for
+  it. `lights` differs a bit there; the PNGs are those of Linux, so do not update that one:
+
+  ```bash
+  DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib \
+    VK_DRIVER_FILES=/opt/homebrew/share/vulkan/icd.d/lvp_icd.aarch64.json \
+    cargo test -p rge -p rge_render --features rge_render/vulkan-on-mac
+  ```
 - The 3D scenes among them (`scenes_3d.rs`) are drawn in Chrome with WebGL2 too, and compared with the
   same PNGs. CI does this, or you, with Node 22, Chrome and `wasm-bindgen`:
 

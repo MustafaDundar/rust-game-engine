@@ -28,6 +28,8 @@ pub struct DirectionalLight3D {
     pub light_color: Color,
     /// With 1, a white surface that faces the light has the color of the light.
     pub light_energy: f32,
+    /// How strong its reflection on shiny surfaces is, 0 for none.
+    pub light_specular: f32,
 }
 
 impl Default for DirectionalLight3D {
@@ -35,6 +37,70 @@ impl Default for DirectionalLight3D {
         Self {
             light_color: Color::WHITE,
             light_energy: 1.0,
+            light_specular: 1.0,
+        }
+    }
+}
+
+/// Settings of a [`NodeKind::OmniLight3D`], a lamp that shines to all sides from
+/// where it stands. Defaults match Godot. Only its place counts, not its scale.
+///
+/// Later versions add fields: end with `..Default::default()`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OmniLight3D {
+    pub light_color: Color,
+    pub light_energy: f32,
+    /// How strong its reflection on shiny surfaces is, 0 for none.
+    pub light_specular: f32,
+    /// In meters. Nothing farther away gets light.
+    pub omni_range: f32,
+    /// How fast the light gets weaker on its way: the power of the distance. 2 is
+    /// as in nature, 0 stays bright until shortly before the end.
+    pub omni_attenuation: f32,
+}
+
+impl Default for OmniLight3D {
+    fn default() -> Self {
+        Self {
+            light_color: Color::WHITE,
+            light_energy: 1.0,
+            light_specular: 0.5,
+            omni_range: 5.0,
+            omni_attenuation: 1.0,
+        }
+    }
+}
+
+/// Settings of a [`NodeKind::SpotLight3D`], a lamp that shines in a cone along
+/// its -Z. Defaults match Godot. Its scale does not count.
+///
+/// Later versions add fields: end with `..Default::default()`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpotLight3D {
+    pub light_color: Color,
+    pub light_energy: f32,
+    /// How strong its reflection on shiny surfaces is, 0 for none.
+    pub light_specular: f32,
+    /// In meters. Nothing farther away gets light.
+    pub spot_range: f32,
+    /// As [`OmniLight3D::omni_attenuation`].
+    pub spot_attenuation: f32,
+    /// From the middle of the cone to its side, in degrees.
+    pub spot_angle: f32,
+    /// How soft the side of the cone is: more is harder.
+    pub spot_angle_attenuation: f32,
+}
+
+impl Default for SpotLight3D {
+    fn default() -> Self {
+        Self {
+            light_color: Color::WHITE,
+            light_energy: 1.0,
+            light_specular: 0.5,
+            spot_range: 5.0,
+            spot_attenuation: 1.0,
+            spot_angle: 45.0,
+            spot_angle_attenuation: 1.0,
         }
     }
 }
@@ -158,6 +224,38 @@ impl SceneTree {
     pub fn directional_light_3d_mut(&mut self, id: NodeId) -> Option<&mut DirectionalLight3D> {
         match &mut self.untouched_mut(id)?.kind {
             NodeKind::DirectionalLight3D(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// The settings of an `OmniLight3D`.
+    pub fn omni_light_3d(&self, id: NodeId) -> Option<&OmniLight3D> {
+        match &self.node(id)?.kind {
+            NodeKind::OmniLight3D(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// Like [`Self::omni_light_3d`], to change them.
+    pub fn omni_light_3d_mut(&mut self, id: NodeId) -> Option<&mut OmniLight3D> {
+        match &mut self.untouched_mut(id)?.kind {
+            NodeKind::OmniLight3D(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// The settings of a `SpotLight3D`.
+    pub fn spot_light_3d(&self, id: NodeId) -> Option<&SpotLight3D> {
+        match &self.node(id)?.kind {
+            NodeKind::SpotLight3D(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// Like [`Self::spot_light_3d`], to change them.
+    pub fn spot_light_3d_mut(&mut self, id: NodeId) -> Option<&mut SpotLight3D> {
+        match &mut self.untouched_mut(id)?.kind {
+            NodeKind::SpotLight3D(l) => Some(l),
             _ => None,
         }
     }

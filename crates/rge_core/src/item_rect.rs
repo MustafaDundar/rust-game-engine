@@ -104,6 +104,8 @@ impl SceneTree {
             | NodeKind::Camera3D(_)
             | NodeKind::MeshInstance3D(_)
             | NodeKind::DirectionalLight3D(_)
+            | NodeKind::OmniLight3D(_)
+            | NodeKind::SpotLight3D(_)
             | NodeKind::WorldEnvironment(_)
             | NodeKind::Camera2D(_)
             | NodeKind::AnimationPlayer(_)

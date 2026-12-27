@@ -12,6 +12,8 @@ fn add(tree: &mut SceneTree, type_name: &str) -> NodeId {
         "Camera3D" => NodeKind::Camera3D(Camera3D::default()),
         "MeshInstance3D" => NodeKind::MeshInstance3D(MeshInstance3D::default()),
         "DirectionalLight3D" => NodeKind::DirectionalLight3D(DirectionalLight3D::default()),
+        "OmniLight3D" => NodeKind::OmniLight3D(OmniLight3D::default()),
+        "SpotLight3D" => NodeKind::SpotLight3D(SpotLight3D::default()),
         "WorldEnvironment" => NodeKind::WorldEnvironment(Box::default()),
         other => panic!("{other} is not tested"),
     };
@@ -235,4 +237,109 @@ fn types_of_resources_are_listed() {
     }
     assert!(resource_type_3d("ArrayMesh").is_none());
     assert!(node_type_3d("BoxMesh").is_none());
+}
+
+#[test]
+fn lamps_and_materials_have_godot_sections_and_script_access() {
+    let sections = |props: &[Property3D]| {
+        let mut out = Vec::new();
+        for p in props {
+            if out.last() != Some(&p.section) {
+                out.push(p.section);
+            }
+        }
+        out
+    };
+    assert_eq!(
+        sections(node_type_3d("DirectionalLight3D").unwrap().properties),
+        ["Transform", "Light"]
+    );
+    assert_eq!(
+        sections(node_type_3d("OmniLight3D").unwrap().properties),
+        ["Transform", "Light", "Omni"]
+    );
+    assert_eq!(
+        sections(node_type_3d("SpotLight3D").unwrap().properties),
+        ["Transform", "Light", "Spot"]
+    );
+    assert_eq!(
+        sections(resource_type_3d("StandardMaterial3D").unwrap().properties),
+        [
+            "Albedo",
+            "Metallic",
+            "Roughness",
+            "Emission",
+            "Shading",
+            "Transparency",
+            "Sampling",
+            "UV1",
+            "Vertex Color",
+        ]
+    );
+
+    let mut tree = SceneTree::new();
+    let sun = add(&mut tree, "DirectionalLight3D");
+    assert!(tree.set_property_3d(sun, "light_specular", 0.25));
+    assert_eq!(tree.directional_light_3d(sun).unwrap().light_specular, 0.25);
+    assert!(!tree.set_property_3d(sun, "omni_range", 10.0));
+    assert!(!tree.set_property_3d(sun, "spot_angle", 30.0));
+
+    struct LampScript;
+    impl Script for LampScript {
+        fn ready(&mut self, ctx: &mut Ctx) {
+            assert!(ctx.tree.set_property_3d(ctx.id, "light_color", "#ff8000"));
+            assert!(ctx.tree.set_property_3d(ctx.id, "light_energy", 2.5));
+            assert!(ctx.tree.set_property_3d(ctx.id, "light_specular", 0.75));
+            if ctx.tree.omni_light_3d(ctx.id).is_some() {
+                assert!(ctx.tree.set_property_3d(ctx.id, "omni_range", 12.0));
+                assert!(ctx.tree.set_property_3d(ctx.id, "omni_attenuation", 2.0));
+                assert!(!ctx.tree.set_property_3d(ctx.id, "spot_angle", 30.0));
+            } else {
+                assert!(ctx.tree.set_property_3d(ctx.id, "spot_range", 15.0));
+                assert!(ctx.tree.set_property_3d(ctx.id, "spot_attenuation", 1.5));
+                assert!(ctx.tree.set_property_3d(ctx.id, "spot_angle", 30.0));
+                assert!(
+                    ctx.tree
+                        .set_property_3d(ctx.id, "spot_angle_attenuation", 2.5)
+                );
+                assert!(!ctx.tree.set_property_3d(ctx.id, "omni_range", 10.0));
+            }
+        }
+    }
+
+    let omni = tree.add_child(
+        tree.root(),
+        Node::omni_light_3d("Omni", OmniLight3D::default()).with_script(LampScript),
+    );
+    let spot = tree.add_child(
+        tree.root(),
+        Node::spot_light_3d("Spot", SpotLight3D::default()).with_script(LampScript),
+    );
+    tree.flush_ready();
+    assert_eq!(
+        *tree.omni_light_3d(omni).unwrap(),
+        OmniLight3D {
+            light_color: Color::hex(0xff8000),
+            light_energy: 2.5,
+            light_specular: 0.75,
+            omni_range: 12.0,
+            omni_attenuation: 2.0,
+        }
+    );
+    assert_eq!(
+        *tree.spot_light_3d(spot).unwrap(),
+        SpotLight3D {
+            light_color: Color::hex(0xff8000),
+            light_energy: 2.5,
+            light_specular: 0.75,
+            spot_range: 15.0,
+            spot_attenuation: 1.5,
+            spot_angle: 30.0,
+            spot_angle_attenuation: 2.5,
+        }
+    );
+    assert_eq!(tree.property_3d(omni, "omni_range"), Some(12.0_f32.into()));
+    assert_eq!(tree.property_3d(spot, "spot_angle"), Some(30.0_f32.into()));
+    assert_eq!(tree.property_3d(omni, "spot_angle"), None);
+    assert_eq!(tree.property_3d(spot, "omni_range"), None);
 }

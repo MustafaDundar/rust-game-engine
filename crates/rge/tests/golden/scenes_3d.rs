@@ -23,7 +23,7 @@ pub struct Scene3D {
 }
 
 /// All of them. `tools/web_golden.mjs` finds their names here.
-pub const SCENES: [Scene3D; 6] = [
+pub const SCENES: [Scene3D; 7] = [
     Scene3D {
         name: "solids_3d",
         config: plain,
@@ -58,6 +58,12 @@ pub const SCENES: [Scene3D; 6] = [
         name: "bright_3d",
         config: plain,
         setup: bright,
+        size: (480, 320),
+    },
+    Scene3D {
+        name: "lamps_3d",
+        config: plain,
+        setup: lamps,
         size: (480, 320),
     },
 ];
@@ -100,6 +106,7 @@ fn sun(degrees: Vec3, color: u32, energy: f32) -> Node {
     let light = DirectionalLight3D {
         light_color: Color::hex(color),
         light_energy: energy,
+        ..Default::default()
     };
     Node::directional_light_3d("Sun", light).with_rotation_degrees_3d(degrees)
 }
@@ -612,4 +619,72 @@ fn bright(tree: &mut SceneTree) {
         tree.add_child(root, boxes);
         tree.add_child(root, balls);
     }
+}
+
+/// Blue plastic and copper, from dull to polished. A warm bulb lights the
+/// left end and a blue spot falls on the floor to the right.
+fn lamps(tree: &mut SceneTree) {
+    camera(tree, 36.0, vec3(0.0, 5.6, 7.2), vec3(0.0, 0.35, 0.0));
+    let root = tree.root();
+    tree.add_child(root, environment(0x202632, 0x65728a));
+    tree.add_child(root, sun(vec3(-48.0, 24.0, 0.0), 0xfff5eb, 0.58));
+    let slate = tree.materials_3d.add(colored(0x858795));
+    let floor = tree.meshes.add(PlaneMesh {
+        size: vec2(16.0, 12.0),
+        material: slate,
+        ..Default::default()
+    });
+    tree.add_child(root, Node::mesh_instance_3d("Floor", floor));
+
+    let ball = tree.meshes.add(SphereMesh::default());
+    for (row, metallic, color, z) in [
+        ("Plastic", 0.0, 0x367db6, -1.05),
+        ("Copper", 1.0, 0xe59868, 1.05),
+    ] {
+        for (i, roughness) in [1.0, 0.8, 0.6, 0.44].into_iter().enumerate() {
+            let material = tree.materials_3d.add(StandardMaterial3D {
+                metallic,
+                roughness,
+                ..colored(color)
+            });
+            let x = (i as f32 - 1.5) * 1.15;
+            let node = Node::mesh_instance_3d(format!("{row}{i}"), ball)
+                .with_material_override(material)
+                .with_position_3d(vec3(x, 0.5, z));
+            tree.add_child(root, node);
+        }
+    }
+
+    let bulb = tree.materials_3d.add(StandardMaterial3D {
+        emission_enabled: true,
+        emission: Color::hex(0xffcf83),
+        metallic_specular: 0.0,
+        ..colored(0x000000)
+    });
+    let warm = OmniLight3D {
+        light_color: Color::hex(0xff793b),
+        light_energy: 2.5,
+        omni_range: 4.8,
+        ..Default::default()
+    };
+    let glow = Node::mesh_instance_3d("Bulb", ball)
+        .with_material_override(bulb)
+        .with_scale_3d(Vec3::splat(0.58));
+    let lamp = Node::omni_light_3d("Warm", warm)
+        .with_position_3d(vec3(-2.95, 1.25, 0.3))
+        .with_child(glow);
+    tree.add_child(root, lamp);
+
+    let cool = SpotLight3D {
+        light_color: Color::hex(0x48baff),
+        light_energy: 6.0,
+        spot_range: 5.0,
+        spot_angle: 26.0,
+        spot_angle_attenuation: 0.5,
+        ..Default::default()
+    };
+    let spot = Node::spot_light_3d("Cool", cool)
+        .with_position_3d(vec3(2.65, 2.8, 0.3))
+        .with_rotation_degrees_3d(vec3(-90.0, 0.0, 0.0));
+    tree.add_child(root, spot);
 }

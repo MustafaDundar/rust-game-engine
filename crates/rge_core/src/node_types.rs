@@ -1610,6 +1610,20 @@ const TYPES: &[NodeTypeInfo] = &[
     ),
     info(
         "3D",
+        "OmniLight3D",
+        "A lamp: shines to all sides from where it stands",
+        "",
+        &[VISIBILITY_3D, NODE],
+    ),
+    info(
+        "3D",
+        "SpotLight3D",
+        "A spotlight: shines in a cone along its -Z",
+        "",
+        &[VISIBILITY_3D, NODE],
+    ),
+    info(
+        "3D",
         "WorldEnvironment",
         "The background of the 3D world and the light from all sides",
         "",

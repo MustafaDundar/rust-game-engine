@@ -263,6 +263,24 @@ const MIPMAPS_3D: Golden = still(&scenes_3d::SCENES[4]);
 /// Light brighter than white, tonemapped.
 const BRIGHT_3D: Golden = still(&scenes_3d::SCENES[5]);
 
+/// Two rows of balls between an omni light and a spot.
+const LAMPS_3D: Golden = still(&scenes_3d::SCENES[6]);
+
+#[test]
+fn both_lamps_and_all_balls_are_in_view() {
+    let scene = play(&LAMPS_3D).0.scene_3d.unwrap();
+    let mut batches = rge::Batches3D::default();
+    scene.world.batches(&scene.camera.frustum(), &mut batches);
+    assert_eq!(batches.instances.len(), 10);
+    assert_eq!(scene.lights.len(), 2);
+    assert_eq!(scene.lights.iter().filter(|l| l.cone.is_some()).count(), 1);
+}
+
+#[test]
+fn lamps_3d() {
+    check(&LAMPS_3D);
+}
+
 #[test]
 fn solids_3d() {
     check(&SOLIDS_3D);
@@ -548,7 +566,7 @@ fn small_changes_are_noticed() {
         let scene = list.scene_3d.as_mut().expect("has a Camera3D");
         scene.sun.as_mut().expect("has a sun")
     }
-    let changes: [(&Golden, &str, Change); 30] = [
+    let changes: [(&Golden, &str, Change); 35] = [
         (&UI, "text one pixel to the right", |list| {
             for i in &mut list.items {
                 // Glyphs: textured quads of the font atlas.
@@ -733,6 +751,44 @@ fn small_changes_are_noticed() {
                 for (version, material) in world.materials.values_mut() {
                     *version += 1;
                     material.texture_filter = TextureFilter3D::LinearWithMipmaps;
+                }
+            });
+        }),
+        (&LAMPS_3D, "the bulb 20% dimmer", |list| {
+            let scene = list.scene_3d.as_mut().expect("has a camera");
+            scene
+                .lights
+                .iter_mut()
+                .find(|l| l.cone.is_none())
+                .unwrap()
+                .light *= 0.8;
+        }),
+        (&LAMPS_3D, "a narrower spot", |list| {
+            let scene = list.scene_3d.as_mut().expect("has a camera");
+            let cone = scene.lights.iter_mut().find_map(|l| l.cone.as_mut());
+            cone.expect("has a spot").angle_cos = 22_f32.to_radians().cos();
+        }),
+        (&LAMPS_3D, "less polished", |list| {
+            world(list, |world, _| {
+                for (version, m) in world.materials.values_mut() {
+                    *version += 1;
+                    m.roughness = (m.roughness + 0.1).min(1.0);
+                }
+            });
+        }),
+        (&LAMPS_3D, "less metal", |list| {
+            world(list, |world, _| {
+                for (version, m) in world.materials.values_mut() {
+                    *version += 1;
+                    m.metallic *= 0.8;
+                }
+            });
+        }),
+        (&LAMPS_3D, "no emission", |list| {
+            world(list, |world, _| {
+                for (version, m) in world.materials.values_mut() {
+                    *version += 1;
+                    m.emission_enabled = false;
                 }
             });
         }),

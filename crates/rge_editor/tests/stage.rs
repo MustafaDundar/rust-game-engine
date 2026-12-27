@@ -62,10 +62,12 @@ fn drawn(stage: &mut Stage) -> String {
 /// It is a canvas: what a camera sees in 3D would only hide behind it.
 #[test]
 fn nothing_3d_is_drawn() {
-    let text = r#"(format: 3, name: "World", type: "Node3D", children: [
+    let text = r#"(format: 4, name: "World", type: "Node3D", children: [
         (name: "Eyes", type: "Camera3D"),
         (name: "Crate", type: "MeshInstance3D", properties: {"mesh": {"type": "BoxMesh"}}),
         (name: "Sun", type: "DirectionalLight3D"),
+        (name: "Lamp", type: "OmniLight3D"),
+        (name: "Spot", type: "SpotLight3D"),
         (name: "Sky", type: "WorldEnvironment", properties: {"background_mode": "color"}),
     ])"#;
     let (_, mut stage) = show(text);

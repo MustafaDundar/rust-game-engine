@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# For the tests on a Mac: Vulkan beside Metal, for the software driver of Mesa.
+vulkan-on-mac = ["wgpu/vulkan-portability"]
+
 [dependencies]
 rge_core.workspace = true
 wgpu.workspace = true

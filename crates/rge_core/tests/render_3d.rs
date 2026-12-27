@@ -5,8 +5,8 @@ use std::sync::Arc;
 use rge_core::prelude::*;
 use rge_core::{
     Aabb, Affine3A, AmbientLightSource, BackgroundMode, Batch3D, Batches3D, CameraView3D,
-    CanvasView, Counters, Frustum3D, Particles, RenderScene3D, RenderTonemap, ShadingMode,
-    Transparency,
+    CanvasView, Counters, Frustum3D, MAX_LIGHTS_3D, Particles, RenderScene3D, RenderTonemap,
+    ShadingMode, Transparency,
 };
 
 /// A camera at (0, 0, 10), and nothing to see.
@@ -115,6 +115,7 @@ fn the_first_visible_light_and_environment_count() {
     let light = DirectionalLight3D {
         light_color: Color::rgb(1.0, 0.5, 0.0),
         light_energy: 0.5,
+        ..Default::default()
     };
     // Straight down.
     let sun = Node::directional_light_3d("Sun", light)
@@ -279,6 +280,7 @@ fn light_is_always_a_number() {
     let light = DirectionalLight3D {
         light_color: Color::rgb(f32::NAN, -3.0, f32::INFINITY),
         light_energy: 1.0,
+        ..Default::default()
     };
     let sun = add(&mut tree, Node::directional_light_3d("Sun", light));
     tree.clear_color = Color::rgb(f32::NEG_INFINITY, 1.0, f32::NAN);
@@ -288,9 +290,22 @@ fn light_is_always_a_number() {
     *tree.directional_light_3d_mut(sun).unwrap() = DirectionalLight3D {
         light_color: Color::rgb(f32::MAX, 1.0, 1e9),
         light_energy: f32::MAX,
+        ..Default::default()
     };
     let light = scene(&mut tree).sun.unwrap().light;
     assert!(light.is_finite() && (light * light).is_finite(), "{light}");
+    // Sun specular is cleaned up too.
+    for (specular, expected) in [
+        (0.5, 0.5),
+        (-2.0, 0.0),
+        (1e9, 1e4),
+        (f32::NAN, 0.0),
+        (f32::INFINITY, 0.0),
+        (f32::NEG_INFINITY, 0.0),
+    ] {
+        tree.directional_light_3d_mut(sun).unwrap().light_specular = specular;
+        assert_eq!(scene(&mut tree).sun.unwrap().specular, expected);
+    }
 }
 
 #[test]
@@ -330,6 +345,17 @@ fn numbers_tell_what_changed() {
     // A color changes no order; what decides about it does.
     tree.materials_3d.get_mut(red).unwrap().albedo_color = Color::GREEN;
     assert_eq!(changed(&mut tree), (true, false));
+    tree.materials_3d.get_mut(red).unwrap().metallic = 0.8;
+    tree.materials_3d.get_mut(red).unwrap().roughness = 0.2;
+    tree.materials_3d.get_mut(red).unwrap().metallic_specular = 0.3;
+    assert_eq!(changed(&mut tree), (true, false));
+    tree.materials_3d.get_mut(red).unwrap().emission_enabled = true;
+    tree.materials_3d.get_mut(red).unwrap().emission = Color::RED;
+    assert_eq!(changed(&mut tree), (true, true));
+    tree.materials_3d.get_mut(red).unwrap().emission = Color::GREEN;
+    assert_eq!(changed(&mut tree), (true, false));
+    tree.materials_3d.get_mut(red).unwrap().emission_enabled = false;
+    assert_eq!(changed(&mut tree), (true, true));
     tree.materials_3d.get_mut(red).unwrap().cull_mode = CullMode3D::Front;
     assert_eq!(changed(&mut tree), (true, true));
     tree.materials_3d.get_mut(red).unwrap().shading_mode = ShadingMode::Unshaded;
@@ -1186,15 +1212,27 @@ fn settings_are_those_of_the_right_kind() {
         &mut tree,
         Node::directional_light_3d("Sun", DirectionalLight3D::default()),
     );
+    let omni = add(
+        &mut tree,
+        Node::omni_light_3d("Omni", OmniLight3D::default()),
+    );
+    let spot = add(
+        &mut tree,
+        Node::spot_light_3d("Spot", SpotLight3D::default()),
+    );
     let world = add(
         &mut tree,
         Node::world_environment("World", Environment::default()),
     );
-    for id in [shown, sun, world, tree.root()] {
+    for id in [shown, sun, omni, spot, world, tree.root()] {
         assert_eq!(tree.mesh_instance_3d(id).is_some(), id == shown);
         assert_eq!(tree.mesh_instance_3d_mut(id).is_some(), id == shown);
         assert_eq!(tree.directional_light_3d(id).is_some(), id == sun);
         assert_eq!(tree.directional_light_3d_mut(id).is_some(), id == sun);
+        assert_eq!(tree.omni_light_3d(id).is_some(), id == omni);
+        assert_eq!(tree.omni_light_3d_mut(id).is_some(), id == omni);
+        assert_eq!(tree.spot_light_3d(id).is_some(), id == spot);
+        assert_eq!(tree.spot_light_3d_mut(id).is_some(), id == spot);
         assert_eq!(tree.environment(id).is_some(), id == world);
         assert_eq!(tree.environment_mut(id).is_some(), id == world);
     }
@@ -1203,4 +1241,562 @@ fn settings_are_those_of_the_right_kind() {
     assert_eq!(material.albedo_texture, TextureId::WHITE);
     let world = scene(&mut tree).world;
     assert_eq!(world.instances[0].transform, Affine3A::IDENTITY);
+}
+
+#[test]
+fn lamps_are_gathered_with_their_place_and_cone() {
+    let mut tree = empty();
+    let half_lin = Color::rgb(0.5, 0.5, 0.5).to_linear()[0];
+    let parent = Node::node3d("Parent")
+        .with_position_3d(vec3(1.0, 2.0, 0.0))
+        .with_scale_3d(Vec3::splat(3.0));
+    let parent = add(&mut tree, parent);
+    let omni = Node::omni_light_3d(
+        "Omni",
+        OmniLight3D {
+            light_color: Color::rgb(1.0, 0.5, 0.0),
+            light_energy: 2.0,
+            light_specular: 0.75,
+            omni_range: 8.0,
+            omni_attenuation: 2.0,
+        },
+    )
+    .with_position_3d(vec3(1.0, 0.0, 0.0));
+    let omni = tree.add_child(parent, omni);
+    let spot = Node::spot_light_3d(
+        "Spot",
+        SpotLight3D {
+            light_color: Color::WHITE,
+            light_energy: 1.5,
+            light_specular: 0.25,
+            spot_range: 12.0,
+            spot_attenuation: 0.5,
+            spot_angle: 30.0,
+            spot_angle_attenuation: 2.0,
+        },
+    )
+    .with_position_3d(vec3(-2.0, 1.0, 0.0))
+    .with_rotation_degrees_3d(vec3(-90.0, 0.0, 0.0));
+    let spot = add(&mut tree, spot);
+    // Hidden, zero-range, zero-energy and black lamps do not appear.
+    add(
+        &mut tree,
+        Node::omni_light_3d("Hidden", OmniLight3D::default()).with_visible(false),
+    );
+    add(
+        &mut tree,
+        Node::omni_light_3d(
+            "ZeroRange",
+            OmniLight3D {
+                omni_range: 0.0,
+                ..Default::default()
+            },
+        ),
+    );
+    add(
+        &mut tree,
+        Node::omni_light_3d(
+            "ZeroEnergy",
+            OmniLight3D {
+                light_energy: 0.0,
+                ..Default::default()
+            },
+        ),
+    );
+    add(
+        &mut tree,
+        Node::spot_light_3d(
+            "Black",
+            SpotLight3D {
+                light_color: Color::BLACK,
+                ..Default::default()
+            },
+        ),
+    );
+
+    let s = scene(&mut tree);
+    assert_eq!(s.lights.len(), 2);
+    let a = s.lights[0];
+    // Position includes parent scale, range does not.
+    assert!(near(a.position, vec3(4.0, 2.0, 0.0)));
+    assert!(near(a.light, vec3(2.0, half_lin * 2.0, 0.0)));
+    assert_eq!(
+        (a.specular, a.range, a.attenuation, a.cone),
+        (0.75, 8.0, 2.0, None)
+    );
+    let b = s.lights[1];
+    assert!(near(b.position, vec3(-2.0, 1.0, 0.0)));
+    assert!(near(b.light, Vec3::splat(1.5)));
+    assert_eq!((b.specular, b.range, b.attenuation), (0.25, 12.0, 0.5));
+    let cone = b.cone.expect("spot cone");
+    assert!(near(cone.direction, -Vec3::Y), "{}", cone.direction);
+    assert!((cone.angle_cos - 30.0_f32.to_radians().cos()).abs() < 1e-6);
+    assert_eq!(cone.attenuation, 2.0);
+
+    // Resting lamps walk no transforms on later frames.
+    tree.process_step(0.1);
+    scene(&mut tree);
+    let before = tree.counters();
+    assert_eq!(scene(&mut tree).lights.len(), 2);
+    let work = tree.counters().since(before);
+    assert_eq!((work.transforms_updated, work.transforms_walked), (0, 0));
+
+    // Freeing removes them at once.
+    tree.queue_free(omni);
+    assert_eq!(scene(&mut tree).lights.len(), 1);
+    assert!(scene(&mut tree).lights[0].cone.is_some());
+    tree.node_mut(spot).unwrap().visible = false;
+    assert!(scene(&mut tree).lights.is_empty());
+}
+
+#[test]
+fn lamps_beyond_the_limit_keep_the_most_important_in_tree_order() {
+    let mut tree = empty();
+    // 20 dim far lamps, 15 bright close lamps, 20 more dim far lamps.
+    // All are in front of the camera at z = 10.
+    let mut close_positions = Vec::new();
+    for i in 0..20 {
+        let pos = vec3(i as f32 - 10.0, 0.0, -400.0);
+        add(
+            &mut tree,
+            Node::omni_light_3d(
+                "FarA",
+                OmniLight3D {
+                    light_energy: 0.2,
+                    omni_range: 3.0,
+                    ..Default::default()
+                },
+            )
+            .with_position_3d(pos),
+        );
+    }
+    for i in 0..15 {
+        let pos = vec3(i as f32 - 7.0, 1.0, 5.0 - i as f32 * 0.2);
+        close_positions.push(pos);
+        add(
+            &mut tree,
+            Node::omni_light_3d(
+                "Close",
+                OmniLight3D {
+                    light_energy: 5.0,
+                    omni_range: 10.0,
+                    ..Default::default()
+                },
+            )
+            .with_position_3d(pos),
+        );
+    }
+    for i in 0..20 {
+        let pos = vec3(i as f32 - 10.0, -1.0, -300.0 - i as f32 * 5.0);
+        add(
+            &mut tree,
+            Node::omni_light_3d(
+                "FarB",
+                OmniLight3D {
+                    light_energy: 0.5,
+                    omni_range: 4.0,
+                    ..Default::default()
+                },
+            )
+            .with_position_3d(pos),
+        );
+    }
+    // Also 50 lamps behind the camera: culled before the limit.
+    for i in 0..50 {
+        add(
+            &mut tree,
+            Node::omni_light_3d(
+                "Behind",
+                OmniLight3D {
+                    light_energy: 100.0,
+                    omni_range: 5.0,
+                    ..Default::default()
+                },
+            )
+            .with_position_3d(vec3(0.0, 0.0, 50.0 + i as f32)),
+        );
+    }
+
+    let first = scene(&mut tree).lights;
+    assert_eq!(first.len(), MAX_LIGHTS_3D);
+    // Deterministic and without flicker when nothing moves.
+    for _ in 0..5 {
+        assert_eq!(scene(&mut tree).lights, first);
+    }
+    // None of the behind-camera lamps got in.
+    assert!(first.iter().all(|l| l.position.z < 10.0));
+    // All 15 bright close lamps were kept, and in their original tree order.
+    let kept_close: Vec<Vec3> = first
+        .iter()
+        .filter(|l| l.light.x > 4.0)
+        .map(|l| l.position)
+        .collect();
+    assert_eq!(kept_close, close_positions);
+    // Tree order: any kept FarA (y = 0) comes before Close (y = 1), which comes
+    // before FarB (y = -1).
+    let group = |y: f32| {
+        if y == 0.0 {
+            0
+        } else if y == 1.0 {
+            1
+        } else {
+            2
+        }
+    };
+    let groups: Vec<u8> = first.iter().map(|l| group(l.position.y)).collect();
+    assert!(groups.is_sorted(), "tree order lost: {groups:?}");
+    // Closer/brighter FarB lamps win over dimmer farther FarA lamps.
+    assert!(groups.iter().filter(|&&g| g == 2).count() == 17);
+}
+
+#[test]
+fn odd_lamp_values_stay_finite() {
+    let mut tree = empty();
+    // Spot angle of 180 degrees gives finite cosine < 1.
+    let wide = add(
+        &mut tree,
+        Node::spot_light_3d(
+            "Wide",
+            SpotLight3D {
+                spot_angle: 180.0,
+                ..Default::default()
+            },
+        ),
+    );
+    let lights = scene(&mut tree).lights;
+    assert_eq!(lights.len(), 1);
+    let cone = lights[0].cone.unwrap();
+    assert!(cone.angle_cos.is_finite() && (cone.angle_cos - (-1.0)).abs() < 1e-6);
+    assert!(cone.angle_cos < 1.0);
+    tree.queue_free(wide);
+    tree.process_step(0.0);
+
+    // NaN, infinite and negative numbers on spot and omni parameters.
+    let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -10.0, 0.0, 1e20];
+    for &v in &odd {
+        let mut t = empty();
+        add(
+            &mut t,
+            Node::omni_light_3d(
+                "O",
+                OmniLight3D {
+                    light_color: Color::rgb(1.0, v, v),
+                    light_energy: 1.0,
+                    light_specular: v,
+                    omni_range: 5.0,
+                    omni_attenuation: v,
+                },
+            ),
+        );
+        add(
+            &mut t,
+            Node::spot_light_3d(
+                "S",
+                SpotLight3D {
+                    light_color: Color::rgb(1.0, v, v),
+                    light_energy: 1.0,
+                    light_specular: v,
+                    spot_range: 5.0,
+                    spot_attenuation: v,
+                    spot_angle: v,
+                    spot_angle_attenuation: v,
+                },
+            )
+            .with_rotation_degrees_3d(vec3(v, 0.0, 0.0)),
+        );
+        let got = scene(&mut t).lights;
+        assert_eq!(got.len(), 2, "value {v}");
+        for l in got {
+            assert!(
+                l.position.is_finite()
+                    && l.light.is_finite()
+                    && (l.light * l.light).is_finite()
+                    && l.specular.is_finite()
+                    && l.specular >= 0.0
+                    && l.range.is_finite()
+                    && l.range > 0.0
+                    && l.attenuation.is_finite(),
+                "{v}: {l:?}"
+            );
+            if let Some(cone) = l.cone {
+                assert!(
+                    cone.direction.is_normalized()
+                        && cone.angle_cos.is_finite()
+                        && cone.angle_cos < 1.0
+                        && cone.attenuation.is_finite()
+                        && cone.attenuation > 0.0,
+                    "{v}: {cone:?}"
+                );
+            }
+        }
+    }
+
+    // Non-finite position, range, or energy drops the lamp.
+    for (pos, range, energy) in [
+        (vec3(f32::NAN, 0.0, 0.0), 5.0, 1.0),
+        (vec3(f32::INFINITY, 0.0, 0.0), 5.0, 1.0),
+        (Vec3::ZERO, f32::NAN, 1.0),
+        (Vec3::ZERO, f32::INFINITY, 1.0),
+        (Vec3::ZERO, -5.0, 1.0),
+        (Vec3::ZERO, 5.0, f32::NAN),
+        (Vec3::ZERO, 5.0, f32::INFINITY),
+        (Vec3::ZERO, 5.0, -1.0),
+    ] {
+        let mut t = empty();
+        add(
+            &mut t,
+            Node::omni_light_3d(
+                "Bad",
+                OmniLight3D {
+                    omni_range: range,
+                    light_energy: energy,
+                    ..Default::default()
+                },
+            )
+            .with_position_3d(pos),
+        );
+        assert!(scene(&mut t).lights.is_empty(), "{pos} {range} {energy}");
+    }
+}
+
+/// Lamps whose sphere of `range` touches the view are never culled.
+#[test]
+fn visible_lamps_are_never_culled() {
+    let mut state = 0x517c_c1b7_2722_0a95_u64;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 40) as f32 / (1 << 24) as f32
+    };
+    let mut near_zero = |most: f32| (random() * 2.0 - 1.0) * most;
+
+    // 64 directions evenly spread on the unit sphere (Fibonacci lattice) plus axes.
+    let mut dirs = Vec::with_capacity(70);
+    let golden = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
+    for k in 0..64 {
+        let y = 1.0 - (k as f32 + 0.5) * (2.0 / 64.0);
+        let r = (1.0 - y * y).max(0.0).sqrt();
+        let theta = golden * k as f32;
+        dirs.push(vec3(theta.cos() * r, y, theta.sin() * r));
+    }
+    for d in [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::NEG_Z,
+    ] {
+        dirs.push(d);
+    }
+
+    let (mut seen, mut left_out, mut needless) = (0_u32, 0_u32, 0_u32);
+    for i in 0..4_000 {
+        let mut vec = |most: f32| vec3(near_zero(most), near_zero(most), near_zero(most));
+        let around = vec([0.0, 100.0, 1e6][i % 3]);
+        let mut camera = Camera3D {
+            fov: 60.0 + vec(55.0).x,
+            size: 10.0 + vec(9.0).x,
+            near: [0.05, 0.5, 3.0][i / 3 % 3],
+            far: [4000.0, 30.0, 6.0][i / 9 % 3],
+            keep_aspect: if i / 18 % 2 == 0 {
+                KeepAspect::KeepHeight
+            } else {
+                KeepAspect::KeepWidth
+            },
+            ..Default::default()
+        };
+        if i % 2 == 0 {
+            camera.projection = Projection::Orthogonal;
+        }
+        let cam_place = Transform3D {
+            position: around,
+            ..Transform3D::from_euler(Vec3::ZERO, vec(3.0))
+        };
+        let window = [vec2(640.0, 360.0), vec2(90.0, 400.0)][i / 2 % 2];
+        let lamp_pos = around + vec([8.0, 35.0, 120.0][i / 27 % 3]);
+        let range = [0.25, 2.0, 10.0, 40.0][i / 81 % 4] * (1.0 + vec(0.5).x);
+
+        let mut tree = SceneTree::new();
+        tree.set_viewport_size(window);
+        add(
+            &mut tree,
+            Node::camera_3d("Camera", camera.clone()).with_transform_3d(cam_place),
+        );
+        let lamp = if i % 3 == 0 {
+            Node::spot_light_3d(
+                "Lamp",
+                SpotLight3D {
+                    spot_range: range,
+                    ..Default::default()
+                },
+            )
+            .with_rotation_degrees_3d(vec(180.0))
+        } else {
+            Node::omni_light_3d(
+                "Lamp",
+                OmniLight3D {
+                    omni_range: range,
+                    ..Default::default()
+                },
+            )
+        };
+        add(&mut tree, lamp.with_position_3d(lamp_pos));
+
+        let s = scene(&mut tree);
+        let kept = !s.lights.is_empty();
+        let clip = s.camera.projection_matrix() * s.camera.view_matrix();
+
+        // Brute-force: test the center, surface and interior of the sphere.
+        let mut is_seen = false;
+        let mut beyond = [true; 6];
+        let mut check_point = |point: Vec3| {
+            let p = clip * point.extend(1.0);
+            let inside = [p.w + p.x, p.w - p.x, p.w + p.y, p.w - p.y, p.z, p.w - p.z];
+            is_seen |= p.w > 0.0 && inside.iter().all(|d| *d >= 0.0);
+            for (all, d) in beyond.iter_mut().zip(inside) {
+                *all &= d < 0.0;
+            }
+        };
+        check_point(lamp_pos);
+        let forward = spot_forward(&tree);
+        // Only where a spot shines: 45 degrees to each side.
+        let is_lit = |d: Vec3| forward.is_none_or(|f| d.dot(f) >= 0.7072);
+        for &d in dirs.iter().filter(|d| is_lit(**d)) {
+            check_point(lamp_pos + d * range);
+            check_point(lamp_pos + d * (range * 0.5));
+        }
+
+        assert!(
+            kept || !is_seen,
+            "{i}: visible lamp was culled: {camera:?}, pos={lamp_pos}, range={range}"
+        );
+        seen += u32::from(is_seen);
+        left_out += u32::from(!kept);
+        needless += u32::from(kept && beyond.contains(&true));
+    }
+    assert!(seen > 500 && left_out > 1000, "{seen}, {left_out}");
+    assert!(needless * 10 < left_out, "{needless} of {left_out}");
+}
+
+/// Where the spot of a tree shines, if it has one.
+fn spot_forward(tree: &SceneTree) -> Option<Vec3> {
+    let id = tree.get_node("Lamp")?;
+    tree.spot_light_3d(id)?;
+    Some(tree.global_forward_3d(id))
+}
+
+/// Depths are coarse in the distance: this lamp is beyond `far`, but its place
+/// is still in the picture.
+#[test]
+fn lamps_a_bit_beyond_the_far_plane_are_kept() {
+    for (place, far, depth) in [(0.0, 10_000.0, 10_010.0), (500_000.0, 4000.0, 4006.0)] {
+        let mut tree = SceneTree::new();
+        let camera = Camera3D {
+            near: 0.1,
+            far,
+            ..Default::default()
+        };
+        let at = |z: f32| vec3(0.0, 0.0, z);
+        add(
+            &mut tree,
+            Node::camera_3d("Camera", camera).with_position_3d(at(place)),
+        );
+        let lamp = Node::omni_light_3d("Lamp", OmniLight3D::default());
+        add(&mut tree, lamp.with_position_3d(at(place - depth)));
+        let s = scene(&mut tree);
+        let clip = s.camera.projection_matrix() * s.camera.view_matrix();
+        let p = clip * at(place - depth).extend(1.0);
+        assert!(p.z > p.w || !s.lights.is_empty(), "{place}: {p}");
+    }
+}
+
+/// Spots behind the camera that shine away from it light nothing that is seen,
+/// although their range reaches into the view.
+#[test]
+fn spots_that_shine_elsewhere_take_no_place() {
+    let mut tree = SceneTree::new();
+    add(&mut tree, Node::camera_3d("Camera", Camera3D::default()));
+    let mut spots = Vec::new();
+    for i in 0..MAX_LIGHTS_3D {
+        let spot = Node::spot_light_3d(format!("Spot{i}"), SpotLight3D::default())
+            .with_position_3d(vec3(0.0, 0.0, 1.0))
+            .with_rotation_degrees_3d(vec3(0.0, 180.0, 0.0));
+        spots.push(add(&mut tree, spot));
+    }
+    let lamp = Node::omni_light_3d("Lamp", OmniLight3D::default());
+    add(&mut tree, lamp.with_position_3d(vec3(0.0, 0.0, -5.0)));
+    let lights = scene(&mut tree).lights.clone();
+    assert_eq!(lights.len(), 1);
+    assert!(lights[0].cone.is_none());
+    // Wide ones shine to the front as well.
+    for id in spots {
+        tree.spot_light_3d_mut(id).unwrap().spot_angle = 180.0;
+    }
+    assert_eq!(scene(&mut tree).lights.len(), MAX_LIGHTS_3D);
+}
+
+/// Spheres just inside and just outside each of the six sides of the view.
+#[test]
+fn lamps_are_culled_at_the_sides_of_the_view() {
+    let camera = |projection| Camera3D {
+        projection,
+        fov: 90.0,
+        size: 20.0,
+        near: 1.0,
+        far: 50.0,
+        ..Default::default()
+    };
+    let radius = 2.0_f32;
+    // At z = -10, both see 20 x 40 metres (aspect 2:1).
+    for projection in [Projection::Perspective, Projection::Orthogonal] {
+        let kept = |at: Vec3| {
+            let mut tree = SceneTree::new();
+            tree.set_viewport_size(vec2(200.0, 100.0));
+            add(
+                &mut tree,
+                Node::camera_3d("Camera", camera(projection))
+                    .with_position_3d(vec3(100.0, 0.0, 0.0)),
+            );
+            add(
+                &mut tree,
+                Node::omni_light_3d(
+                    "Lamp",
+                    OmniLight3D {
+                        omni_range: radius,
+                        ..Default::default()
+                    },
+                )
+                .with_position_3d(vec3(100.0, 0.0, 0.0) + at),
+            );
+            !scene(&mut tree).lights.is_empty()
+        };
+        let reach_x = match projection {
+            Projection::Perspective => radius * (1.0_f32 + 4.0).sqrt(),
+            Projection::Orthogonal => radius,
+        };
+        let reach_y = match projection {
+            Projection::Perspective => radius * (1.0_f32 + 1.0).sqrt(),
+            Projection::Orthogonal => radius,
+        };
+        for (inside, outside) in [
+            (
+                vec3(20.0 + reach_x - 0.05, 0.0, -10.0),
+                vec3(20.0 + reach_x + 0.05, 0.0, -10.0),
+            ),
+            (
+                vec3(0.0, 10.0 + reach_y - 0.05, -10.0),
+                vec3(0.0, 10.0 + reach_y + 0.05, -10.0),
+            ),
+            (vec3(0.0, 0.0, 0.95), vec3(0.0, 0.0, 1.05)),
+            (vec3(0.0, 0.0, -51.95), vec3(0.0, 0.0, -52.05)),
+        ] {
+            for sign in [1.0, -1.0] {
+                let [a, b] = [inside, outside].map(|v| v * vec3(sign, sign, 1.0));
+                assert!(kept(a), "{projection:?} inside {a}");
+                assert!(!kept(b), "{projection:?} outside {b}");
+            }
+        }
+    }
 }

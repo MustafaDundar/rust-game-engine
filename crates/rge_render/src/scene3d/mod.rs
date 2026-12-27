@@ -1,4 +1,4 @@
-//! The 3D pass: meshes, one sun and the light from all sides, in front of a
+//! The 3D pass: meshes, lamps, one sun and the light from all sides, in front of a
 //! background. `rge_core` decides what is drawn, and in which order; whatever is
 //! 2D is drawn over it afterwards.
 //!
@@ -6,8 +6,8 @@
 
 use bytemuck::{Pod, Zeroable};
 use rge_core::{
-    Batch3D, Batches3D, BlendMode, CullMode3D, RenderScene3D, RenderWorld3D, ToneMapper,
-    Transparency, Vec3,
+    Batch3D, Batches3D, BlendMode, CullMode3D, MAX_LIGHTS_3D, RenderLight3D, RenderScene3D,
+    RenderWorld3D, ToneMapper, Transparency, Vec3,
 };
 
 use crate::{PipelineParts, Renderer};
@@ -31,6 +31,35 @@ const TONEMAP_WGSL: &str = concat!(
     include_str!("tonemap_pass.wgsl")
 );
 
+/// One lamp in the frame. Each row ends on a WebGL2 uniform boundary.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct Lamp {
+    position_range: [f32; 4],
+    light_specular: [f32; 4],
+    direction_cos: [f32; 4],
+    decay: [f32; 4],
+}
+
+impl Lamp {
+    fn new(lamp: &RenderLight3D) -> Self {
+        // Godot doubles light_specular for local lights. Both they and the
+        // sun give a reflection of strength 1 with their defaults.
+        let light = lamp.light.extend(2.0 * lamp.specular);
+        let mut made = Self {
+            position_range: lamp.position.extend(lamp.range).to_array(),
+            light_specular: light.to_array(),
+            ..Self::zeroed()
+        };
+        made.decay[0] = lamp.attenuation;
+        if let Some(cone) = lamp.cone {
+            made.direction_cos = cone.direction.extend(cone.angle_cos).to_array();
+            made.decay[1] = cone.attenuation.recip();
+        }
+        made
+    }
+}
+
 /// The uniform block of a frame. Layout must match `mesh.wgsl` and
 /// `tonemap_pass.wgsl`.
 #[repr(C)]
@@ -40,16 +69,17 @@ struct Frame3D {
     view: [[f32; 4]; 4],
     camera: [f32; 4],
     sun_toward: [f32; 4],
-    /// The last one is 1 if there is a sun.
+    /// The last one is the strength of its reflection.
     sun_light: [f32; 4],
     ambient: [f32; 4],
     background: [f32; 4],
-    /// Seconds since the game started, and 1 if all is unshaded.
+    /// Seconds since the game started, 1 if all is unshaded, lamp count.
     params: [f32; 4],
     /// The number of the mode, the exposure, and 1 if meshes are drawn in the
     /// colors of the screen.
     tonemap: [f32; 4],
     tonemap_params: [f32; 4],
+    lamps: [Lamp; MAX_LIGHTS_3D],
 }
 
 /// 1 if meshes are drawn in the colors of the screen, for `Frame3D::tonemap`.
@@ -60,7 +90,20 @@ fn at_once(way: Way3D) -> f32 {
 impl Frame3D {
     fn new(scene: &RenderScene3D, time: f32, way: Way3D) -> Self {
         let view = scene.camera.view_matrix();
+        let projection = scene.camera.projection_matrix();
+        let place = view.inverse();
+        // With an orthogonal camera all rays go the same way.
+        let camera = if projection.w_axis.w == 1.0 {
+            place.z_axis
+        } else {
+            place.w_axis
+        };
         let sun = scene.sun.as_ref();
+        let mut lamps = [Lamp::zeroed(); MAX_LIGHTS_3D];
+        let count = scene.lights.len().min(lamps.len());
+        for (to, from) in lamps.iter_mut().zip(&scene.lights) {
+            *to = Lamp::new(from);
+        }
         // As `tonemap` in `tonemap.wgsl` has them.
         let mode = match scene.tonemap.mode {
             ToneMapper::Reinhardt => 1.0,
@@ -70,16 +113,24 @@ impl Frame3D {
             _ => 0.0,
         };
         Self {
-            view_proj: (scene.camera.projection_matrix() * view).to_cols_array_2d(),
+            view_proj: (projection * view).to_cols_array_2d(),
             view: view.to_cols_array_2d(),
-            camera: view.inverse().w_axis.to_array(),
+            camera: camera.to_array(),
             sun_toward: sun.map_or([0.0; 4], |s| s.toward.extend(0.0).to_array()),
-            sun_light: sun.map_or([0.0; 4], |s| s.light.extend(1.0).to_array()),
+            sun_light: sun.map_or([0.0; 4], |s| {
+                let strength = if s.specular.is_finite() {
+                    s.specular.clamp(0.0, 1e4)
+                } else {
+                    0.0
+                };
+                s.light.extend(strength).to_array()
+            }),
             ambient: scene.ambient.extend(0.0).to_array(),
             background: scene.background.extend(1.0).to_array(),
-            params: [time, f32::from(u8::from(scene.unshaded)), 0.0, 0.0],
+            params: [time, f32::from(u8::from(scene.unshaded)), count as f32, 0.0],
             tonemap: [mode, scene.tonemap.exposure, at_once(way), 0.0],
             tonemap_params: scene.tonemap.params,
+            lamps,
         }
     }
 }
@@ -530,8 +581,11 @@ impl Renderer {
             errors.extend(canvas.write_places(&self.device, &self.queue, world, most));
         }
         let frame = Frame3D::new(scene, time, way);
+        // Leave the unused lamps on the GPU alone.
+        let used = scene.lights.len().min(MAX_LIGHTS_3D);
+        let end = std::mem::offset_of!(Frame3D, lamps) + used * size_of::<Lamp>();
         self.queue
-            .write_buffer(&canvas.frame.0, 0, bytemuck::bytes_of(&frame));
+            .write_buffer(&canvas.frame.0, 0, &bytemuck::bytes_of(&frame)[..end]);
         self.canvas.scene_3d = Some(canvas);
         self.support_3d = Support3D::Ready(pipelines);
         for e in errors {
@@ -652,7 +706,44 @@ mod tests {
         let renderer = pollster::block_on(Renderer::new_headless(20, 10, true));
         let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false");
         assert!(!ci || renderer.is_ok(), "no software graphics driver");
+        if let Err(e) = &renderer {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "SKIPPED, nothing was drawn: {e}");
+        }
         Some((guard, renderer.ok()?))
+    }
+
+    #[test]
+    fn lamps_in_the_frame() {
+        let mut tree = red_ball();
+        let root = tree.root();
+        let spot = SpotLight3D {
+            spot_angle: 60.0,
+            spot_angle_attenuation: 4.0,
+            spot_attenuation: -2.0,
+            ..Default::default()
+        };
+        tree.add_child(root, Node::directional_light_3d("Sun", Default::default()));
+        tree.add_child(root, Node::omni_light_3d("Lamp", Default::default()));
+        tree.add_child(
+            root,
+            Node::spot_light_3d("Spot", spot).with_position_3d(Vec3::X),
+        );
+        tree.refresh();
+        let scene = tree.draw_list().scene_3d.unwrap();
+        for way in Way3D::ALL {
+            let frame = Frame3D::new(&scene, 0.0, way);
+            assert_eq!(frame.params[2], 2.0);
+            assert_eq!(frame.sun_light[3], 1.0);
+            let [omni, spot, ..] = frame.lamps;
+            assert_eq!(omni.light_specular[3], 1.0);
+            assert_eq!(omni.decay, [1.0, 0.0, 0.0, 0.0]);
+            assert_eq!(spot.light_specular[3], 1.0);
+            assert_eq!(spot.position_range, [1.0, 0.0, 0.0, 5.0]);
+            assert_eq!(spot.decay, [-2.0, 0.25, 0.0, 0.0]);
+            assert_eq!(spot.direction_cos[..3], [0.0, 0.0, -1.0]);
+            assert!((spot.direction_cos[3] - 0.5).abs() < 1e-6);
+        }
     }
 
     /// How many warnings about 3D this thread logged since the last call.

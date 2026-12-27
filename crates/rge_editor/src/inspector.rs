@@ -1703,4 +1703,36 @@ mod tests {
         let child = root.children().next().expect("a child");
         assert_eq!(names(child), [named("name", false), named("radius", true)]);
     }
+
+    #[test]
+    fn lamps_have_their_inspector_sections() {
+        let sections = |type_name: &str| {
+            let text = format!("(name: \"L\", type: \"{type_name}\")");
+            let document = from_text(&text).expect("a scene");
+            let specs = specs(
+                document.scene(),
+                document.scene().root(),
+                &Instances::new(Path::new("")),
+            );
+            let mut out = Vec::new();
+            for s in specs {
+                if !s.section.is_empty() && out.last() != Some(&s.section) {
+                    out.push(s.section);
+                }
+            }
+            out
+        };
+        assert_eq!(
+            sections("DirectionalLight3D"),
+            ["Transform", "Light", "Visibility", "Node"]
+        );
+        assert_eq!(
+            sections("OmniLight3D"),
+            ["Transform", "Light", "Omni", "Visibility", "Node"]
+        );
+        assert_eq!(
+            sections("SpotLight3D"),
+            ["Transform", "Light", "Spot", "Visibility", "Node"]
+        );
+    }
 }
