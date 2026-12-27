@@ -1962,6 +1962,9 @@ impl SceneTree {
     /// The texture (one of `self.textures`) takes the picture's size.
     ///
     /// Pictures of still other scenes in that scene are not drawn.
+    /// In browsers with WebGPU, 3D shadows and normal maps are missing from the
+    /// first few pictures: there, draw a 3D scene that stays as it is for a
+    /// second instead of once.
     pub fn draw_scene(
         &mut self,
         texture: crate::TextureId,

@@ -232,8 +232,12 @@ fn saving_names_each_node_that_loses_something() {
     let mut tree = SceneTree::new();
     let sail = tree.meshes.add(ArrayMesh::default());
     let painted = tree.textures.create_rgba(1, 1, vec![255; 4], true);
+    let bumped = tree
+        .textures
+        .create_linear(1, 1, vec![128, 128, 255, 255], true);
     let painted = tree.materials_3d.add(StandardMaterial3D {
         albedo_texture: painted,
+        normal_texture: bumped,
         ..Default::default()
     });
     let cube = tree.meshes.add(BoxMesh {
@@ -255,18 +259,21 @@ fn saving_names_each_node_that_loses_something() {
     rge_core::PackedScene::pack(&tree, top, "").unwrap();
     let log = std::mem::take(&mut *LOG.lock().unwrap());
     let mesh = |n| format!("pack: the mesh of '{n}' was made by code and will not be saved");
-    let texture = |n| {
+    let texture = |field, n| {
         format!(
-            "pack: the albedo_texture in a material of '{n}' was not loaded from a file and will \
+            "pack: the {field} in a material of '{n}' was not loaded from a file and will \
              not be saved"
         )
     };
     let expected = [
         mesh("A"),
         mesh("B"),
-        texture("C"),
-        texture("D"),
-        texture("E"),
+        texture("albedo_texture", "C"),
+        texture("albedo_texture", "D"),
+        texture("albedo_texture", "E"),
+        texture("normal_texture", "C"),
+        texture("normal_texture", "D"),
+        texture("normal_texture", "E"),
     ];
     assert_eq!(log, expected);
 }

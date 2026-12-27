@@ -190,6 +190,9 @@ impl World {
                     } else {
                         Color::BLACK
                     };
+                    m.normal_enabled = self.one_in(3);
+                    m.normal_scale = self.number() * 4.0;
+                    m.normal_texture = TextureId(self.below(4) as u32);
                     m.transparency = match self.one_in(2) {
                         true => Transparency::Alpha,
                         false => Transparency::Disabled,

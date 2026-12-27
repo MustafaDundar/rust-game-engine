@@ -149,7 +149,16 @@ impl MaterialBlock {
                 finite(offset.y, 0.0),
             ],
             flags: [flags, 0, 0, 0],
-            surface: [metallic, 0.16 * specular * specular, roughness, 0.0],
+            surface: [
+                metallic,
+                0.16 * specular * specular,
+                roughness,
+                if m.normal_enabled {
+                    finite(m.normal_scale, 1.0)
+                } else {
+                    0.0
+                },
+            ],
             emission,
         }
     }
@@ -198,6 +207,8 @@ pub(crate) struct MaterialParts<'a> {
 pub(crate) struct Canvas3D {
     /// The uniforms of the frame.
     pub(super) frame: (wgpu::Buffer, wgpu::BindGroup),
+    pub(crate) normals: super::normals::Maps,
+    pub(super) has_normals: bool,
     pub(super) shadows: Option<Box<super::shadows::Shadows>>,
     pub(super) batches: Batches3D,
     meshes: HashMap<MeshId, GpuMesh>,
@@ -224,6 +235,8 @@ impl Canvas3D {
         let places_capacity = 64;
         Self {
             frame: uniform_block(device, globals, "rge 3D frame", size),
+            normals: Default::default(),
+            has_normals: false,
             shadows: None,
             batches: Batches3D::default(),
             meshes: HashMap::new(),
@@ -263,6 +276,8 @@ impl Canvas3D {
         parts: &MaterialParts<'_>,
     ) -> Vec<String> {
         let mut errors = Vec::new();
+        self.normals.forget(world, parts.textures);
+        self.has_normals = false;
         let batches = std::mem::take(&mut self.batches);
         let mut last = None;
         for batch in super::in_order(&batches) {
@@ -377,6 +392,7 @@ impl Canvas3D {
     ) {
         let default = (0, StandardMaterial3D::default());
         let (version, material) = world.materials.get(&id).unwrap_or(&default);
+        self.has_normals |= super::normals::wanted(material);
         let texture = parts.textures.get(&material.albedo_texture);
         // One that is not there yet is white, as in 2D.
         let texture = texture.unwrap_or_else(|| &parts.textures[&TextureId::WHITE]);

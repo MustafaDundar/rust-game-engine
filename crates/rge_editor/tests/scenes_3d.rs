@@ -506,11 +506,11 @@ fn versions_of_files() {
     assert_eq!(scene.root().desc().format, Some(9));
 
     for text in [
-        "(format: 6, name: \"A\")",
-        "(format: 6, name: \"A\", gravity: 1)",
+        "(format: 7, name: \"A\")",
+        "(format: 7, name: \"A\", gravity: 1)",
     ] {
         let error = from_text(text).err().expect("it is newer");
-        let says = "this scene has format 6; this version of RGE reads up to 5";
+        let says = "this scene has format 7; this version of RGE reads up to 6";
         assert!(error.contains(says), "{error}");
     }
 }
@@ -543,6 +543,71 @@ fn shadow_properties_raise_format_to_5() {
     set(&mut d, "O", "properties/shadow_opacity", "0.5");
     assert_eq!(d.scene().root().desc().format, Some(5));
     check(&d);
+}
+
+#[test]
+fn normal_map_properties_raise_format_to_6_and_keep_materials_apart() {
+    // Shared resource: old fields stay at format 3/4, normal map raises to 6,
+    // and undo/redo restores the format.
+    let mut d = from_text(SHARED).expect("a scene");
+    let root = d.scene().root().uid();
+    apply(
+        &mut d,
+        change(root, "resources/wood/albedo_color", Some("\"#112233\"")),
+    );
+    assert_eq!(d.scene().root().desc().format, Some(3));
+    apply(
+        &mut d,
+        change(root, "resources/wood/normal_enabled", Some("true")),
+    );
+    assert_eq!(d.scene().root().desc().format, Some(6));
+    assert!(d.undo());
+    assert_eq!(d.scene().root().desc().format, Some(3));
+    assert!(d.redo());
+    assert_eq!(d.scene().root().desc().format, Some(6));
+    apply(
+        &mut d,
+        change(root, "resources/wood/normal_scale", Some("-2.5")),
+    );
+    assert_eq!(d.scene().root().desc().format, Some(6));
+    // Out-of-range normal_scale clamps to [-16, 16].
+    let notes = apply(
+        &mut d,
+        change(root, "resources/wood/normal_scale", Some("-20")),
+    );
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(d.scene().print().contains("\"normal_scale\": -16"));
+    let notes = apply(
+        &mut d,
+        change(root, "resources/wood/normal_scale", Some("25")),
+    );
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(d.scene().print().contains("\"normal_scale\": 16"));
+    check(&d);
+
+    // Inline material inside a mesh raises format to 6 too.
+    let mut d = from_text(SHARED).expect("a scene");
+    set(&mut d, "C", "properties/mesh/material/normal_scale", "-1.5");
+    assert_eq!(d.scene().root().desc().format, Some(6));
+    check(&d);
+
+    // A material differing only in normal_enabled/normal_scale is not merged
+    // with an existing shared resource on paste.
+    let mut from = from_text(SHARED).expect("a scene");
+    let from_root = from.scene().root().uid();
+    apply(
+        &mut from,
+        change(from_root, "resources/wood/normal_enabled", Some("true")),
+    );
+    let mut into = from_text(SHARED).expect("a scene");
+    let notes = paste(&from, "A", &mut into);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("\"#wood\" is another one here: it is called \"#wood2\"")),
+        "{notes:?}"
+    );
+    assert_eq!(into.scene().root().desc().format, Some(6));
 }
 
 #[test]

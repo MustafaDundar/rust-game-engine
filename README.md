@@ -1374,6 +1374,23 @@ let neon = StandardMaterial3D {
 Metal shows lights and the ambient color, not the things around it: there are no reflections yet. Without
 ambient light it is dark wherever no lamp is reflected.
 
+**Bumps**: a normal map makes a flat surface look like brick, wood or stone when light falls on it:
+
+```rust
+let bricks = StandardMaterial3D {
+    albedo_texture: tree.textures.load("assets/bricks.png", false)?,
+    normal_enabled: true,
+    normal_texture: tree.textures.load("assets/bricks_normal.png", false)?,
+    normal_scale: 1.0, // 0 is flat
+    ..Default::default()
+};
+```
+
+Any mesh with UVs can have one. The green of the picture must point up, as in Godot; in one made for DirectX it
+points down, and bumps look like holes. A height map (white is high) becomes a normal map with
+`Image::bump_map_to_normal_map`. The outline of the mesh stays flat, and bumps throw no shadows.
+Make a ground of a kilometer or more from several planes: on a single huge one, bumps look grainy up close.
+
 **Meshes and materials are shared.** A node has only an id, so what you change with `get_mut` changes on every
 node with that id. The instances of one scene file share theirs too, as in Godot. For one that changes alone, make
 a copy:
@@ -1475,7 +1492,7 @@ or once in the `resources` of the root, under a name that `"#name"` refers to:
 
 A scene with meshes, materials, a 3D light or a `WorldEnvironment` starts with `format: 3`, one with only `Node3D`
 and `Camera3D` with `format: 2`. Lamps, metal, roughness, emission and `light_specular` need `format: 4`, shadows
-`format: 5`. Saving and the editor add it. Older versions of RGE cannot read such files; scenes without 3D nodes are
+`format: 5`, normal maps `format: 6`. Saving and the editor add it. Older versions of RGE cannot read such files; scenes without 3D nodes are
 saved as before. An `ArrayMesh` made in code cannot be saved, and the log names each node that loses one. To create
 many instances of one scene, keep its `PackedScene` instead of loading the file each time.
 
@@ -1511,7 +1528,8 @@ What differs from Godot:
 - The `colors` of an `ArrayMesh` are sRGB, like every `Color`. In Godot they are linear unless the material has
   `vertex_color_is_srgb`, so the same numbers look darker here.
 - One `DirectionalLight3D` gives light, the first visible one. There are no reflections, and no
-  textures for metal, roughness, emission or normals yet.
+  textures for metal, roughness or emission yet.
+- Normal maps need no tangents in the mesh: their directions come from its UVs.
 - All lamps count for all meshes, up to 32 in one picture. In Godot's Compatibility renderer it is 8 of each
   type for each mesh.
 - Metal reflects the ambient color. In Godot it reflects the background or the sky, and in the Compatibility
@@ -1635,8 +1653,8 @@ handler never runs while another script is mutably borrowed.
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [x] A scene editor
-- [x] 3D: meshes, metal, roughness and glow, a sun, lamps and ambient light, shadows, mipmaps, many meshes with one draw call, smooth edges, tonemapping
-- [ ] More 3D: normal maps, reflections, glTF files, physics
+- [x] 3D: meshes, metal, roughness and glow, a sun, lamps and ambient light, shadows, mipmaps, many meshes with one draw call, normal maps, smooth edges, tonemapping
+- [ ] More 3D: reflections, glTF files, physics
 - [ ] Tile map, animation and script editing in the editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -1667,9 +1685,10 @@ Desteklenenler:
 - Alttan geçilebilen platformlar
 - `.ron` sahne dosyaları: Godot'daki `.tscn` gibi; seviyeler kod yazmadan düzenlenebilir
 - Sahne editörü (Linux, Windows, macOS): `cargo run -p rge_editor` ile açılır ve kendisi de RGE ile yazılmıştır. Sahne ağacı, yakınlaştırılabilen görünüm, özellik paneli, geri al/yinele ve sahneyi çalıştırma düğmesi vardır; dosyalardaki yorumları ve düzeni korur
-- İlk 3B çizim: Godot'daki gibi `MeshInstance3D` (kutu, küre, düzlem, silindir, kapsül ya da kodla yapılan `ArrayMesh`), `StandardMaterial3D` (renk, resim, metal, pürüzlülük, ışıma, cam gibi saydamlık), tek güneş (`DirectionalLight3D`), lambalar (`OmniLight3D` her yöne, `SpotLight3D` koni içinde), ortam ışığı ve arka plan (`WorldEnvironment`), `Camera3D`; 2B her zaman önde çizilir. Sahne dosyalarında ve editörde de vardır; gölge henüz yok — `meshes_3d` örneği
+- İlk 3B çizim: Godot'daki gibi `MeshInstance3D` (kutu, küre, düzlem, silindir, kapsül ya da kodla yapılan `ArrayMesh`), `StandardMaterial3D` (renk, resim, metal, pürüzlülük, ışıma, cam gibi saydamlık), tek güneş (`DirectionalLight3D`), lambalar (`OmniLight3D` her yöne, `SpotLight3D` koni içinde), ortam ışığı ve arka plan (`WorldEnvironment`), `Camera3D`; 2B her zaman önde çizilir. Sahne dosyalarında ve editörde de vardır; ışıklar `shadow_enabled: true` ile gölge düşürür — `meshes_3d` örneği
   - Işık yoksa ağlar (mesh) siyah görünür: bir güneş, lamba ya da ortam ışığı ekleyin
   - `metallic: 1.0` metal yapar, `roughness` küçüldükçe parlama küçülür ve keskinleşir. Metal yalnızca ışıkları ve ortam rengini yansıtır, çevresindeki eşyaları henüz yansıtmaz. `emission` yüzeyi parlatır ama çevresini aydınlatmaz, yanına bir lamba da koyun
+  - Kabartma dokusu (`normal_enabled: true` ve `normal_texture`) düz yüzeyi ışıkta tuğla, ahşap ya da taş gibi girintili gösterir; UV'si olan her ağda çalışır. Resmin yeşil kanalı Godot'daki gibi yukarıyı göstermelidir, DirectX için yapılanlarda çıkıntılar çukur görünür
   - Bir resimde en çok 32 lamba sayılır; kameranın ışığını göremediği lambalar hesaba girmez
   - Kodla yapılan üçgenlerin ön yüzü, köşeleri **saat yönünde** görünen yüzdür (Godot'daki gibi, glTF'in tersi)
   - Ağlar ve materyaller **paylaşılır**: aynı sahne dosyasının kopyaları da aynı materyali kullanır, birinde yapılan değişiklik hepsinde görünür. Tek bir düğüm için `duplicate` ile kopya alın; bölüm değişince kullanılmayanları `remove_unused_resources_3d()` siler

@@ -634,6 +634,34 @@ fn bump_maps_become_normal_maps_like_godot() {
     let mut flat = flat_img(90);
     flat.bump_map_to_normal_map(5.0);
     assert_eq!(&flat.rgba[..4], &[127, 127, 255, 255]);
+
+    // 3D OpenGL/Godot convention check with exact numbers:
+    // - rising to the right: dx = (64/255)*4 -> n.x < 0 -> R = 37 (< 128), G = 127
+    // - rising toward the top (y=0 high, y=1 lower): dy = (64/255)*4 -> n.y < 0 -> G = 37 (< 128)
+    // - bottom wraps to top, right wraps to left, alpha is always 255.
+    let mut right_ramp = Image {
+        width: 4,
+        height: 1,
+        rgba: [0u8, 64, 128, 192]
+            .iter()
+            .flat_map(|&h| [h, 0, 0, 10])
+            .collect(),
+    };
+    right_ramp.bump_map_to_normal_map(4.0);
+    assert_eq!(&right_ramp.rgba[0..4], &[37, 127, 217, 255]);
+    assert_eq!(&right_ramp.rgba[12..16], &[248, 127, 167, 255]);
+
+    let mut top_ramp = Image {
+        width: 1,
+        height: 4,
+        rgba: [192u8, 128, 64, 0]
+            .iter()
+            .flat_map(|&h| [h, 0, 0, 0])
+            .collect(),
+    };
+    top_ramp.bump_map_to_normal_map(4.0);
+    assert_eq!(&top_ramp.rgba[0..4], &[127, 37, 217, 255]);
+    assert_eq!(&top_ramp.rgba[12..16], &[127, 248, 167, 255]);
 }
 
 #[cfg(all(feature = "scene", feature = "image"))]

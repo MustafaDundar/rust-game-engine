@@ -267,6 +267,13 @@ const BRIGHT_3D: Golden = still(&scenes_3d::SCENES[5]);
 const LAMPS_3D: Golden = still(&scenes_3d::SCENES[6]);
 const SHADOWS_3D: Golden = still(&scenes_3d::SCENES[7]);
 
+const NORMAL_MAPS_3D: Golden = still(&scenes_3d::SCENES[8]);
+
+#[test]
+fn normal_maps_3d() {
+    check(&NORMAL_MAPS_3D);
+}
+
 #[test]
 fn shadows_3d() {
     check(&SHADOWS_3D);
@@ -578,7 +585,7 @@ fn small_changes_are_noticed() {
         let scene = list.scene_3d.as_mut().expect("has a Camera3D");
         scene.sun.as_mut().expect("has a sun")
     }
-    let changes: [(&Golden, &str, Change); 38] = [
+    let changes: [(&Golden, &str, Change); 39] = [
         (&UI, "text one pixel to the right", |list| {
             for i in &mut list.items {
                 // Glyphs: textured quads of the font atlas.
@@ -814,6 +821,14 @@ fn small_changes_are_noticed() {
                 for (version, m) in world.materials.values_mut() {
                     *version += 1;
                     m.emission_enabled = false;
+                }
+            });
+        }),
+        (&NORMAL_MAPS_3D, "shallower tiles", |list| {
+            world(list, |world, _| {
+                for (version, m) in world.materials.values_mut() {
+                    *version += 1;
+                    m.normal_scale *= 0.8;
                 }
             });
         }),

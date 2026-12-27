@@ -23,7 +23,7 @@ pub struct Scene3D {
 }
 
 /// All of them. `tools/web_golden.mjs` finds their names here.
-pub const SCENES: [Scene3D; 8] = [
+pub const SCENES: [Scene3D; 9] = [
     Scene3D {
         name: "solids_3d",
         config: plain,
@@ -70,6 +70,12 @@ pub const SCENES: [Scene3D; 8] = [
         name: "shadows_3d",
         config: plain,
         setup: shadows,
+        size: (480, 320),
+    },
+    Scene3D {
+        name: "normal_maps_3d",
+        config: plain,
+        setup: normal_maps,
         size: (480, 320),
     },
 ];
@@ -767,4 +773,79 @@ fn shadows(tree: &mut SceneTree) {
         Node::spot_light_3d("Spot", spot).with_position_3d(vec3(3.1, 3.0, -0.4)),
     );
     assert!(tree.look_at_3d(id, vec3(1.6, 0.0, 0.15), Vec3::Y));
+}
+
+/// One tile with rounded edges, repeated on flat and curved surfaces.
+fn normal_maps(tree: &mut SceneTree) {
+    let mut tile = rge::rge_core::Image {
+        width: 32,
+        height: 32,
+        rgba: Vec::new(),
+    };
+    let bevel = |i: u32| {
+        let t = i.min(32 - i).min(8) as f32 / 8.0;
+        t * t * (3.0 - 2.0 * t)
+    };
+    for y in 0..32 {
+        for x in 0..32 {
+            let h = (255.0 * bevel(x) * bevel(y)).round() as u8;
+            tile.rgba.extend([h, h, h, 255]);
+        }
+    }
+    tile.bump_map_to_normal_map(2.6);
+    let texture = tree.textures.create_rgba(32, 32, tile.rgba, false);
+    let mut tiles = |color, u, v| {
+        tree.materials_3d.add(StandardMaterial3D {
+            normal_enabled: true,
+            normal_texture: texture,
+            uv1_scale: vec3(u, v, 1.0),
+            texture_filter: TextureFilter3D::Linear,
+            metallic_specular: 0.25,
+            roughness: 0.8,
+            ..colored(color)
+        })
+    };
+    let floor = tree.meshes.add(PlaneMesh {
+        size: vec2(16.0, 12.0),
+        material: tiles(0x7597a3, 24.0, 18.0),
+        ..Default::default()
+    });
+    let wall = tree.meshes.add(PlaneMesh {
+        orientation: PlaneOrientation::FaceZ,
+        size: vec2(16.0, 6.0),
+        material: tiles(0xc7af8d, 20.0, 7.5),
+        ..Default::default()
+    });
+    let ball = tree.meshes.add(SphereMesh {
+        radius: 0.86,
+        height: 1.72,
+        material: tiles(0x64bfac, -10.0, 5.0),
+        ..Default::default()
+    });
+    let cube = tree.meshes.add(BoxMesh {
+        size: Vec3::splat(1.45),
+        material: tiles(0xd17e53, 9.0, 6.0),
+        ..Default::default()
+    });
+    camera(tree, 36.0, vec3(1.65, 2.95, 5.9), vec3(0.0, 0.8, -0.15));
+    let lamp = OmniLight3D {
+        light_color: Color::hex(0xffb67b),
+        light_energy: 0.48,
+        omni_attenuation: 0.0,
+        omni_range: 4.2,
+        ..Default::default()
+    };
+    for node in [
+        environment(0x344759, 0x707992),
+        sun(vec3(-39.0, -52.0, 0.0), 0xe0eeff, 0.68),
+        Node::omni_light_3d("Lamp", lamp).with_position_3d(vec3(2.6, 2.05, 1.6)),
+        Node::mesh_instance_3d("Floor", floor),
+        Node::mesh_instance_3d("Wall", wall).with_position_3d(vec3(0.0, 3.0, -2.1)),
+        Node::mesh_instance_3d("Ball", ball).with_position_3d(vec3(-1.16, 0.86, 0.18)),
+        Node::mesh_instance_3d("Cube", cube)
+            .with_position_3d(vec3(1.05, 0.725, -0.24))
+            .with_rotation_degrees_3d(vec3(0.0, -17.0, 0.0)),
+    ] {
+        tree.add_child(tree.root(), node);
+    }
 }

@@ -41,15 +41,19 @@ impl Samplers3D {
     }
 
     pub fn get(&self, filter: TextureFilter3D) -> &wgpu::Sampler {
+        &self.0[Self::index(filter)]
+    }
+
+    pub(super) fn index(filter: TextureFilter3D) -> usize {
         let is_linear = matches!(
             filter,
             TextureFilter3D::Linear | TextureFilter3D::LinearWithMipmaps
         );
-        &self.0[usize::from(is_linear) + 2 * usize::from(has_mipmaps(filter))]
+        usize::from(is_linear) + 2 * usize::from(has_mipmaps(filter))
     }
 }
 
-fn has_mipmaps(filter: TextureFilter3D) -> bool {
+pub(super) fn has_mipmaps(filter: TextureFilter3D) -> bool {
     matches!(
         filter,
         TextureFilter3D::NearestWithMipmaps | TextureFilter3D::LinearWithMipmaps
