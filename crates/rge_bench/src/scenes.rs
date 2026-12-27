@@ -343,6 +343,63 @@ pub fn rigid_bodies(count: usize) -> SceneTree {
     tree
 }
 
+/// Boxes fall in ten-by-ten layers. Each layer lands on the one below.
+pub fn rigid_bodies_3d(count: usize) -> SceneTree {
+    let mut tree = empty();
+    let root = tree.root();
+    tree.add_child(
+        root,
+        Node::static_body_3d("Floor", Shape3D::world_boundary()),
+    );
+    add_grouped(&mut tree, count, |i| {
+        let layer = i / 100;
+        let at = vec3(
+            (i % 10) as f32 * 1.5,
+            1.0 + layer as f32 * 1.25,
+            (i / 10 % 10) as f32 * 1.5,
+        );
+        Node::rigid_body_3d(format!("B{i}"), RigidBody3D::default()).with_position_3d(at)
+    });
+    tree
+}
+
+struct Walker3D;
+
+impl Script for Walker3D {
+    fn physics_process(&mut self, ctx: &mut Ctx, delta: f32) {
+        let at = ctx.tree.global_position_3d(ctx.id);
+        let b = ctx.tree.character_body_3d_mut(ctx.id).unwrap();
+        if at.x <= 1.0 {
+            b.velocity.x = 3.0;
+        }
+        if at.x >= 19.0 {
+            b.velocity.x = -3.0;
+        }
+        b.velocity.y -= 9.8 * delta;
+        ctx.tree.move_and_slide_3d(ctx.id, delta);
+    }
+}
+
+/// One walker per lane, crossing seams between ten floor tiles.
+pub fn characters_3d(count: usize) -> SceneTree {
+    let mut tree = empty();
+    let lane = |i: usize| vec3(0.0, (i / 20) as f32 * 4.0, (i % 20) as f32 * 3.0);
+    add_grouped(&mut tree, count * 10, |i| {
+        let at = lane(i / 10) + vec3(1.0 + 2.0 * (i % 10) as f32, -0.5, 0.0);
+        Node::static_body_3d(format!("Tile{i}"), Shape3D::new_box(vec3(2.0, 1.0, 2.0)))
+            .with_position_3d(at)
+    });
+    add_grouped(&mut tree, count, |i| {
+        let mut body = CharacterBody3D::default();
+        body.velocity.x = 3.0;
+        let at = lane(i) + vec3(1.0 + (i % 18) as f32, 1.0, 0.0);
+        Node::character_body_3d(format!("Walker{i}"), body)
+            .with_position_3d(at)
+            .with_script(Walker3D)
+    });
+    tree
+}
+
 /// Walks, falls, and turns around at walls.
 struct Walker {
     speed: f32,

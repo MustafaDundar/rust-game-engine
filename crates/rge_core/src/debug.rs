@@ -441,7 +441,10 @@ impl SceneTree {
                     Some(
                         NodeKind::StaticBody2D { .. }
                         | NodeKind::CharacterBody2D(_)
-                        | NodeKind::RigidBody2D(_),
+                        | NodeKind::RigidBody2D(_)
+                        | NodeKind::StaticBody3D(_)
+                        | NodeKind::RigidBody3D(_)
+                        | NodeKind::CharacterBody3D(_),
                     ) => bodies += 1,
                     Some(NodeKind::TileMapLayer(t)) => bodies += t.colliders().len(),
                     Some(NodeKind::Area2D { .. }) => areas += 1,

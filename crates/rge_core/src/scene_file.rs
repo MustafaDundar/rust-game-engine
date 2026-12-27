@@ -2743,6 +2743,9 @@ fn kind(d: &NodeDesc, tree: &mut SceneTree, base: &Path) -> Result<NodeKind, Sce
         "DirectionalLight3D" => NodeKind::DirectionalLight3D(crate::DirectionalLight3D::default()),
         "OmniLight3D" => NodeKind::OmniLight3D(crate::OmniLight3D::default()),
         "SpotLight3D" => NodeKind::SpotLight3D(crate::SpotLight3D::default()),
+        "StaticBody3D" => NodeKind::StaticBody3D(Box::default()),
+        "RigidBody3D" => NodeKind::RigidBody3D(Box::default()),
+        "CharacterBody3D" => NodeKind::CharacterBody3D(Box::default()),
         "WorldEnvironment" => NodeKind::WorldEnvironment(Box::default()),
         "Sprite2D" => {
             let tex = texture(&d.texture)?.unwrap_or(TextureId::WHITE);
@@ -3821,6 +3824,9 @@ fn describe(
         | NodeKind::DirectionalLight3D(_)
         | NodeKind::OmniLight3D(_)
         | NodeKind::SpotLight3D(_)
+        | NodeKind::StaticBody3D(_)
+        | NodeKind::RigidBody3D(_)
+        | NodeKind::CharacterBody3D(_)
         | NodeKind::WorldEnvironment(_) => {}
         NodeKind::Sprite2D {
             texture,

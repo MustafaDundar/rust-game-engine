@@ -269,6 +269,13 @@ pub enum NodeKind {
     OmniLight3D(crate::OmniLight3D),
     /// A lamp in the 3D world that shines in a cone along its -Z.
     SpotLight3D(crate::SpotLight3D),
+    /// A floor or a wall in the 3D world: other bodies stop at it.
+    StaticBody3D(Box<crate::StaticBody3D>),
+    /// A body in the 3D world that falls, rolls and is pushed.
+    RigidBody3D(Box<crate::RigidBody3D>),
+    /// A body in the 3D world that a script moves with
+    /// [`SceneTree::move_and_slide_3d`](crate::SceneTree::move_and_slide_3d).
+    CharacterBody3D(Box<crate::CharacterBody3D>),
     /// The background of the 3D world, and light from all sides. The first
     /// visible one in tree order counts. It has no place: 3D children start at
     /// the origin.
@@ -497,7 +504,10 @@ impl NodeKind {
             | NodeKind::MeshInstance3D(_)
             | NodeKind::DirectionalLight3D(_)
             | NodeKind::OmniLight3D(_)
-            | NodeKind::SpotLight3D(_) => Space::World3D,
+            | NodeKind::SpotLight3D(_)
+            | NodeKind::StaticBody3D(_)
+            | NodeKind::RigidBody3D(_)
+            | NodeKind::CharacterBody3D(_) => Space::World3D,
         }
     }
 
@@ -529,6 +539,9 @@ impl NodeKind {
             NodeKind::DirectionalLight3D(_) => "DirectionalLight3D",
             NodeKind::OmniLight3D(_) => "OmniLight3D",
             NodeKind::SpotLight3D(_) => "SpotLight3D",
+            NodeKind::StaticBody3D(_) => "StaticBody3D",
+            NodeKind::RigidBody3D(_) => "RigidBody3D",
+            NodeKind::CharacterBody3D(_) => "CharacterBody3D",
             NodeKind::WorldEnvironment(_) => "WorldEnvironment",
             NodeKind::Sprite2D { .. } => "Sprite2D",
             NodeKind::ColorRect { .. } => "ColorRect",
@@ -874,6 +887,22 @@ impl Node {
     /// A lamp in the 3D world that shines in a cone along its -Z.
     pub fn spot_light_3d(name: impl Into<String>, light: crate::SpotLight3D) -> Self {
         Self::new(name, NodeKind::SpotLight3D(light))
+    }
+
+    /// A floor or a wall in the 3D world.
+    pub fn static_body_3d(name: impl Into<String>, shape: crate::Shape3D) -> Self {
+        let body = crate::StaticBody3D::new(shape);
+        Self::new(name, NodeKind::StaticBody3D(Box::new(body)))
+    }
+
+    /// A body in the 3D world that falls, rolls and is pushed.
+    pub fn rigid_body_3d(name: impl Into<String>, body: crate::RigidBody3D) -> Self {
+        Self::new(name, NodeKind::RigidBody3D(Box::new(body)))
+    }
+
+    /// A body in the 3D world that a script moves.
+    pub fn character_body_3d(name: impl Into<String>, body: crate::CharacterBody3D) -> Self {
+        Self::new(name, NodeKind::CharacterBody3D(Box::new(body)))
     }
 
     /// The background of the 3D world, and light from all sides.
@@ -1821,6 +1850,9 @@ impl Node {
             }
             NodeKind::RigidBody2D(b) => b.collision_layer = layer,
             NodeKind::CharacterBody2D(b) => b.collision_layer = layer,
+            NodeKind::StaticBody3D(b) => b.collision_layer = layer,
+            NodeKind::RigidBody3D(b) => b.collision_layer = layer,
+            NodeKind::CharacterBody3D(b) => b.collision_layer = layer,
             NodeKind::TileMapLayer(t) => t.collision_layer = layer,
             _ => {}
         }
@@ -1833,6 +1865,9 @@ impl Node {
             NodeKind::Area2D { collision_mask, .. } => *collision_mask = mask,
             NodeKind::RigidBody2D(b) => b.collision_mask = mask,
             NodeKind::CharacterBody2D(b) => b.collision_mask = mask,
+            NodeKind::StaticBody3D(b) => b.collision_mask = mask,
+            NodeKind::RigidBody3D(b) => b.collision_mask = mask,
+            NodeKind::CharacterBody3D(b) => b.collision_mask = mask,
             NodeKind::RayCast2D(r) => r.collision_mask = mask,
             _ => {}
         }

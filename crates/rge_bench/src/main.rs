@@ -83,6 +83,12 @@ fn main() {
         300,
         || scenes::tile_map_characters(1_000, 100),
     );
+    bench.scene("3D rigid bodies", "1,000", 300, || {
+        scenes::rigid_bodies_3d(1_000)
+    });
+    bench.scene("3D characters", "200 among 2,000 boxes", 300, || {
+        scenes::characters_3d(200)
+    });
     bench.scene("Idle 3D nodes", "50,000", 300, || {
         scenes::idle_nodes_3d(50_000)
     });

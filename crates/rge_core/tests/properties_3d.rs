@@ -14,6 +14,9 @@ fn add(tree: &mut SceneTree, type_name: &str) -> NodeId {
         "DirectionalLight3D" => NodeKind::DirectionalLight3D(DirectionalLight3D::default()),
         "OmniLight3D" => NodeKind::OmniLight3D(OmniLight3D::default()),
         "SpotLight3D" => NodeKind::SpotLight3D(SpotLight3D::default()),
+        "StaticBody3D" => NodeKind::StaticBody3D(Box::default()),
+        "RigidBody3D" => NodeKind::RigidBody3D(Box::default()),
+        "CharacterBody3D" => NodeKind::CharacterBody3D(Box::default()),
         "WorldEnvironment" => NodeKind::WorldEnvironment(Box::default()),
         other => panic!("{other} is not tested"),
     };
@@ -466,4 +469,53 @@ fn material_textures_have_godot_defaults_and_channels() {
         channel.kind,
         Property3DKind::Enum(&["red", "green", "blue", "alpha", "grayscale"])
     );
+}
+
+#[test]
+fn bodies_have_a_shape() {
+    let mut tree = SceneTree::new();
+    let floor = add(&mut tree, "StaticBody3D");
+    assert_eq!(
+        tree.static_body_3d(floor).unwrap().shape,
+        Shape3D::default()
+    );
+    assert!(tree.set_property_3d(floor, "shape", "world_boundary"));
+    let shape = tree.static_body_3d(floor).unwrap().shape;
+    assert_eq!(shape, Shape3D::world_boundary());
+
+    let ball = add(&mut tree, "RigidBody3D");
+    assert!(tree.set_property_3d(ball, "shape", "sphere"));
+    assert!(tree.set_property_3d(ball, "shape_radius", 2));
+    assert!(tree.set_property_3d(ball, "linear_velocity:y", 3));
+    let body = tree.rigid_body_3d(ball).unwrap();
+    assert_eq!(body.shape, Shape3D::sphere(2.0));
+    assert_eq!(body.linear_velocity, vec3(0.0, 3.0, 0.0));
+    assert!(!tree.set_property_3d(ball, "shape", "cone"));
+
+    let player = add(&mut tree, "CharacterBody3D");
+    let shape = tree.character_body_3d(player).unwrap().shape;
+    assert_eq!(shape, Shape3D::capsule(0.5, 2.0));
+    assert!(!tree.set_property_3d(player, "mass", 2));
+    assert!(tree.rigid_body_3d(player).is_none());
+}
+
+#[test]
+fn builders_set_the_layers_of_3d_bodies() {
+    let shape = Shape3D::default();
+    for node in [
+        Node::static_body_3d("A", shape),
+        Node::rigid_body_3d("B", RigidBody3D::new(shape)),
+        Node::character_body_3d("C", CharacterBody3D::new(shape)),
+    ] {
+        let mut tree = SceneTree::new();
+        let node = node.with_collision_layer(6).with_collision_mask(5);
+        let id = tree.add_child(tree.root(), node);
+        let bits = match &tree.node(id).unwrap().kind {
+            NodeKind::StaticBody3D(b) => (b.collision_layer, b.collision_mask),
+            NodeKind::RigidBody3D(b) => (b.collision_layer, b.collision_mask),
+            NodeKind::CharacterBody3D(b) => (b.collision_layer, b.collision_mask),
+            _ => unreachable!(),
+        };
+        assert_eq!(bits, (6, 5));
+    }
 }

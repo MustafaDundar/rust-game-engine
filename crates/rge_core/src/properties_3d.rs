@@ -6,11 +6,12 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::transforms_3d::Local3D;
 use crate::{
-    AmbientLightSource, BackgroundMode, Camera3D, Color, CullMode3D, DirectionalLight3D,
-    DirectionalShadowMode, EmissionOperator, Environment, KeepAspect, Material3DId, Mesh, MeshId,
-    MeshInstance3D, NodeId, NodeKind, OmniLight3D, PlaneOrientation, Projection, SceneTree,
-    ShadingMode, ShadowCasting, SpotLight3D, StandardMaterial3D, TextureChannel, TextureFilter3D,
-    TextureId, ToneMapper, Transparency, Variant,
+    AmbientLightSource, BackgroundMode, Camera3D, CharacterBody3D, Color, CullMode3D,
+    DirectionalLight3D, DirectionalShadowMode, EmissionOperator, Environment, KeepAspect,
+    Material3DId, Mesh, MeshId, MeshInstance3D, MotionMode, NodeId, NodeKind, OmniLight3D,
+    PlaneOrientation, PlatformOnLeave, Projection, RigidBody3D, SceneTree, ShadingMode,
+    ShadowCasting, ShapeKind3D, SpotLight3D, StandardMaterial3D, StaticBody3D, TextureChannel,
+    TextureFilter3D, TextureId, ToneMapper, Transparency, Variant,
 };
 #[cfg(feature = "scene")]
 use crate::{Node, transforms_3d::turn};
@@ -208,6 +209,18 @@ enum Access {
     SpotLight {
         get: fn(&SpotLight3D) -> Variant,
         set: fn(&mut SpotLight3D, &Variant),
+    },
+    StaticBody {
+        get: fn(&StaticBody3D) -> Variant,
+        set: fn(&mut StaticBody3D, &Variant),
+    },
+    RigidBody {
+        get: fn(&RigidBody3D) -> Variant,
+        set: fn(&mut RigidBody3D, &Variant),
+    },
+    CharacterBody {
+        get: fn(&CharacterBody3D) -> Variant,
+        set: fn(&mut CharacterBody3D, &Variant),
     },
     Environment {
         get: fn(&Environment) -> Variant,
@@ -421,6 +434,18 @@ names! {
         DoubleSided "double_sided"
         ShadowsOnly "shadows_only"
     }
+    ShapeKind3D SHAPE_KIND {
+        Box "box"
+        Sphere "sphere"
+        Capsule "capsule"
+        WorldBoundary "world_boundary"
+    }
+    MotionMode MOTION_MODE { Grounded "grounded" Floating "floating" }
+    PlatformOnLeave PLATFORM_ON_LEAVE {
+        AddVelocity "add_velocity"
+        AddUpwardVelocity "add_upward_velocity"
+        DoNothing "do_nothing"
+    }
     DirectionalShadowMode DIRECTIONAL_SHADOW_MODE {
         Orthogonal "orthogonal"
         Parallel2Splits "parallel_2_splits"
@@ -464,6 +489,28 @@ macro_rules! field {
     };
 }
 
+/// A property of a body that is a number of its shape.
+macro_rules! shape {
+    ($access:ident, $name:literal, $field:ident, $kind:expr, $default:literal) => {
+        Property3D {
+            name: $name,
+            section: "Collision",
+            kind: $kind,
+            default: $default,
+            in_files: true,
+            since: 8,
+            access: Access::$access {
+                get: |b| b.shape.$field.to_variant(),
+                set: |b, value| {
+                    if let Some(value) = Field::from_variant(value) {
+                        b.shape.$field = value;
+                    }
+                },
+            },
+        }
+    };
+}
+
 const VEC3: Property3DKind = Property3DKind::Vec3 { step: 0.1 };
 const LENGTH: Property3DKind = float(0.0, 1e6, 0.1);
 const ENERGY: Property3DKind = float(0.0, 1000.0, 0.1);
@@ -475,6 +522,13 @@ const SPOT_ANGLE_ATTENUATION: Property3DKind = float(0.001, 1000.0, 0.01);
 const SHADOW_BIAS: Property3DKind = float(0.0, 10.0, 0.001);
 const SHADOW_SPLIT: Property3DKind = float(0.0, 1.0, 0.001);
 const NORMAL_SCALE: Property3DKind = float(-16.0, 16.0, 0.01);
+const DAMP: Property3DKind = float(0.0, 100.0, 0.01);
+const FACTOR: Property3DKind = float(-100.0, 100.0, 0.1);
+const ANGLE: Property3DKind = float(0.0, std::f32::consts::PI, 0.01);
+const LAYERS: Property3DKind = Property3DKind::Int {
+    min: 0,
+    max: u32::MAX as i64,
+};
 const MESH: Property3DKind = Property3DKind::Resource(ResourceKind3D::Mesh);
 const MATERIAL: Property3DKind = Property3DKind::Resource(ResourceKind3D::Material);
 
@@ -776,6 +830,93 @@ const TYPES: &[NodeType3D] = &[
         new: || NodeKind::SpotLight3D(SpotLight3D::default()),
     },
     NodeType3D {
+        name: "StaticBody3D",
+        properties: &[
+            POSITION,
+            ROTATION_DEGREES,
+            ROTATION,
+            QUATERNION,
+            SCALE,
+            shape!(StaticBody, "shape", kind, SHAPE_KIND, "\"box\""),
+            shape!(StaticBody, "shape_size", size, VEC3, "(1, 1, 1)"),
+            shape!(StaticBody, "shape_radius", radius, LENGTH, "0.5"),
+            shape!(StaticBody, "shape_height", height, LENGTH, "2"),
+            field!(since 8, StaticBody "Collision", collision_layer, LAYERS, "1"),
+            field!(since 8, StaticBody "Collision", collision_mask, LAYERS, "1"),
+            field!(since 8, StaticBody "Surface", friction, UNIT, "1"),
+            field!(since 8, StaticBody "Surface", bounce, UNIT, "0"),
+        ],
+        since: 8,
+        #[cfg(feature = "scene")]
+        new: || NodeKind::StaticBody3D(Box::default()),
+    },
+    NodeType3D {
+        name: "RigidBody3D",
+        properties: &[
+            POSITION,
+            ROTATION_DEGREES,
+            ROTATION,
+            QUATERNION,
+            SCALE,
+            shape!(RigidBody, "shape", kind, SHAPE_KIND, "\"box\""),
+            shape!(RigidBody, "shape_size", size, VEC3, "(1, 1, 1)"),
+            shape!(RigidBody, "shape_radius", radius, LENGTH, "0.5"),
+            shape!(RigidBody, "shape_height", height, LENGTH, "2"),
+            field!(since 8, RigidBody "Collision", collision_layer, LAYERS, "1"),
+            field!(since 8, RigidBody "Collision", collision_mask, LAYERS, "1"),
+            field!(since 8, RigidBody "Surface", friction, UNIT, "1"),
+            field!(since 8, RigidBody "Surface", bounce, UNIT, "0"),
+            field!(since 8, RigidBody "Body", mass, float(0.0, 1e6, 0.1), "1"),
+            field!(since 8, RigidBody "Body", gravity_scale, FACTOR, "1"),
+            field!(since 8, RigidBody "Body", lock_rotation, Property3DKind::Bool, "false"),
+            field!(since 8, RigidBody "Body", freeze, Property3DKind::Bool, "false"),
+            field!(since 8, RigidBody "Body", can_sleep, Property3DKind::Bool, "true"),
+            field!(since 8, RigidBody "Body", sleeping, Property3DKind::Bool, "false"),
+            field!(since 8, RigidBody "Body", contact_monitor, Property3DKind::Bool, "false"),
+            field!(since 8, RigidBody "Motion", linear_velocity, VEC3, "(0, 0, 0)"),
+            field!(since 8, RigidBody "Motion", angular_velocity, VEC3, "(0, 0, 0)"),
+            field!(since 8, RigidBody "Motion", linear_damp, DAMP, "0"),
+            field!(since 8, RigidBody "Motion", angular_damp, DAMP, "0"),
+            field!(since 8, RigidBody "Motion", constant_force, VEC3, "(0, 0, 0)"),
+            field!(since 8, RigidBody "Motion", constant_torque, VEC3, "(0, 0, 0)"),
+        ],
+        since: 8,
+        #[cfg(feature = "scene")]
+        new: || NodeKind::RigidBody3D(Box::default()),
+    },
+    NodeType3D {
+        name: "CharacterBody3D",
+        properties: &[
+            POSITION,
+            ROTATION_DEGREES,
+            ROTATION,
+            QUATERNION,
+            SCALE,
+            shape!(CharacterBody, "shape", kind, SHAPE_KIND, "\"capsule\""),
+            shape!(CharacterBody, "shape_size", size, VEC3, "(1, 1, 1)"),
+            shape!(CharacterBody, "shape_radius", radius, LENGTH, "0.5"),
+            shape!(CharacterBody, "shape_height", height, LENGTH, "2"),
+            field!(since 8, CharacterBody "Collision", collision_layer, LAYERS, "1"),
+            field!(since 8, CharacterBody "Collision", collision_mask, LAYERS, "1"),
+            field!(since 8, CharacterBody "Movement", velocity, VEC3, "(0, 0, 0)"),
+            field!(since 8, CharacterBody "Movement", up_direction, VEC3, "(0, 1, 0)"),
+            field!(since 8, CharacterBody "Movement", motion_mode, MOTION_MODE, "\"grounded\""),
+            field!(since 8, CharacterBody "Movement", max_slides, count(1), "6"),
+            field!(since 8, CharacterBody "Movement", slide_on_ceiling, Property3DKind::Bool, "true"),
+            field!(since 8, CharacterBody "Movement", wall_min_slide_angle, ANGLE, "0.2617994"),
+            field!(since 8, CharacterBody "Movement", safe_margin, float(0.0, 1.0, 0.001), "0.001"),
+            field!(since 8, CharacterBody "Floor", floor_max_angle, ANGLE, "0.7853982"),
+            field!(since 8, CharacterBody "Floor", floor_snap_length, LENGTH, "0.1"),
+            field!(since 8, CharacterBody "Floor", floor_stop_on_slope, Property3DKind::Bool, "true"),
+            field!(since 8, CharacterBody "Floor", floor_block_on_wall, Property3DKind::Bool, "true"),
+            field!(since 8, CharacterBody "Floor", floor_constant_speed, Property3DKind::Bool, "false"),
+            field!(since 8, CharacterBody "Floor", platform_on_leave, PLATFORM_ON_LEAVE, "\"add_velocity\""),
+        ],
+        since: 8,
+        #[cfg(feature = "scene")]
+        new: || NodeKind::CharacterBody3D(Box::default()),
+    },
+    NodeType3D {
         name: "WorldEnvironment",
         properties: &[
             field!(Environment "Background", background_mode, BACKGROUND_MODE, "\"clear_color\""),
@@ -871,6 +1012,9 @@ impl Property3D {
             (Access::Light { get, .. }, NodeKind::DirectionalLight3D(l)) => get(l),
             (Access::OmniLight { get, .. }, NodeKind::OmniLight3D(l)) => get(l),
             (Access::SpotLight { get, .. }, NodeKind::SpotLight3D(l)) => get(l),
+            (Access::StaticBody { get, .. }, NodeKind::StaticBody3D(b)) => get(b),
+            (Access::RigidBody { get, .. }, NodeKind::RigidBody3D(b)) => get(b),
+            (Access::CharacterBody { get, .. }, NodeKind::CharacterBody3D(b)) => get(b),
             (Access::Environment { get, .. }, NodeKind::WorldEnvironment(e)) => get(e),
             // Only one type of node has these, or none.
             _ => Variant::Nil,
@@ -908,6 +1052,9 @@ pub(crate) fn set_from_file(node: &mut Node, name: &str, value: &Variant) -> Res
         (Access::Light { set, .. }, NodeKind::DirectionalLight3D(l)) => set(l, &value),
         (Access::OmniLight { set, .. }, NodeKind::OmniLight3D(l)) => set(l, &value),
         (Access::SpotLight { set, .. }, NodeKind::SpotLight3D(l)) => set(l, &value),
+        (Access::StaticBody { set, .. }, NodeKind::StaticBody3D(b)) => set(b, &value),
+        (Access::RigidBody { set, .. }, NodeKind::RigidBody3D(b)) => set(b, &value),
+        (Access::CharacterBody { set, .. }, NodeKind::CharacterBody3D(b)) => set(b, &value),
         (Access::Environment { set, .. }, NodeKind::WorldEnvironment(e)) => set(e, &value),
         _ => {}
     }
@@ -1102,6 +1249,21 @@ impl SceneTree {
             Access::SpotLight { set, .. } => {
                 if let Some(l) = self.spot_light_3d_mut(id) {
                     set(l, &value);
+                }
+            }
+            Access::StaticBody { set, .. } => {
+                if let Some(b) = self.static_body_3d_mut(id) {
+                    set(b, &value);
+                }
+            }
+            Access::RigidBody { set, .. } => {
+                if let Some(b) = self.rigid_body_3d_mut(id) {
+                    set(b, &value);
+                }
+            }
+            Access::CharacterBody { set, .. } => {
+                if let Some(b) = self.character_body_3d_mut(id) {
+                    set(b, &value);
                 }
             }
             Access::Environment { set, .. } => {

@@ -461,6 +461,7 @@ impl SceneTree {
 
     /// The next update places this node and the 3D nodes below it anew.
     pub(crate) fn note_3d(&mut self, id: NodeId) {
+        self.note_space_3d(id);
         if self.touched.add(id.index, PLACE_3D) != 0 {
             self.transforms_3d.noted.push(id.index);
         }
