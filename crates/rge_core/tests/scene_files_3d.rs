@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use rge_core::prelude::*;
 use rge_core::scene_file::{NodeDesc, PropertyValue};
 use rge_core::{
-    PackedScene, Property3DKind, ResourceKind3D, SceneError, TweenValue, node_types_3d,
-    resource_types_3d,
+    PackedScene, Property3DKind, RenderTonemap, ResourceKind3D, SceneError, TweenValue,
+    node_type_3d, node_types_3d, resource_types_3d,
 };
 
 fn parse(text: &str) -> PackedScene {
@@ -809,6 +809,53 @@ fn every_property_of_a_resource_is_saved() {
             }
         }
     }
+}
+
+/// The same for the settings of a `WorldEnvironment`, down to both ends of the
+/// range of each number.
+#[test]
+fn every_property_of_an_environment_is_saved() {
+    let environment = |tree: &SceneTree, id| tree.environment(id).cloned().expect("it is one");
+    let of = |fields: &str| {
+        let text = format!("(type: \"WorldEnvironment\", properties: {{{fields}}})");
+        load(&parse(&text))
+    };
+    let t = node_type_3d("WorldEnvironment").unwrap();
+    for p in t.properties {
+        let other: Vec<String> = match p.kind {
+            Property3DKind::Float { min, max, .. } => vec![min.to_string(), max.to_string()],
+            Property3DKind::Color => vec!["(0.45, 0.1, 0.9)".into()],
+            Property3DKind::Enum(names) => names.iter().map(|n| format!("\"{n}\"")).collect(),
+            other => panic!("{other:?} is not tested"),
+        };
+        for value in other.iter().map(|v| &**v).chain([p.default]) {
+            let (tree, id) = of(&format!("\"{}\": {value}", p.name));
+            let loaded = environment(&tree, id);
+            let what = format!("{}: {value}", p.name);
+            let is_default = loaded == Environment::default();
+            let is_same = match (value.parse::<f32>(), p.default.parse::<f32>()) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => value == p.default,
+            };
+            assert_eq!(is_default, is_same, "{what}");
+            let saved = PackedScene::pack(&tree, id, "").unwrap().to_ron().unwrap();
+            assert_eq!(saved.contains(p.name), !is_default, "{saved}");
+            assert!(saved.contains("format: 3"), "{saved}");
+            let (again, id) = load(&parse(&saved));
+            assert_eq!(environment(&again, id), loaded, "{saved}");
+        }
+    }
+    let (tree, id) = of("\"tonemap_mode\": \"agx\", \"tonemap_exposure\": 1.5");
+    let e = environment(&tree, id);
+    assert_eq!((e.tonemap_mode, e.tonemap_exposure), (ToneMapper::Agx, 1.5));
+    // Both ends count as they are.
+    let white = "\"tonemap_mode\": \"reinhardt\", \"tonemap_white\": 1000";
+    let (tree, id) = of(&format!("{white}, \"tonemap_exposure\": 1000"));
+    let tonemap = RenderTonemap::new(&environment(&tree, id));
+    assert_eq!((tonemap.exposure, tonemap.params[0]), (1000.0, 1e6));
+    let message = error("(type: \"WorldEnvironment\", properties: {\"tonemap_mode\": \"soft\"})");
+    let names = "\"linear\" or \"reinhardt\" or \"filmic\" or \"aces\" or \"agx\"";
+    assert!(message.contains(names), "{message}");
 }
 
 #[test]

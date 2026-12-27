@@ -60,7 +60,7 @@ hint_of() {
     positional_audio) echo "click or WASD: walk (the first click starts the sound) · L: listener on/off" ;;
     lights) echo "mouse: torch · wheel or W/S: torch height · Q/E: turn the sun · 1/2: sun/torch · N: normal maps" ;;
     star_map) echo "wheel, Q/E or a pinch: zoom · drag: move · F: sharp (MSDF) or normal font · R: reset" ;;
-    meshes_3d) echo "drag or arrows: look around · wheel, W/S or a pinch: distance · Q/E: sun · U: unshaded · O: orthogonal" ;;
+    meshes_3d) echo "drag or arrows: look around · wheel, W/S or a pinch: distance · Q/E: sun · U: unshaded · O: orthogonal · M: smooth edges" ;;
     *) echo "" ;;
   esac
 }

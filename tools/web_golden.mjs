@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Draws the 3D golden scenes in Chrome with WebGL2 and compares them with the
-// PNGs in crates/rge/tests/golden/, which Vulkan made (tests/golden.rs).
+// PNGs in crates/rge/tests/golden/, which Vulkan made (tests/golden.rs). Three
+// times: as it is, in a browser that says that it has no float targets, and in
+// one that says it has them and then fails without a word.
 //
 //   cargo build -p rge --example web_golden --target wasm32-unknown-unknown
 //   wasm-bindgen --target web --no-typescript --out-dir target/web_golden \
@@ -25,7 +27,7 @@ const TOLERANCE = 8;
 const MAX_DIFFERENT = 0.002;
 /// And at most this many in any square of 8 x 8 pixels.
 const MAX_IN_SQUARE = 16;
-/// Frames of the browser between the first draw call and the screenshot.
+/// Frames of the browser between the log line about 3D and the screenshot.
 const FRAMES = 10;
 /// A scene that is not drawn by then never will be, and a browser that does not
 /// answer for so long hangs.
@@ -46,6 +48,19 @@ const count = Number(table.match(/SCENES: \[Scene3D; (\d+)\]/)?.[1]);
 if (names.length === 0 || names.length !== count) {
   throw new Error(`found ${names.length} names of ${count} scenes in scenes_3d.rs`);
 }
+
+/// What the log has to say about how 3D is drawn.
+const FLOAT = "3D: float target, 4 samples";
+const SIMPLE = "3D: simple (no float target), 4 samples";
+/// `isHidden`: the browser does not know the extensions for float targets.
+/// `isBroken`: those with samples cannot be made, which only `glGetError` tells.
+/// For what is simple there may be a PNG of its own, NAME.simple.png.
+const runs = [
+  { title: "as it is", names, says: FLOAT },
+  { title: "no float targets", names, says: SIMPLE, isHidden: true },
+  // Pictures that are drawn only once would stay empty.
+  { title: "broken float targets", names: ["picture_3d", "bright_3d"], says: SIMPLE, isBroken: true },
+];
 
 /// Width and height, which every PNG begins with.
 function sizeOf(png) {
@@ -136,14 +151,16 @@ async function startBrowser() {
   let sessionId;
   const waiting = new Map();
   const errors = [];
+  const logs = [];
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     const { method, params } = message;
     if (message.id) {
       waiting.get(message.id)(message);
       waiting.delete(message.id);
-    } else if (method === "Runtime.consoleAPICalled" && ["error", "assert"].includes(params.type)) {
-      errors.push(params.args.map((a) => a.value ?? a.description).join(" "));
+    } else if (method === "Runtime.consoleAPICalled") {
+      const line = params.args.map((a) => a.value ?? a.description).join(" ");
+      (["error", "assert"].includes(params.type) ? errors : logs).push(line);
     } else if (method === "Runtime.exceptionThrown") {
       const { text, exception } = params.exceptionDetails;
       errors.push(`${text} ${exception?.description ?? exception?.value ?? ""}`);
@@ -182,15 +199,23 @@ async function startBrowser() {
   ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
   await send("Page.enable");
   await send("Runtime.enable");
-  await send("Page.addScriptToEvaluateOnNewDocument", { source: `(${watch})()` });
-  return { send, evaluate, errors, close };
+  let script;
+  /// From the next page on.
+  const setUp = async (run) => {
+    if (script) await send("Page.removeScriptToEvaluateOnNewDocument", script);
+    const { isHidden = false, isBroken = false } = run;
+    const source = `(${watch})(${isHidden}, ${isBroken})`;
+    script = await send("Page.addScriptToEvaluateOnNewDocument", { source });
+  };
+  return { send, evaluate, setUp, errors, logs, close };
 }
 
 /// Runs in every page before its own scripts: without `navigator.gpu` the
-/// renderer takes WebGL2, and what it does with that is written down.
-function watch() {
+/// renderer takes WebGL2, and what it does with that is written down. For the
+/// rest see `runs`.
+function watch(isHidden, isBroken) {
   Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });
-  const seen = { contexts: [], isDrawn: false };
+  const seen = { contexts: [], floats: 0 };
   globalThis.seenByWebGolden = seen;
   const { getContext } = HTMLCanvasElement.prototype;
   HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
@@ -199,14 +224,26 @@ function watch() {
     return context;
   };
   const { prototype } = WebGL2RenderingContext;
-  for (const name of Object.getOwnPropertyNames(prototype)) {
-    if (!/^draw(Arrays|Elements|RangeElements)/.test(name)) continue;
-    const draw = prototype[name];
+  const RGBA16F = 0x881a;
+  const wrap = (name, change) => {
+    const original = prototype[name];
     prototype[name] = function (...values) {
-      seen.isDrawn = true;
-      return draw.apply(this, values);
+      return change((...changed) => original.apply(this, changed), ...values);
     };
-  }
+  };
+  wrap("texStorage2D", (make, target, levels, format, ...size) => {
+    seen.floats += format === RGBA16F;
+    return make(target, levels, format, ...size);
+  });
+  wrap("renderbufferStorageMultisample", (make, target, samples, format, ...size) => {
+    seen.floats += format === RGBA16F;
+    // No GPU has so many.
+    return make(target, isBroken && format === RGBA16F ? 999 : samples, format, ...size);
+  });
+  if (!isHidden) return;
+  const hidden = ["EXT_color_buffer_float", "EXT_color_buffer_half_float"];
+  wrap("getSupportedExtensions", (get) => get()?.filter((name) => !hidden.includes(name)));
+  wrap("getExtension", (get, name) => (hidden.includes(name) ? null : get(name)));
 }
 
 /// Runs in the browser: how much two pictures differ, and a picture of where.
@@ -290,34 +327,41 @@ async function open({ send, evaluate }, url) {
 }
 
 /// A screenshot of the scene, or an error that says why there is none.
-async function capture(browser, base, name, [width, height]) {
-  const { send, evaluate, errors } = browser;
+async function capture(browser, base, name, { says, isHidden, isBroken }, [width, height]) {
+  const { send, evaluate, errors, logs } = browser;
   errors.length = 0;
+  logs.length = 0;
   const fail = (what) => {
-    throw new Error([what, ...errors].join("\n  "));
+    throw new Error([what, ...logs, ...errors].join("\n  "));
   };
   await send("Emulation.setDeviceMetricsOverride", {
     width, height, deviceScaleFactor: 1, mobile: false,
   });
   await open(browser, `${base}/scene/${name}`);
   const start = Date.now();
-  while (!(await evaluate("seenByWebGolden.isDrawn"))) {
+  const about3D = () => logs.filter((line) => line.includes("3D: "));
+  while (about3D().length === 0) {
     if (errors.length > 0) fail("it does not start");
-    if (Date.now() - start > TIMEOUT_MS) fail(`nothing is drawn after ${TIMEOUT_MS / 1000} s`);
+    if (Date.now() - start > TIMEOUT_MS) fail(`nothing is drawn in 3D after ${TIMEOUT_MS / 1000} s`);
     await sleep(50);
   }
   const seen = await evaluate(`new Promise((done) => {
     const canvas = document.getElementById("rge");
-    const { contexts } = seenByWebGolden;
+    const { contexts, floats } = seenByWebGolden;
     const step = (left) => left > 0
       ? requestAnimationFrame(() => step(left - 1))
-      : done({ size: [canvas.width, canvas.height], contexts });
+      : done({ size: [canvas.width, canvas.height], contexts, floats });
     step(${FRAMES});
   })`);
   if (!seen.contexts.includes("webgl2")) fail(`it does not use WebGL2: ${seen.contexts}`);
   if (seen.size.join() !== [width, height].join()) {
     fail(`the canvas has ${seen.size.join(" x ")} pixels, not ${width} x ${height}`);
   }
+  if (!about3D().every((line) => line.includes(says))) fail(`the log should say "${says}"`);
+  // Only what the browser says it can do should be tried.
+  const refused = logs.filter((line) => line.includes("3D is not drawn with"));
+  if (refused.length > 0 !== Boolean(isBroken)) fail(`the GPU refuses ${refused.length} ways`);
+  if (Boolean(seen.floats) === Boolean(isHidden)) fail(`it makes ${seen.floats} float targets`);
   const { data } = await send("Page.captureScreenshot", { format: "png" });
   if (errors.length > 0) fail("errors in the console");
   return data;
@@ -339,37 +383,49 @@ const report = (isGood, line) => {
   if (!isGood) failed += 1;
   console.log(`${isGood ? "ok    " : "FAILED"} ${line}`);
 };
+const selfTest = async (name) => {
+  const url = `${base}/golden/${name}.png`;
+  await open(browser, `${base}/empty`);
+  for (const change of ["same", "moved", "darker"]) {
+    const difference = await compareAs(name, url, change);
+    const isGood = isTooLarge(difference) === (change !== "same");
+    report(isGood, `${name}, ${change}: ${describe(difference)}`);
+  }
+};
+const test = async (name, run) => {
+  const simple = `${name}.simple`;
+  const hasSimple = run.says === SIMPLE && fs.existsSync(path.join(goldens, `${simple}.png`));
+  const expected = hasSimple ? simple : name;
+  const golden = fs.readFileSync(path.join(goldens, `${expected}.png`));
+  let actual;
+  try {
+    actual = await capture(browser, base, name, run, sizeOf(golden));
+  } catch (error) {
+    report(false, `${name}: ${error.message}`);
+    return;
+  }
+  // Nothing else runs in the page that compares.
+  await open(browser, `${base}/empty`);
+  const difference = await compareAs(expected, `data:image/png;base64,${actual}`, "same");
+  const isGood = !isTooLarge(difference);
+  report(isGood, `${expected}: ${describe(difference)}`);
+  if (!isGood) {
+    fs.mkdirSync(differences, { recursive: true });
+    const start = `${name}.${run.title.replaceAll(" ", "_")}`;
+    const write = (what, data) =>
+      fs.writeFileSync(path.join(differences, `${start}.${what}.png`), data, "base64");
+    write("actual", actual);
+    if (difference.picture) write("difference", difference.picture);
+  }
+};
 try {
-  for (const name of names) {
-    const url = `${base}/golden/${name}.png`;
-    if (isSelfTest) {
-      await open(browser, `${base}/empty`);
-      for (const change of ["same", "moved", "darker"]) {
-        const difference = await compareAs(name, url, change);
-        const isGood = isTooLarge(difference) === (change !== "same");
-        report(isGood, `${name}, ${change}: ${describe(difference)}`);
-      }
-      continue;
-    }
-    const golden = fs.readFileSync(path.join(goldens, `${name}.png`));
-    let actual;
-    try {
-      actual = await capture(browser, base, name, sizeOf(golden));
-    } catch (error) {
-      report(false, `${name}: ${error.message}`);
-      continue;
-    }
-    // Nothing else runs in the page that compares.
-    await open(browser, `${base}/empty`);
-    const difference = await compareAs(name, `data:image/png;base64,${actual}`, "same");
-    const isGood = !isTooLarge(difference);
-    report(isGood, `${name}: ${describe(difference)}`);
-    if (!isGood) {
-      fs.mkdirSync(differences, { recursive: true });
-      const write = (what, data) =>
-        fs.writeFileSync(path.join(differences, `${name}.${what}.png`), data, "base64");
-      write("actual", actual);
-      if (difference.picture) write("difference", difference.picture);
+  if (isSelfTest) {
+    for (const name of names) await selfTest(name);
+  } else {
+    for (const run of runs) {
+      console.log(`${run.title}:`);
+      await browser.setUp(run);
+      for (const name of run.names) await test(name, run);
     }
   }
 } finally {

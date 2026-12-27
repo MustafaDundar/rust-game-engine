@@ -6,22 +6,33 @@
 
 use bytemuck::{Pod, Zeroable};
 use rge_core::{
-    Batch3D, Batches3D, BlendMode, CullMode3D, Material3DId, RenderScene3D, RenderWorld3D,
-    Transparency,
+    Batch3D, Batches3D, BlendMode, CullMode3D, RenderScene3D, RenderWorld3D, ToneMapper,
+    Transparency, Vec3,
 };
 
 use crate::{PipelineParts, Renderer};
 
 mod mips;
 mod resources;
+mod ways;
 
 use mips::{MipPipelines, Samplers3D};
 pub(crate) use resources::Canvas3D;
 use resources::{DEPTH_FORMAT, MaterialParts, Place, Vertex};
+use ways::Made;
+use ways::Shape;
+pub use ways::Way3D;
+pub(crate) use ways::{Abilities, LaterError, Ways3D};
 
-const MESH_WGSL: &str = include_str!("mesh.wgsl");
+const MESH_WGSL: &str = concat!(include_str!("tonemap.wgsl"), include_str!("mesh.wgsl"));
 
-/// The uniform block of a frame. Layout must match `mesh.wgsl`.
+const TONEMAP_WGSL: &str = concat!(
+    include_str!("tonemap.wgsl"),
+    include_str!("tonemap_pass.wgsl")
+);
+
+/// The uniform block of a frame. Layout must match `mesh.wgsl` and
+/// `tonemap_pass.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct Frame3D {
@@ -35,12 +46,29 @@ struct Frame3D {
     background: [f32; 4],
     /// Seconds since the game started, and 1 if all is unshaded.
     params: [f32; 4],
+    /// The number of the mode, the exposure, and 1 if meshes are drawn in the
+    /// colors of the screen.
+    tonemap: [f32; 4],
+    tonemap_params: [f32; 4],
+}
+
+/// 1 if meshes are drawn in the colors of the screen, for `Frame3D::tonemap`.
+fn at_once(way: Way3D) -> f32 {
+    f32::from(u8::from(!way.is_float()))
 }
 
 impl Frame3D {
-    fn new(scene: &RenderScene3D, time: f32) -> Self {
+    fn new(scene: &RenderScene3D, time: f32, way: Way3D) -> Self {
         let view = scene.camera.view_matrix();
         let sun = scene.sun.as_ref();
+        // As `tonemap` in `tonemap.wgsl` has them.
+        let mode = match scene.tonemap.mode {
+            ToneMapper::Reinhardt => 1.0,
+            ToneMapper::Filmic => 2.0,
+            ToneMapper::Aces => 3.0,
+            ToneMapper::Agx => 4.0,
+            _ => 0.0,
+        };
         Self {
             view_proj: (scene.camera.projection_matrix() * view).to_cols_array_2d(),
             view: view.to_cols_array_2d(),
@@ -50,21 +78,24 @@ impl Frame3D {
             ambient: scene.ambient.extend(0.0).to_array(),
             background: scene.background.extend(1.0).to_array(),
             params: [time, f32::from(u8::from(scene.unshaded)), 0.0, 0.0],
+            tonemap: [mode, scene.tonemap.exposure, at_once(way), 0.0],
+            tonemap_params: scene.tonemap.params,
         }
     }
 }
 
-/// What needs a pipeline of its own: which triangles are not drawn, and whether
-/// what is behind shines through.
+/// What needs a pipeline of its own: what is drawn into, which triangles are not
+/// drawn, and whether what is behind shines through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Look {
+    way: Way3D,
     culled: Option<wgpu::Face>,
     is_transparent: bool,
 }
 
 impl Look {
-    fn of(world: &RenderWorld3D, material: Material3DId, is_mirrored: bool) -> Self {
-        let material = world.materials.get(&material).map(|(_, m)| m);
+    fn of(world: &RenderWorld3D, batch: &Batch3D, way: Way3D) -> Self {
+        let material = world.materials.get(&batch.material).map(|(_, m)| m);
         let culled = match material.map(|m| m.cull_mode).unwrap_or_default() {
             CullMode3D::Back => Some(wgpu::Face::Back),
             CullMode3D::Front => Some(wgpu::Face::Front),
@@ -75,7 +106,8 @@ impl Look {
             wgpu::Face::Front => wgpu::Face::Back,
         });
         Self {
-            culled: if is_mirrored { turned } else { culled },
+            way,
+            culled: if batch.mirrored { turned } else { culled },
             is_transparent: material.is_some_and(|m| m.transparency == Transparency::Alpha),
         }
     }
@@ -86,8 +118,14 @@ pub(crate) struct Pipelines3D {
     module: wgpu::ShaderModule,
     material_layout: wgpu::BindGroupLayout,
     mesh_layout: wgpu::PipelineLayout,
-    background: wgpu::RenderPipeline,
-    /// Made when they are first needed. There are at most six.
+    background_layout: wgpu::PipelineLayout,
+    /// Of the group with the light of a scene.
+    light_layout: wgpu::BindGroupLayout,
+    tonemap_layout: wgpu::PipelineLayout,
+    /// All are made when they are first needed. There are at most six for the
+    /// meshes of each way.
+    tonemap: Option<wgpu::RenderPipeline>,
+    backgrounds: Vec<(Way3D, wgpu::RenderPipeline)>,
     meshes: Vec<(Look, wgpu::RenderPipeline)>,
     samplers: Samplers3D,
     mips: MipPipelines,
@@ -105,12 +143,7 @@ pub(crate) enum Support3D {
 }
 
 impl Pipelines3D {
-    fn new(
-        device: &wgpu::Device,
-        globals_layout: &wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
-        source: &str,
-    ) -> Self {
+    fn new(device: &wgpu::Device, globals_layout: &wgpu::BindGroupLayout, source: &str) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rge mesh shader"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -161,22 +194,32 @@ impl Pipelines3D {
             &[Some(globals_layout), Some(&material_layout)],
         );
         let background_layout = layout("rge 3D background layout", &[Some(globals_layout)]);
-        let background = PipelineParts {
-            label: "rge 3D background",
-            layout: Some(&background_layout),
-            module: &module,
-            entries: ["vs_background", "fs_background"],
-            buffers: &[],
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(depth(false, wgpu::CompareFunction::Always)),
-            target: format.into(),
-        };
-        let background = background.make(device);
+        // Read pixel by pixel: not every GPU can filter it.
+        let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rge 3D light layout"),
+            entries: &[entry(
+                0,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            )],
+        });
+        let tonemap_layout = layout(
+            "rge tonemap layout",
+            &[Some(globals_layout), Some(&light_layout)],
+        );
         Self {
             module,
             material_layout,
             mesh_layout,
-            background,
+            background_layout,
+            light_layout,
+            tonemap_layout,
+            tonemap: None,
+            backgrounds: Vec::new(),
             meshes: Vec::new(),
             samplers: Samplers3D::new(device),
             mips: Vec::new(),
@@ -188,11 +231,74 @@ impl Pipelines3D {
         all.find(|(l, _)| *l == look).map(|(_, pipeline)| pipeline)
     }
 
+    fn background(&self, way: Way3D) -> Option<&wgpu::RenderPipeline> {
+        let mut all = self.backgrounds.iter();
+        all.find(|(w, _)| *w == way).map(|(_, pipeline)| pipeline)
+    }
+
+    /// Fills the pass with the colors of the light that `made` has.
+    fn tonemap(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup, made: &Made) {
+        let (Some(pipeline), Some((_, light))) = (&self.tonemap, &made.light) else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, frame, &[]);
+        pass.set_bind_group(1, light, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// `target` is the format of the picture.
+    fn make_tonemap(
+        &self,
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rge tonemap shader"),
+            source: wgpu::ShaderSource::Wgsl(TONEMAP_WGSL.into()),
+        });
+        PipelineParts {
+            label: "rge tonemap",
+            layout: Some(&self.tonemap_layout),
+            module: &module,
+            entries: ["vs_tonemap", "fs_tonemap"],
+            buffers: &[],
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            samples: 1,
+            target: target.into(),
+        }
+        .make(device)
+    }
+
+    /// `target` is the format of the picture, `samples` those of the way.
+    fn make_background(
+        &self,
+        device: &wgpu::Device,
+        way: Way3D,
+        target: wgpu::TextureFormat,
+        samples: u32,
+    ) -> wgpu::RenderPipeline {
+        PipelineParts {
+            label: "rge 3D background",
+            layout: Some(&self.background_layout),
+            module: &self.module,
+            entries: ["vs_background", "fs_background"],
+            buffers: &[],
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(depth(false, wgpu::CompareFunction::Always)),
+            samples,
+            target: way.format(target).into(),
+        }
+        .make(device)
+    }
+
     fn make(
         &self,
         device: &wgpu::Device,
         look: Look,
-        format: wgpu::TextureFormat,
+        target: wgpu::TextureFormat,
+        samples: u32,
     ) -> wgpu::RenderPipeline {
         // Transparent ones hide nothing, but what is in front hides them. What is
         // at the same place does not: a tint over a model has its mesh.
@@ -214,8 +320,9 @@ impl Pipelines3D {
                 ..Default::default()
             },
             depth_stencil: Some(depth(!look.is_transparent, compare)),
+            samples,
             target: wgpu::ColorTargetState {
-                format,
+                format: look.way.format(target),
                 blend: look
                     .is_transparent
                     .then(|| Renderer::blend_state(BlendMode::Mix)),
@@ -246,10 +353,37 @@ pub(crate) struct Target3D<'a> {
     pub view: &'a wgpu::TextureView,
     /// Of the whole target.
     pub size: (u32, u32),
-    /// The game area: origin and size.
+    /// The game area: origin and size. What is outside of it is left black.
     pub area: [f32; 4],
-    /// Whether there is something outside of it, which is left black.
-    pub has_bars: bool,
+    /// What the whole target is cleared with if the background needs nothing
+    /// else, see [`plain_background`].
+    pub background: Option<wgpu::Color>,
+}
+
+/// The color of the background, if there is no curve for it. A GPU rounds what it
+/// clears with not always like what it draws, so whatever has no bars is cleared:
+/// then it is the same color as without a camera.
+pub(crate) fn plain_background(scene: &RenderScene3D) -> Option<wgpu::Color> {
+    let is_plain = scene.tonemap.mode == ToneMapper::Linear;
+    // As `finish` in `mesh.wgsl`.
+    let seen = (scene.background * scene.tonemap.exposure).clamp(Vec3::ZERO, Vec3::splat(4096.0));
+    let [r, g, b] = seen.to_array().map(f64::from);
+    is_plain.then_some(wgpu::Color { r, g, b, a: 1.0 })
+}
+
+impl Target3D<'_> {
+    /// The pixels whose middle is in the game area, as for the canvas: origin
+    /// and size.
+    fn pixels(&self) -> [u32; 4] {
+        let edges = |from: f32, len: f32, most: u32| {
+            let from_px = (from.round() as u32).min(most);
+            (from_px, ((from + len).round() as u32).clamp(from_px, most))
+        };
+        let [x, y, w, h] = self.area;
+        let (left, right) = edges(x, w, self.size.0);
+        let (top, bottom) = edges(y, h, self.size.1);
+        [left, top, right - left, bottom - top]
+    }
 }
 
 /// What a 3D pass drew.
@@ -262,14 +396,13 @@ pub(crate) struct Drawn3D {
 }
 
 impl Renderer {
-    /// Makes the shader and the pipeline of the background, at the first call.
+    /// Makes the shader and what all pipelines share, at the first call.
     fn load_3d(&mut self, source: &str) {
         if !matches!(self.support_3d, Support3D::Unknown) {
             return;
         }
-        let (made, error) = self.catching(|device| {
-            Pipelines3D::new(device, &self.globals_layout, self.target_format, source)
-        });
+        let (made, error) =
+            self.catching(|device| Pipelines3D::new(device, &self.globals_layout, source));
         self.support_3d = match error {
             None => Support3D::Ready(Box::new(made)),
             Some(e) => {
@@ -279,19 +412,75 @@ impl Renderer {
         };
     }
 
+    /// Makes the pipelines that all scenes need for a way and that are not there
+    /// yet. Returns what the GPU has against them.
+    fn ensure_way(&self, pipelines: &mut Pipelines3D, way: Way3D) -> Result<(), wgpu::Error> {
+        let target = self.target_format;
+        if pipelines.background(way).is_none() {
+            let samples = self.ways_3d.samples(way);
+            let make = |device: &_| pipelines.make_background(device, way, target, samples);
+            let (made, error) = self.catching(make);
+            error.map_or(Ok(()), Err)?;
+            pipelines.backgrounds.push((way, made));
+        }
+        if way.is_float() && pipelines.tonemap.is_none() {
+            let make = |device: &_| pipelines.make_tonemap(device, target);
+            let (made, error) = self.catching(make);
+            error.map_or(Ok(()), Err)?;
+            pipelines.tonemap = Some(made);
+        }
+        Ok(())
+    }
+
+    /// The same for those that `batches` need.
+    fn ensure_pipelines(
+        &self,
+        pipelines: &mut Pipelines3D,
+        way: Way3D,
+        world: &RenderWorld3D,
+        batches: &Batches3D,
+    ) -> Result<(), wgpu::Error> {
+        self.ensure_way(pipelines, way)?;
+        let samples = self.ways_3d.samples(way);
+        let target = self.target_format;
+        let mut last = None;
+        for batch in in_order(batches) {
+            let new = Some((batch.material, batch.mirrored));
+            if last == new {
+                continue;
+            }
+            last = new;
+            let look = Look::of(world, batch, way);
+            if pipelines.get(look).is_some() {
+                continue;
+            }
+            let make = |device: &_| pipelines.make(device, look, target, samples);
+            let (made, error) = self.catching(make);
+            error.map_or(Ok(()), Err)?;
+            pipelines.meshes.push((look, made));
+        }
+        Ok(())
+    }
+
     /// Uploads what a 3D scene needs that the GPU does not have yet, for a
-    /// target of `size` pixels. Returns whether [`Self::draw_3d`] can draw it.
+    /// target of `size` pixels. Returns the way that [`Self::draw_3d`] can draw
+    /// it, if there is one.
     pub(crate) fn prepare_3d(
         &mut self,
         scene: &RenderScene3D,
         time: f32,
         size: (u32, u32),
-    ) -> bool {
+    ) -> Option<Way3D> {
+        let shape: Shape = (size, scene.msaa);
         self.load_3d(MESH_WGSL);
         // Broken, unless it gets back there.
         let support = std::mem::replace(&mut self.support_3d, Support3D::Broken);
         let Support3D::Ready(mut pipelines) = support else {
-            return false;
+            return None;
+        };
+        let Some(mut way) = self.ensure_targets(shape, &mut pipelines) else {
+            self.support_3d = Support3D::Ready(pipelines);
+            return None;
         };
         let world = &*scene.world;
         let bytes = size_of::<Frame3D>() as u64;
@@ -300,26 +489,24 @@ impl Renderer {
             canvas.unwrap_or_else(|| Canvas3D::new(&self.device, &self.globals_layout, bytes));
 
         let has_changed = world.batches(&scene.camera.frustum(), &mut canvas.batches);
-        let mut last = None;
         // What is drawn as before has its pipelines.
-        let all = has_changed.then(|| in_order(&canvas.batches));
-        for batch in all.into_iter().flatten() {
-            let new = Some((batch.material, batch.mirrored));
-            if last == new {
-                continue;
+        while has_changed || canvas.way != Some(way) {
+            match self.ensure_pipelines(&mut pipelines, way, world, &canvas.batches) {
+                Ok(()) => {
+                    canvas.way = Some(way);
+                    break;
+                }
+                Err(e) => {
+                    if !self.refuse(way, scene.msaa, &e.to_string()) {
+                        return None;
+                    }
+                }
             }
-            last = new;
-            let look = Look::of(world, batch.material, batch.mirrored);
-            if pipelines.get(look).is_some() {
-                continue;
-            }
-            let (made, error) =
-                self.catching(|device| pipelines.make(device, look, self.target_format));
-            if let Some(e) = error {
-                self.error(format!("nothing is drawn in 3D: {e}"));
-                return false;
-            }
-            pipelines.meshes.push((look, made));
+            let Some(next) = self.ensure_targets(shape, &mut pipelines) else {
+                self.support_3d = Support3D::Ready(pipelines);
+                return None;
+            };
+            way = next;
         }
         if has_changed {
             // Before anything is uploaded: wgpu compares each buffer that goes
@@ -342,8 +529,7 @@ impl Renderer {
             let most = self.device.limits().max_buffer_size;
             errors.extend(canvas.write_places(&self.device, &self.queue, world, most));
         }
-        canvas.ensure_depth(&self.device, size);
-        let frame = Frame3D::new(scene, time);
+        let frame = Frame3D::new(scene, time, way);
         self.queue
             .write_buffer(&canvas.frame.0, 0, bytemuck::bytes_of(&frame));
         self.canvas.scene_3d = Some(canvas);
@@ -351,7 +537,7 @@ impl Renderer {
         for e in errors {
             self.error(e);
         }
-        true
+        Some(way)
     }
 
     /// Clears the target and draws a scene that [`Self::prepare_3d`] took.
@@ -366,55 +552,26 @@ impl Renderer {
         else {
             return drawn;
         };
-        let Some(depth) = canvas.depth() else {
+        let Some(made) = self.ways_3d.targets((target.size, scene.msaa)) else {
             return drawn;
         };
-        let background = scene.background.as_dvec3();
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("rge 3D pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(match target.has_bars {
-                        true => wgpu::Color::BLACK,
-                        false => wgpu::Color {
-                            r: background.x,
-                            g: background.y,
-                            b: background.z,
-                            a: 1.0,
-                        },
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        let [x, y, w, h] = target.area;
-        pass.set_viewport(x, y, w, h, 0.0, 1.0);
-        // The pixels whose middle is in there, as for the canvas.
-        let edges = |from: f32, len: f32, most: u32| {
-            let from_px = (from.round() as u32).min(most);
-            (from_px, ((from + len).round() as u32).clamp(from_px, most))
+        let Some(background) = pipelines.background(made.way) else {
+            return drawn;
         };
-        let (left, right) = edges(x, w, target.size.0);
-        let (top, bottom) = edges(y, h, target.size.1);
-        pass.set_scissor_rect(left, top, right - left, bottom - top);
+        // Light says where there is nothing but that color: `tonemap_pass.wgsl`.
+        let a = f64::from(at_once(made.way));
+        let clear = target.background.map(|color| wgpu::Color { a, ..color });
+        let clear = clear.unwrap_or(wgpu::Color::BLACK);
+        let mut pass = made.begin_pass(encoder, target.view, clear);
+        let [x, y, w, h] = target.pixels();
+        pass.set_scissor_rect(x, y, w, h);
+        // Whole pixels too: the samples at the edge would stay black.
+        let [x, y, w, h] = [x, y, w, h].map(|v| v as f32);
+        pass.set_viewport(x, y, w, h, 0.0, 1.0);
 
         pass.set_bind_group(0, &canvas.frame.1, &[]);
-        if target.has_bars {
-            pass.set_pipeline(&pipelines.background);
+        if target.background.is_none() {
+            pass.set_pipeline(background);
             pass.draw(0..3, 0..1);
         }
         pass.set_vertex_buffer(1, canvas.places.slice(..));
@@ -431,7 +588,7 @@ impl Renderer {
             // Only what is not as for the one before.
             let new = Some((batch.material, batch.mirrored));
             if look != new {
-                let of = Look::of(&scene.world, batch.material, batch.mirrored);
+                let of = Look::of(&scene.world, batch, made.way);
                 let Some(pipeline) = pipelines.get(of) else {
                     continue;
                 };
@@ -451,7 +608,30 @@ impl Renderer {
             pass.draw_indexed(0..triangles.count, 0, places);
             drawn.draw_calls += 1;
         }
+        // On GL the samples get to the picture only where the scissor lets them:
+        // the bars would stay as they were before.
+        pass.set_scissor_rect(0, 0, target.size.0, target.size.1);
         drawn
+    }
+
+    /// If [`Self::draw_3d`] left light: draws its colors into the picture, before
+    /// all that is 2D. The viewport of the pass is still the whole target, and
+    /// what is outside of the game area stays as it is.
+    pub(crate) fn tonemap_3d(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        target: &Target3D<'_>,
+        scene: &RenderScene3D,
+    ) {
+        let made = self.ways_3d.targets((target.size, scene.msaa));
+        let (Support3D::Ready(pipelines), Some(canvas), Some(made)) =
+            (&self.support_3d, &self.canvas.scene_3d, made)
+        else {
+            return;
+        };
+        let [x, y, w, h] = target.pixels();
+        pass.set_scissor_rect(x, y, w, h);
+        pipelines.tonemap(pass, &canvas.frame.1, made);
     }
 }
 
@@ -473,6 +653,377 @@ mod tests {
         let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false");
         assert!(!ci || renderer.is_ok(), "no software graphics driver");
         Some((guard, renderer.ok()?))
+    }
+
+    /// How many warnings about 3D this thread logged since the last call.
+    fn warnings() -> usize {
+        thread_local!(static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+        struct Counter;
+        impl log::Log for Counter {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                if record.level() == log::Level::Warn && record.target().contains("scene3d") {
+                    COUNT.set(COUNT.get() + 1);
+                }
+            }
+            fn flush(&self) {}
+        }
+        if log::set_logger(&Counter).is_ok() {
+            log::set_max_level(log::LevelFilter::Warn);
+        }
+        COUNT.take()
+    }
+
+    /// A red ball in front of blue, and a green square in 2D.
+    fn red_ball() -> SceneTree {
+        let mut tree = SceneTree::new();
+        tree.set_window_size(vec2(20.0, 10.0), 1.0);
+        tree.clear_color = Color::rgb(0.0, 0.0, 1.0);
+        let material = tree.materials_3d.add(StandardMaterial3D {
+            albedo_color: Color::RED,
+            shading_mode: rge_core::ShadingMode::Unshaded,
+            ..Default::default()
+        });
+        let mesh = tree.meshes.add(SphereMesh {
+            material,
+            ..Default::default()
+        });
+        let root = tree.root();
+        for node in [
+            Node::camera_3d("Camera", Camera3D::default()).with_position_3d(vec3(0.0, 0.0, 2.0)),
+            Node::mesh_instance_3d("Ball", mesh),
+            Node::rect("Rect", vec2(4.0, 4.0), Color::GREEN),
+        ] {
+            tree.add_child(root, node);
+        }
+        tree
+    }
+
+    fn picture(renderer: &mut Renderer, tree: &mut SceneTree) -> Vec<u8> {
+        tree.refresh();
+        let image = renderer.render_to_image(&tree.draw_list(), tree.textures.take_pending());
+        image.expect("a frame").rgba
+    }
+
+    /// Of the pixel in the middle and of that in the upper left corner.
+    fn two_pixels(rgba: &[u8]) -> [[u8; 3]; 2] {
+        [(5 * 20 + 10) * 4, 0].map(|at| rgba[at..at + 3].try_into().expect("three channels"))
+    }
+
+    #[test]
+    fn what_the_gpu_refuses_leaves_the_next_way() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        let ways: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
+        assert!(ways.len() > 1);
+        warnings();
+        for failing in 0..=ways.len() {
+            renderer.test_3d(Way3D::ALL[0], &ways[..failing]);
+            for frame in 0..3 {
+                let rgba = picture(&mut renderer, &mut tree);
+                let expected = ways.get(failing).copied();
+                assert_eq!(renderer.way_3d(), expected);
+                let ball = [255, 0, 0];
+                let sky = [0, 0, 255];
+                let middle = expected.map_or(sky, |_| ball);
+                assert_eq!(two_pixels(&rgba), [middle, [0, 255, 0]], "{failing}");
+                // Each once. After the last one there is an error.
+                let is_first = usize::from(frame == 0);
+                let all_fail = usize::from(expected.is_none());
+                assert_eq!(warnings(), (failing - all_fail) * is_first, "{failing}");
+                assert_eq!(renderer.take_errors().len(), all_fail * is_first);
+            }
+            // As if the others had never been there.
+            if let Some(way) = ways.get(failing) {
+                let fallen = picture(&mut renderer, &mut tree);
+                renderer.test_3d(*way, &[]);
+                assert!(fallen == picture(&mut renderer, &mut tree), "{way:?}");
+                assert_eq!(renderer.way_3d(), Some(*way));
+            }
+        }
+    }
+
+    /// Without room for the targets of one size, others go on as before.
+    #[test]
+    fn a_size_may_have_no_room() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        let ways: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
+        let texture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
+        let mut other = red_ball();
+        warnings();
+        for failing in 0..=ways.len() {
+            renderer.test_3d(Way3D::ALL[0], &[]);
+            renderer.ways_3d.no_room = Some(((20, 10), ways[..failing].to_vec()));
+            for frame in 0..3 {
+                other.refresh();
+                tree.draw_scene(texture, &mut other, view(30.0, 30.0));
+                let rgba = picture(&mut renderer, &mut tree);
+                let expected = ways.get(failing).copied();
+                assert_eq!(renderer.way_3d(), expected);
+                let middle = expected.map_or([0, 0, 255], |_| [255, 0, 0]);
+                assert_eq!(two_pixels(&rgba), [middle, [0, 255, 0]], "{failing}");
+                let mut sizes = renderer.ways_3d.sizes();
+                sizes.sort();
+                let good = ((30, 30), Some(ways[0]));
+                assert_eq!(sizes, [((20, 10), expected), good]);
+                let is_first = usize::from(frame == 0);
+                assert_eq!(warnings(), failing * is_first, "{failing}");
+                let errors = renderer.take_errors();
+                assert_eq!(errors.len(), usize::from(expected.is_none()) * is_first);
+                assert!(errors.iter().all(|e| e.contains("20x10")), "{errors:?}");
+            }
+            // The window gets another size.
+            renderer.resize(21, 10);
+            tree.set_window_size(vec2(21.0, 10.0), 1.0);
+            picture(&mut renderer, &mut tree);
+            assert_eq!(renderer.way_3d(), Some(ways[0]));
+            renderer.resize(20, 10);
+            tree.set_window_size(vec2(20.0, 10.0), 1.0);
+        }
+    }
+
+    /// Browsers with WebGPU tell of it when the targets are already in use.
+    #[test]
+    fn that_there_is_no_room_may_be_known_later() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        let ways: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
+        warnings();
+        for failing in 0..=ways.len() {
+            renderer.test_3d(Way3D::ALL[0], &[]);
+            renderer.ways_3d.refused_later = ways[..failing].to_vec();
+            let mut drawn = Vec::new();
+            for _ in 0..12 {
+                picture(&mut renderer, &mut tree);
+                drawn.push(renderer.way_3d());
+            }
+            // Each is drawn until the answer comes, and is not tried again.
+            let mut expected: Vec<_> = ways[..failing].iter().flat_map(|w| [Some(*w); 2]).collect();
+            expected.resize(12, ways.get(failing).copied());
+            assert_eq!(drawn, expected);
+            assert_eq!(warnings(), failing);
+            let errors = renderer.take_errors();
+            assert_eq!(errors.len(), usize::from(failing == ways.len()));
+        }
+    }
+
+    /// What GL has to do, tried with a driver that tells what is wrong.
+    #[test]
+    fn ways_prove_themselves() {
+        use Way3D::{Float1, Float4, Simple1, Simple4};
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        let all: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
+        assert_eq!(all, Way3D::ALL, "this driver can do everything");
+        // Those that are wrong, what is drawn before that is known, and after.
+        for (msaa, wrong, before, after) in [
+            (Msaa::X4, &[][..], Simple4, Float4),
+            (Msaa::X4, &[Float4], Simple4, Simple4),
+            (Msaa::X4, &[Simple4], Simple4, Float4),
+            // Nothing with four samples works.
+            (Msaa::X4, &[Float4, Simple4], Simple4, Float1),
+            (Msaa::X4, &[Float4, Simple4, Float1], Simple4, Simple1),
+            (Msaa::Disabled, &[], Simple1, Float1),
+            (Msaa::Disabled, &[Float1], Simple1, Simple1),
+        ] {
+            tree.msaa_3d = msaa;
+            // Without float targets there is one way less to try.
+            for first in [all[0], Simple4] {
+                if msaa == Msaa::Disabled && first == Simple4 {
+                    continue;
+                }
+                let after = match (first, after) {
+                    (Simple4, Float4) if wrong.contains(&Simple4) => Float1,
+                    (Simple4, Float4) => Simple4,
+                    _ => after,
+                };
+                renderer.test_3d(first, &[]);
+                renderer.ways_3d.prove_all();
+                renderer.ways_3d.wrong = wrong.to_vec();
+                renderer.ways_3d.is_answer_late = true;
+                warnings();
+                let mut frames = Vec::new();
+                for frame in 0..6 {
+                    if frame == 3 {
+                        renderer.ways_3d.is_answer_late = false;
+                    }
+                    let rgba = picture(&mut renderer, &mut tree);
+                    assert_eq!(two_pixels(&rgba), [[255, 0, 0], [0, 255, 0]]);
+                    frames.push(renderer.way_3d());
+                }
+                assert_eq!(frames[..3], [Some(before); 3], "no answer yet");
+                assert_eq!(frames[3..], [Some(after); 3], "{first:?}, wrong: {wrong:?}");
+                let tried = wrong.iter().filter(|way| **way >= first);
+                assert_eq!(warnings(), tried.count(), "{first:?}, wrong: {wrong:?}");
+                assert!(renderer.take_errors().is_empty());
+            }
+        }
+        // Each once, so the other number of samples has to as well.
+        renderer.test_3d(Way3D::ALL[0], &[]);
+        renderer.ways_3d.prove_all();
+        for (msaa, expected) in [(Msaa::X4, 1), (Msaa::Disabled, 2), (Msaa::X4, 2)] {
+            tree.msaa_3d = msaa;
+            picture(&mut renderer, &mut tree);
+            assert_eq!(renderer.ways_3d.count_proofs(), expected);
+        }
+    }
+
+    fn view(width: f32, height: f32) -> rge_core::CanvasView {
+        rge_core::CanvasView {
+            size: vec2(width, height),
+            scale: 1.0,
+            center: vec2(width, height) / 2.0,
+            zoom: 1.0,
+        }
+    }
+
+    fn target_sizes(renderer: &Renderer) -> Vec<(u32, u32)> {
+        let all = renderer.ways_3d.sizes().into_iter();
+        let mut sizes: Vec<_> = all.map(|(size, _)| size).collect();
+        sizes.sort();
+        sizes
+    }
+
+    /// Tells one set of targets from another.
+    fn depth(renderer: &Renderer, shape: Shape) -> Option<wgpu::Texture> {
+        let made = renderer.ways_3d.targets(shape);
+        made.map(|made| made.depth.texture().clone())
+    }
+
+    /// One set of targets for each size, made once and dropped when unused.
+    #[test]
+    fn targets_are_shared_and_do_not_pile_up() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        let mut other = red_ball();
+        let texture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
+        let window = ((20, 10), Msaa::X4);
+        let mut last = None;
+        for frame in 0..3 {
+            other.refresh();
+            tree.draw_scene(texture, &mut other, view(20.0, 10.0));
+            picture(&mut renderer, &mut tree);
+            assert_eq!(target_sizes(&renderer), [(20, 10)], "both have the same");
+            let depth = depth(&renderer, window);
+            assert!(depth.is_some() && (frame == 0 || depth == last), "{frame}");
+            last = depth;
+        }
+        // Another number of samples for one of them, and another size.
+        other.msaa_3d = Msaa::Disabled;
+        tree.draw_scene(texture, &mut other, view(20.0, 10.0));
+        picture(&mut renderer, &mut tree);
+        assert_eq!(target_sizes(&renderer), [(20, 10), (20, 10)]);
+        assert_eq!(depth(&renderer, window), last);
+        let single = depth(&renderer, ((20, 10), Msaa::Disabled)).expect("made");
+        assert_eq!(single.sample_count(), 1);
+        tree.draw_scene(texture, &mut other, view(12.0, 12.0));
+        picture(&mut renderer, &mut tree);
+        assert_eq!(target_sizes(&renderer), [(12, 12), (20, 10)]);
+        // Not drawn again: it could be, but not for ever.
+        for _ in 0..ways::KEPT_FRAMES {
+            assert_eq!(target_sizes(&renderer), [(12, 12), (20, 10)]);
+            picture(&mut renderer, &mut tree);
+        }
+        assert_eq!(target_sizes(&renderer), [(20, 10)]);
+        assert_eq!(depth(&renderer, window), last);
+        for (width, height) in [(30, 20), (40, 5), (20, 10)] {
+            renderer.resize(width, height);
+            tree.set_window_size(vec2(width as f32, height as f32), 1.0);
+            picture(&mut renderer, &mut tree);
+            assert_eq!(target_sizes(&renderer), [(width, height)]);
+        }
+        // A hidden window comes back some time.
+        for _ in 0..2 * ways::KEPT_FRAMES {
+            renderer.ways_3d.end_frame(true);
+        }
+        assert_eq!(target_sizes(&renderer), [(20, 10)]);
+        // A suspended app may not, and should be small.
+        renderer.suspend();
+        assert_eq!(target_sizes(&renderer), []);
+        let rgba = picture(&mut renderer, &mut tree);
+        assert_eq!(two_pixels(&rgba)[0], [255, 0, 0]);
+        assert_eq!(target_sizes(&renderer), [(20, 10)]);
+        tree.disable_3d = true;
+        picture(&mut renderer, &mut tree);
+        assert_eq!((target_sizes(&renderer), renderer.way_3d()), (vec![], None));
+    }
+
+    /// Large ones for the old size of the window and for the new one would be too
+    /// much at once, and drivers keep the room that they had.
+    #[test]
+    fn old_targets_go_before_there_are_new_ones() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        picture(&mut renderer, &mut tree);
+        let picture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
+        let (small, large) = (((20, 10), Msaa::X4), ((30, 10), Msaa::X4));
+        // Somebody else still wants them.
+        renderer.ways_3d.want(Some(picture), Some(small));
+        renderer.ways_3d.want(None, Some(large));
+        assert_eq!(target_sizes(&renderer), [(20, 10)]);
+        renderer.ways_3d.want(Some(picture), Some(large));
+        assert_eq!(target_sizes(&renderer), []);
+    }
+
+    /// Neither the targets nor what is known about their size.
+    #[test]
+    fn pictures_drawn_in_turns_keep_their_targets() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        let mut others = [red_ball(), red_ball()];
+        let textures = [0; 2].map(|_| tree.textures.create_rgba(1, 1, vec![0; 4], true));
+        let sizes = [(30, 30), (40, 30)];
+        let ways: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
+        warnings();
+        for failing in 0..=ways.len() {
+            renderer.test_3d(Way3D::ALL[0], &[]);
+            renderer.ways_3d.no_room = Some((sizes[0], ways[..failing].to_vec()));
+            let mut seen = [const { Vec::new() }; 2];
+            for frame in 0..12 {
+                let i = frame % 2;
+                let (width, height) = sizes[i];
+                others[i].refresh();
+                tree.draw_scene(
+                    textures[i],
+                    &mut others[i],
+                    view(width as f32, height as f32),
+                );
+                picture(&mut renderer, &mut tree);
+                seen[i].push(depth(&renderer, (sizes[i], Msaa::X4)));
+            }
+            for (i, seen) in seen.iter().enumerate() {
+                assert!(seen.iter().all(|depth| *depth == seen[0]), "{failing}");
+                let is_there = i == 1 || failing < ways.len();
+                assert_eq!(seen[0].is_some(), is_there);
+            }
+            // Not even when they were not drawn for long.
+            for frame in 0..3 * ways::KEPT_FRAMES {
+                if frame % (ways::KEPT_FRAMES + 20) == 0 {
+                    tree.draw_scene(textures[0], &mut others[0], view(30.0, 30.0));
+                }
+                picture(&mut renderer, &mut tree);
+            }
+            assert_eq!(warnings(), failing);
+            let errors = renderer.take_errors().len();
+            assert_eq!(errors, usize::from(failing == ways.len()));
+        }
     }
 
     /// Graphics memory is not kept for what is gone.

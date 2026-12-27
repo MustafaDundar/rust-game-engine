@@ -177,6 +177,7 @@ impl Renderer {
                 buffers: &[],
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
+                samples: 1,
                 target: format.into(),
             }
             .make(device)

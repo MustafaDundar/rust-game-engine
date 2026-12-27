@@ -5,7 +5,8 @@ use std::sync::Arc;
 use rge_core::prelude::*;
 use rge_core::{
     Aabb, Affine3A, AmbientLightSource, BackgroundMode, Batch3D, Batches3D, CameraView3D,
-    CanvasView, Counters, Frustum3D, Particles, RenderScene3D, ShadingMode, Transparency,
+    CanvasView, Counters, Frustum3D, Particles, RenderScene3D, RenderTonemap, ShadingMode,
+    Transparency,
 };
 
 /// A camera at (0, 0, 10), and nothing to see.
@@ -168,6 +169,128 @@ fn the_first_visible_light_and_environment_count() {
     assert_eq!((s.background, s.ambient), (grey, grey));
     tree.debug.unshaded = true;
     assert!(!s.unshaded && scene(&mut tree).unshaded);
+}
+
+/// The numbers of each curve, worked out apart from the code.
+#[test]
+fn tonemapping_is_prepared_once() {
+    let of = |tonemap_mode, tonemap_white, tonemap_agx_white, tonemap_agx_contrast| {
+        RenderTonemap::new(&Environment {
+            tonemap_mode,
+            tonemap_white,
+            tonemap_agx_white,
+            tonemap_agx_contrast,
+            ..Default::default()
+        })
+    };
+    let (agx_white, contrast) = (16.29, 1.25);
+    let agx = [1.25, 0.534112, 1.025, 324.415];
+    use ToneMapper::{Aces, Agx, Filmic, Linear, Reinhardt};
+    for (mode, white, agx_white, contrast, expected) in [
+        (Linear, 6.0, agx_white, contrast, [0.0; 4]),
+        (Reinhardt, 4.0, agx_white, contrast, [16.0, 0.0, 0.0, 0.0]),
+        (Filmic, 6.0, agx_white, contrast, [0.873345, 0.0, 0.0, 0.0]),
+        (Aces, 6.0, agx_white, contrast, [0.977011, 0.0, 0.0, 0.0]),
+        (Agx, 6.0, agx_white, contrast, agx),
+        // Outside of the range, and no numbers at all.
+        (Reinhardt, 0.0, agx_white, contrast, [1.0, 0.0, 0.0, 0.0]),
+        (Reinhardt, 2000.0, agx_white, contrast, [1e6, 0.0, 0.0, 0.0]),
+        (
+            Reinhardt,
+            f32::NAN,
+            agx_white,
+            contrast,
+            [1.0, 0.0, 0.0, 0.0],
+        ),
+        (
+            Reinhardt,
+            f32::INFINITY,
+            agx_white,
+            contrast,
+            [1.0, 0.0, 0.0, 0.0],
+        ),
+        (Filmic, 0.0, agx_white, contrast, [0.578355, 0.0, 0.0, 0.0]),
+        (Agx, 1.0, f32::NAN, f32::INFINITY, agx),
+        (Agx, 1.0, f32::NEG_INFINITY, f32::NAN, agx),
+        (Agx, 1.0, 0.0, 1.0, [1.0, 0.82, 0.82, 3.3124]),
+    ] {
+        let got = of(mode, white, agx_white, contrast);
+        assert_eq!((got.mode, got.exposure), (mode, 1.0));
+        let near = |(a, b): (&f32, f32)| (a - b).abs() <= 1e-4 * b.abs().max(0.01);
+        let is_near = got.params.iter().zip(expected).all(near);
+        assert!(is_near, "{mode:?}, {white}: {:?}, {expected:?}", got.params);
+    }
+    for (white, contrast) in [(0.0, 0.0), (1e9, 1e9), (1e9, -1.0)] {
+        let got = of(Agx, 1.0, white, contrast);
+        assert!(got.params.iter().all(|p| p.is_finite() && *p > 0.0));
+    }
+    for (exposure, expected) in [
+        (0.0, 0.0),
+        (0.25, 0.25),
+        (1000.0, 1000.0),
+        (-1.0, 0.0),
+        (1e9, 1000.0),
+        (f32::NAN, 1.0),
+        (f32::INFINITY, 1.0),
+    ] {
+        let environment = Environment {
+            tonemap_exposure: exposure,
+            ..Default::default()
+        };
+        assert_eq!(RenderTonemap::new(&environment).exposure, expected);
+    }
+}
+
+#[test]
+fn a_scene_has_its_tonemapping_and_its_msaa() {
+    let mut tree = empty();
+    let mesh = cube(&mut tree);
+    add(&mut tree, Node::mesh_instance_3d("Mesh", mesh));
+    let default = RenderTonemap::new(&Environment::default());
+    let first = scene(&mut tree);
+    assert_eq!((first.msaa, first.tonemap), (Msaa::X4, default));
+    assert_eq!((default.mode, default.exposure), (ToneMapper::Linear, 1.0));
+
+    let environment = Environment {
+        tonemap_mode: ToneMapper::Filmic,
+        tonemap_exposure: 0.5,
+        tonemap_white: 6.0,
+        ..Default::default()
+    };
+    let expected = RenderTonemap::new(&environment);
+    let world = add(&mut tree, Node::world_environment("World", environment));
+    tree.msaa_3d = Msaa::Disabled;
+    let second = scene(&mut tree);
+    assert_eq!((second.msaa, second.tonemap), (Msaa::Disabled, expected));
+    tree.environment_mut(world).unwrap().tonemap_exposure = 2.0;
+    let third = scene(&mut tree);
+    assert_eq!(third.tonemap.exposure, 2.0);
+    // Nothing that is drawn is another one.
+    for s in [&second, &third] {
+        let numbers = |s: &RenderScene3D| (s.world.revision, s.world.layout);
+        assert_eq!(numbers(s), numbers(&first));
+    }
+}
+
+/// Colors that are no numbers would spread over the whole picture.
+#[test]
+fn light_is_always_a_number() {
+    let mut tree = empty();
+    let light = DirectionalLight3D {
+        light_color: Color::rgb(f32::NAN, -3.0, f32::INFINITY),
+        light_energy: 1.0,
+    };
+    let sun = add(&mut tree, Node::directional_light_3d("Sun", light));
+    tree.clear_color = Color::rgb(f32::NEG_INFINITY, 1.0, f32::NAN);
+    let s = scene(&mut tree);
+    assert_eq!(s.sun.unwrap().light, Vec3::ZERO);
+    assert_eq!(s.background, Vec3::Y);
+    *tree.directional_light_3d_mut(sun).unwrap() = DirectionalLight3D {
+        light_color: Color::rgb(f32::MAX, 1.0, 1e9),
+        light_energy: f32::MAX,
+    };
+    let light = scene(&mut tree).sun.unwrap().light;
+    assert!(light.is_finite() && (light * light).is_finite(), "{light}");
 }
 
 #[test]

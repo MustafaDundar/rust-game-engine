@@ -143,6 +143,16 @@ fn every_property_can_be_set_and_taken_away() {
             );
             assert_eq!(d.scene().print(), expected);
             check(&d);
+            // Both ends of a range can be typed, and nothing beyond.
+            if let Property3DKind::Float { min, max, .. } = p.kind {
+                for (value, expected) in
+                    [(min, min), (max, max), (min - 1.0, min), (max * 2.0, max)]
+                {
+                    set(&mut d, "N", &field, &value.to_string());
+                    let got = entry(&d, "N", p.name).expect("it was set");
+                    assert_eq!(got.parse(), Ok(expected), "{}: {value}", p.name);
+                }
+            }
             // The field goes with its last entry.
             reset(&mut d, "N", &field);
             let expected = format!("(format: {format}, {}", &text[1..]);

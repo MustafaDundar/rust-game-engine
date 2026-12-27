@@ -9,7 +9,7 @@ use crate::{
     AmbientLightSource, BackgroundMode, Camera3D, Color, CullMode3D, DirectionalLight3D,
     Environment, KeepAspect, Material3DId, Mesh, MeshId, MeshInstance3D, NodeId, NodeKind,
     PlaneOrientation, Projection, SceneTree, ShadingMode, StandardMaterial3D, TextureFilter3D,
-    TextureId, Transparency, Variant,
+    TextureId, ToneMapper, Transparency, Variant,
 };
 #[cfg(feature = "scene")]
 use crate::{Node, transforms_3d::turn};
@@ -389,6 +389,9 @@ names! {
     AmbientLightSource AMBIENT_LIGHT_SOURCE {
         Background "background" Disabled "disabled" Color "color"
     }
+    ToneMapper TONEMAP_MODE {
+        Linear "linear" Reinhardt "reinhardt" Filmic "filmic" Aces "aces" Agx "agx"
+    }
     PlaneOrientation ORIENTATION { FaceX "face_x" FaceY "face_y" FaceZ "face_z" }
     ShadingMode SHADING_MODE { Unshaded "unshaded" PerPixel "per_pixel" }
     Transparency TRANSPARENCY { Disabled "disabled" Alpha "alpha" }
@@ -671,6 +674,11 @@ const TYPES: &[NodeType3D] = &[
                 "\"#000000\""
             ),
             field!(Environment "Ambient Light", ambient_light_energy, ENERGY, "1"),
+            field!(Environment "Tonemap", tonemap_mode, TONEMAP_MODE, "\"linear\""),
+            field!(Environment "Tonemap", tonemap_exposure, float(0.0, 1000.0, 0.01), "1"),
+            field!(Environment "Tonemap", tonemap_white, float(1.0, 1000.0, 0.01), "1"),
+            field!(Environment "Tonemap", tonemap_agx_white, float(2.0, 1000.0, 0.01), "16.29"),
+            field!(Environment "Tonemap", tonemap_agx_contrast, float(0.1, 10.0, 0.01), "1.25"),
         ],
         since: 3,
         #[cfg(feature = "scene")]

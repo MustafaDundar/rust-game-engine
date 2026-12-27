@@ -3,7 +3,10 @@
 //!
 //! Mostly a camera without perspective that sees 2 x 2 metres on 100 x 100
 //! pixels: a box of one metre in the middle covers the pixels 25 to 74.
+//!
+//! A new test goes into the list of [`both_ways`].
 
+use std::cell::Cell;
 use std::io::Write;
 use std::sync::{Mutex, MutexGuard};
 
@@ -12,18 +15,81 @@ use rge_core::{
     AmbientLightSource, BackgroundMode, CanvasView, ContentScale, CullMode3D, DrawList, EulerRot,
     Image, Projection, ShadingMode, StretchAspect, TextureFilter3D, TextureUpload, Transparency,
 };
-use rge_render::Renderer;
+use rge_render::{Renderer, Way3D};
 
 /// Tests run in parallel, but the Vulkan loader (`libvulkan`) can crash when one
 /// thread opens or closes a renderer while another one uses its own.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Each test runs twice, as light becomes colors at one of two places: after the
+/// scene was drawn into a float target, or at once, for a GPU that has none.
+macro_rules! both_ways {
+    ($($name:ident),* $(,)?) => {
+        mod float {
+            $(#[test] fn $name() { super::IS_FLOAT.set(true); super::$name(); })*
+        }
+        mod simple {
+            $(#[test] fn $name() { super::IS_FLOAT.set(false); super::$name(); })*
+        }
+    };
+}
+
+thread_local!(static IS_FLOAT: Cell<bool> = const { Cell::new(true) });
+
+both_ways! {
+    colors_and_the_sun,
+    the_sun_comes_from_where_it_should,
+    light_becomes_colors,
+    alpha_and_colors_have_limits,
+    glass_over_what_is_brighter_than_white,
+    glass_that_is_brighter_than_white_itself,
+    huge_colors_are_bright,
+    numbers_that_are_none,
+    light_from_all_sides,
+    a_small_scale_makes_nothing_darker,
+    normals_of_an_uneven_scale,
+    what_is_nearer_hides_what_is_behind,
+    transparent_ones_are_blended_from_back_to_front,
+    glass_shows_on_what_is_at_the_same_place,
+    alpha_is_that_of_the_color_the_texture_and_the_vertices,
+    mirrored_ones_look_like_the_others,
+    sides_that_are_not_drawn,
+    textures_and_vertex_colors,
+    whatever_is_2d_covers_3d,
+    bars_stay_black_and_everything_is_where_the_camera_says,
+    smooth_edges_end_at_the_bars,
+    a_target_may_have_another_size_than_the_window,
+    edges_are_smooth,
+    nothing_comes_from_beyond_a_triangle,
+    the_triangles_of_a_floor_do_not_show,
+    a_camera_alone_changes_nothing_in_2d,
+    a_new_texture_shows_at_once,
+    smaller_copies_have_the_mean_color,
+    only_filters_with_mipmaps_use_them,
+    one_color_stays_in_all_copies,
+    a_floor_is_calm_in_the_distance,
+    mipmaps_change_nothing_in_2d,
+    each_one_of_a_batch_has_its_own_place_and_color,
+    a_thousand_boxes_are_one_draw_call,
+    two_trees_with_the_same_ids,
+    a_kept_renderer_draws_like_a_new_one,
+    a_change_that_no_frame_showed_is_not_lost,
+    windows_change_their_size,
+    surfaces_have_their_own_materials,
+}
 
 /// Keep the guard until the renderer is dropped: `(_guard, renderer)` does, as
 /// the last variable is dropped first.
 fn renderer(width: u32, height: u32) -> Option<(MutexGuard<'static, ()>, Renderer)> {
     let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     match pollster::block_on(Renderer::new_headless(width, height, true)) {
-        Ok(renderer) => Some((guard, renderer)),
+        Ok(mut renderer) => {
+            match IS_FLOAT.get() {
+                true => renderer.test_3d(Way3D::Float4, &[]),
+                false => renderer.test_3d(Way3D::Simple4, &[Way3D::Float1]),
+            }
+            Some((guard, renderer))
+        }
         Err(e) => {
             let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false");
             assert!(!ci, "no software graphics driver: {e}");
@@ -47,9 +113,11 @@ fn camera() -> Node {
     Node::camera_3d("Camera", camera).with_position_3d(vec3(0.0, 0.0, 5.0))
 }
 
-/// With that camera, on black.
+/// With that camera, on black. Whole pixels are easier to work out, so edges are
+/// not smooth.
 fn scene() -> SceneTree {
     let mut tree = SceneTree::new();
+    tree.msaa_3d = Msaa::Disabled;
     tree.clear_color = Color::BLACK;
     tree.set_window_size(vec2(100.0, 100.0), 1.0);
     add(&mut tree, camera());
@@ -126,6 +194,14 @@ fn draw(renderer: &mut Renderer, tree: &mut SceneTree) -> Image {
     let image = renderer.render_to_image(&list, textures).expect("a frame");
     let errors = renderer.take_errors();
     assert!(errors.is_empty(), "{errors:?}");
+    let way = list.scene_3d.as_ref();
+    let way = way.map(|scene| match (IS_FLOAT.get(), scene.msaa) {
+        (true, Msaa::Disabled) => Way3D::Float1,
+        (true, _) => Way3D::Float4,
+        (false, Msaa::Disabled) => Way3D::Simple1,
+        (false, _) => Way3D::Simple4,
+    });
+    assert_eq!(renderer.way_3d(), way);
     image
 }
 
@@ -147,7 +223,6 @@ fn middle(renderer: &mut Renderer, tree: &mut SceneTree) -> [u8; 3] {
     pixel(&image, image.width / 2, image.height / 2)
 }
 
-#[test]
 fn colors_and_the_sun() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -188,7 +263,6 @@ fn colors_and_the_sun() {
 }
 
 /// A ball, whose normals are known at each pixel, lit from everywhere.
-#[test]
 fn the_sun_comes_from_where_it_should() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -239,7 +313,374 @@ fn linear(value: u8) -> f32 {
     Color::rgb(f32::from(value) / 255.0, 0.0, 0.0).to_linear()[0]
 }
 
-#[test]
+/// What a mode makes of light, from the formulas of Godot and not from the
+/// shader. Before anything is cut off.
+fn tonemapped(mode: ToneMapper, white: f64, light: [f64; 3]) -> [f64; 3] {
+    let rows = |m: [[f64; 3]; 3], v: [f64; 3]| {
+        m.map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum::<f64>())
+    };
+    match mode {
+        ToneMapper::Reinhardt => light.map(|c| c * (1.0 + c / (white * white)) / (1.0 + c)),
+        ToneMapper::Filmic => {
+            let f = |x: f64| {
+                (x * (0.88 * x + 0.06) + 0.002) / (x * (0.88 * x + 0.6) + 0.06) - 0.01 / 0.3
+            };
+            light.map(|c| f(c) / f(white))
+        }
+        ToneMapper::Aces => {
+            let q = |x: f64| {
+                let below = x * (0.983729 * x + 0.432951) + 0.238081;
+                (x * (x + 0.0245786) - 0.000090537) / below
+            };
+            let into = [
+                [0.59719, 0.35458, 0.04823],
+                [0.07600, 0.90834, 0.01566],
+                [0.02840, 0.13383, 0.83777],
+            ];
+            let out = [
+                [1.60475, -0.53108, -0.07367],
+                [-0.10208, 1.10813, -0.00605],
+                [-0.00327, -0.07276, 1.07602],
+            ];
+            let seen = rows(into, light).map(|x| q(1.8 * x));
+            rows(out, seen).map(|c| c / q(1.8 * white))
+        }
+        ToneMapper::Agx => {
+            // White 16.29 and contrast 1.25, the defaults.
+            let curve = |x: f64| {
+                if x < 0.18 {
+                    return x.powf(1.25) / (x.powf(1.25) + 0.534112);
+                }
+                let s = x - 0.18;
+                0.18 + 1.025 * s * (1.0 + s / 324.415) / (1.0 + 1.025 * s / 0.82)
+            };
+            let into = [
+                [0.544814746, 0.373787398, 0.081397855],
+                [0.140416948, 0.754137555, 0.105445497],
+                [0.088810420, 0.178871756, 0.732317824],
+            ];
+            let out = [
+                [1.964887412, -0.855988496, -0.108898916],
+                [-0.299313365, 1.326397965, -0.027084600],
+                [-0.164352743, -0.238183969, 1.402536712],
+            ];
+            rows(out, rows(into, light).map(|x| curve(x).min(1.0)))
+        }
+        _ => light,
+    }
+}
+
+/// As a picture has it.
+fn byte(linear: f64) -> u8 {
+    let c = linear.clamp(0.0, 1.0);
+    let c = match c <= 0.0031308 {
+        true => 12.92 * c,
+        false => 1.055 * c.powf(1.0 / 2.4) - 0.055,
+    };
+    (c * 255.0).round() as u8
+}
+
+/// On blue, with this mode, and a white of 4 for Reinhardt and 6 for others.
+fn tonemap(mode: ToneMapper, exposure: f32) -> (Environment, f64) {
+    let white = if mode == ToneMapper::Reinhardt {
+        4.0
+    } else {
+        6.0
+    };
+    let environment = Environment {
+        background_mode: BackgroundMode::Color,
+        background_color: Color::rgb(0.0, 0.0, 1.0),
+        ambient_light_source: AmbientLightSource::Color,
+        ambient_light_color: Color::BLACK,
+        tonemap_mode: mode,
+        tonemap_exposure: exposure,
+        tonemap_white: white as f32,
+        ..Default::default()
+    };
+    (environment, white)
+}
+
+fn light_becomes_colors() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    use ToneMapper::{Aces, Agx, Filmic, Linear, Reinhardt};
+    // Unshaded white, or white in a sun of `energy` with this much of red, green
+    // and blue. The numbers were worked out apart from this test too.
+    let pale = [1.0, 0.05, 0.025];
+    for (mode, exposure, sunny, expected) in [
+        (Linear, 1.0, None, [255; 3]),
+        (Reinhardt, 1.0, None, [193; 3]),
+        (Filmic, 1.0, None, [213; 3]),
+        (Aces, 1.0, None, [231; 3]),
+        (Agx, 1.0, None, [203; 3]),
+        // Exposure comes before the curve.
+        (Linear, 0.5, None, [188; 3]),
+        (Filmic, 0.5, None, [181; 3]),
+        (Agx, 0.5, None, [172; 3]),
+        (Linear, 1.0, Some((4.0, [1.0; 3])), [255; 3]),
+        (Reinhardt, 1.0, Some((4.0, [1.0; 3])), [255; 3]),
+        (Filmic, 1.0, Some((4.0, [1.0; 3])), [250; 3]),
+        (Aces, 1.0, Some((4.0, [1.0; 3])), [253; 3]),
+        (Agx, 1.0, Some((4.0, [1.0; 3])), [239; 3]),
+        (Filmic, 1.0, Some((4.0, pale)), [250, 130, 94]),
+        (Aces, 1.0, Some((4.0, pale)), [255, 196, 146]),
+        (Agx, 1.0, Some((4.0, pale)), [255, 176, 150]),
+        // And before light is limited to what the target can hold.
+        (Linear, 0.0001, Some((8000.0, [1.0; 3])), [231; 3]),
+    ] {
+        let what = format!("{mode:?}, exposure {exposure}, {sunny:?}");
+        let (environment, white) = tonemap(mode, exposure);
+        let colors = |light: [f32; 3]| {
+            let light = light.map(|c| f64::from(c) * f64::from(exposure));
+            tonemapped(mode, white, light).map(byte)
+        };
+        let mut tree = scene();
+        let light = sunny.map_or([1.0; 3], |(energy, light)| light.map(|c| c * energy));
+        let worked_out = colors(light);
+        assert_near(worked_out, expected, &format!("{what}: the test itself"));
+        let material = match sunny {
+            None => unshaded(Color::WHITE),
+            Some(_) => StandardMaterial3D::default(),
+        };
+        let node = cube(&mut tree, material);
+        add(&mut tree, node);
+        if let Some((light_energy, [r, g, b])) = sunny {
+            let light = DirectionalLight3D {
+                light_energy,
+                light_color: Color::rgb(srgb(r), srgb(g), srgb(b)),
+            };
+            add(&mut tree, Node::directional_light_3d("Sun", light));
+        }
+        add(&mut tree, Node::world_environment("World", environment));
+        // What is 2D stays as it is, on the box and beside it.
+        for x in [0.0, 45.0] {
+            let rect = Node::rect("Rect", vec2(10.0, 10.0), Color::WHITE);
+            add(&mut tree, rect.with_position(vec2(x, 30.0)));
+        }
+        let image = draw(&mut renderer, &mut tree);
+        assert_near(pixel(&image, 50, 60), expected, &what);
+        let behind = format!("{what}: the background");
+        assert_near(pixel(&image, 10, 80), colors([0.0, 0.0, 1.0]), &behind);
+        assert_eq!(pixel(&image, 5, 35), [255; 3], "{what}: beside it");
+        assert_eq!(pixel(&image, 50, 35), [255; 3], "{what}: on it");
+    }
+}
+
+/// A target that keeps every number would subtract what is behind.
+fn alpha_and_colors_have_limits() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut with = |color: Color| {
+        let mut tree = scene();
+        let behind = cube(&mut tree, unshaded(Color::hex(0x808080)));
+        add(&mut tree, behind);
+        let glass = StandardMaterial3D {
+            transparency: Transparency::Alpha,
+            ..unshaded(color)
+        };
+        let glass = square(&mut tree, glass).with_position_3d(vec3(0.0, 0.0, 1.0));
+        add(&mut tree, glass);
+        middle(&mut renderer, &mut tree)
+    };
+    let red = Color::hex(0xc04020);
+    assert_near(with(red), [0xc0, 0x40, 0x20], "opaque");
+    assert_near(with(red.with_alpha(2.0)), [0xc0, 0x40, 0x20], "alpha 2");
+    assert_near(with(red.with_alpha(-1.0)), [128; 3], "alpha -1");
+    assert_near(with(Color::rgb(-1.0, 1.0, -9.0)), [0, 255, 0], "negative");
+    // Half of 0.2159 and nothing.
+    let half = Color::rgb(-1.0, 0.0, 0.0).with_alpha(0.5);
+    assert_near(with(half), [93; 3], "negative glass");
+
+    // Light ends at 4096, long before a target cannot hold it. Two panes that
+    // each let a 128th through leave a quarter of white.
+    let mut tree = scene();
+    let white = cube(&mut tree, StandardMaterial3D::default());
+    add(&mut tree, white);
+    add(&mut tree, sun(1.0e6));
+    for z in [1.0, 2.0] {
+        let glass = StandardMaterial3D {
+            transparency: Transparency::Alpha,
+            ..unshaded(Color::BLACK.with_alpha(127.0 / 128.0))
+        };
+        let glass = square(&mut tree, glass).with_position_3d(vec3(0.0, 0.0, z));
+        add(&mut tree, glass);
+    }
+    let expected = if IS_FLOAT.get() { 137 } else { 0 };
+    let color = middle(&mut renderer, &mut tree);
+    assert_near(color, [expected; 3], "too much light");
+}
+
+/// A difference between the two: a target that keeps light shows through glass
+/// how bright it was.
+fn glass_over_what_is_brighter_than_white() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let white = cube(&mut tree, StandardMaterial3D::default());
+    add(&mut tree, white);
+    add(&mut tree, sun(4.0));
+    let glass = StandardMaterial3D {
+        transparency: Transparency::Alpha,
+        ..unshaded(Color::BLACK.with_alpha(0.5))
+    };
+    let glass = square(&mut tree, glass).with_position_3d(vec3(0.0, 0.0, 1.0));
+    add(&mut tree, glass);
+    let expected = if IS_FLOAT.get() { 255 } else { 188 };
+    let color = middle(&mut renderer, &mut tree);
+    assert_near(color, [expected; 3], "half of 4");
+}
+
+/// The other one: how bright the glass is.
+fn glass_that_is_brighter_than_white_itself() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for (alpha, energy, from_all_sides, float, simple) in [
+        // Up to white both are the same.
+        (0.5, 1.0, 0.0, 188, 188),
+        (0.5, 0.5, 0.5, 188, 188),
+        (0.5, 1.0, 0.25, 207, 188),
+        (0.5, 1.0, 0.5, 225, 188),
+        (0.5, 3.0, 0.0, 255, 188),
+        (0.25, 3.0, 0.0, 225, 137),
+    ] {
+        let mut tree = scene();
+        let glass = StandardMaterial3D {
+            albedo_color: Color::WHITE.with_alpha(alpha),
+            transparency: Transparency::Alpha,
+            ..Default::default()
+        };
+        let glass = square(&mut tree, glass);
+        add(&mut tree, glass);
+        add(&mut tree, sun(energy));
+        add(&mut tree, ambient(Color::WHITE, from_all_sides));
+        let expected = if IS_FLOAT.get() { float } else { simple };
+        let color = middle(&mut renderer, &mut tree);
+        let what = format!("alpha {alpha}, light {energy} + {from_all_sides}");
+        assert_near(color, [expected; 3], &what);
+    }
+}
+
+/// Their linear numbers do not fit.
+fn huge_colors_are_bright() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for huge in [1e5, 1e17, 1e30, f32::MAX] {
+        let color = Color::rgb(huge, 0.5, 0.0);
+        let mut tree = scene();
+        tree.clear_color = color;
+        let node = cube(&mut tree, unshaded(color));
+        add(&mut tree, node);
+        let image = draw(&mut renderer, &mut tree);
+        assert_near(pixel(&image, 10, 10), [255, 128, 0], "background");
+        assert_near(pixel(&image, 50, 50), [255, 128, 0], "unshaded");
+        let sun_of = |light_color| {
+            let light = DirectionalLight3D {
+                light_color,
+                ..Default::default()
+            };
+            Node::directional_light_3d("Sun", light)
+        };
+        for (what, albedo_color, light, expected) in [
+            ("light", Color::WHITE, sun_of(color), [255, 128, 0]),
+            (
+                "all sides",
+                Color::WHITE,
+                ambient(color, 1.0),
+                [255, 128, 0],
+            ),
+            ("material", color, sun_of(Color::WHITE), [255, 128, 0]),
+            // None of so much is none.
+            ("light on green", GREEN, sun_of(color), [0, 128, 0]),
+            ("material in blue light", color, sun_of(BLUE), [0, 0, 0]),
+        ] {
+            let mut tree = scene();
+            let material = StandardMaterial3D {
+                albedo_color,
+                ..Default::default()
+            };
+            let node = cube(&mut tree, material);
+            add(&mut tree, node);
+            add(&mut tree, light);
+            let lit = middle(&mut renderer, &mut tree);
+            assert_near(lit, expected, &format!("{what}, {huge}"));
+        }
+    }
+}
+
+/// They are as if they had not been set, or black, and nothing else changes.
+fn numbers_that_are_none() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    type Change<'a> =
+        &'a dyn Fn(&mut StandardMaterial3D, &mut DirectionalLight3D, &mut Environment);
+    // The box and what is behind it.
+    let mut with = |change: Change<'_>| {
+        let mut tree = scene();
+        let mut material = StandardMaterial3D {
+            albedo_color: Color::hex(0x808080),
+            albedo_texture: four_pixels(&mut tree),
+            ..Default::default()
+        };
+        let mut light = DirectionalLight3D {
+            light_energy: 0.5,
+            ..Default::default()
+        };
+        let mut environment = tonemap(ToneMapper::Agx, 1.0).0;
+        environment.ambient_light_color = Color::WHITE;
+        environment.ambient_light_energy = 0.5;
+        change(&mut material, &mut light, &mut environment);
+        let node = cube(&mut tree, material);
+        add(&mut tree, node);
+        add(&mut tree, Node::directional_light_3d("Sun", light));
+        add(&mut tree, Node::world_environment("World", environment));
+        let image = draw(&mut renderer, &mut tree);
+        [pixel(&image, 30, 30), pixel(&image, 10, 10)]
+    };
+    let usual = with(&|_, _, _| {});
+    let no_sun = with(&|_, l, _| l.light_energy = 0.0);
+    let no_ambient = with(&|_, _, e| e.ambient_light_energy = 0.0);
+    let black = [0; 3];
+    assert!(![usual[1], no_sun[0], no_ambient[0]].contains(&black));
+    assert!(usual[0] != no_sun[0] && usual[0] != no_ambient[0]);
+    for none in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let color = Color::rgb(none, none, none);
+        let changes: [(&str, [[u8; 3]; 2], Change<'_>); 13] = [
+            ("albedo", [black, usual[1]], &|m, _, _| {
+                m.albedo_color = color
+            }),
+            ("alpha", usual, &|m, _, _| m.albedo_color.a = none),
+            ("scale", usual, &|m, _, _| m.uv1_scale = Vec3::splat(none)),
+            ("offset", usual, &|m, _, _| m.uv1_offset = Vec3::splat(none)),
+            ("sun", no_sun, &|_, l, _| l.light_energy = none),
+            ("its color", no_sun, &|_, l, _| l.light_color = color),
+            ("ambient", no_ambient, &|_, _, e| {
+                e.ambient_light_energy = none
+            }),
+            ("its color", no_ambient, &|_, _, e| {
+                e.ambient_light_color = color
+            }),
+            ("background", [usual[0], black], &|_, _, e| {
+                e.background_color = color
+            }),
+            ("exposure", usual, &|_, _, e| e.tonemap_exposure = none),
+            ("white", usual, &|_, _, e| e.tonemap_white = none),
+            ("white of AgX", usual, &|_, _, e| e.tonemap_agx_white = none),
+            ("contrast", usual, &|_, _, e| e.tonemap_agx_contrast = none),
+        ];
+        for (what, expected, change) in changes {
+            for (seen, expected) in with(change).into_iter().zip(expected) {
+                assert_near(seen, expected, &format!("{what} is {none}"));
+            }
+        }
+    }
+}
+
 fn light_from_all_sides() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -272,7 +713,6 @@ fn light_from_all_sides() {
 }
 
 /// A model in millimetres is lit like one in metres.
-#[test]
 fn a_small_scale_makes_nothing_darker() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -291,7 +731,6 @@ fn a_small_scale_makes_nothing_darker() {
     }
 }
 
-#[test]
 fn normals_of_an_uneven_scale() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -347,7 +786,6 @@ fn srgb(linear: f32) -> f32 {
     1.055 * linear.powf(1.0 / 2.4) - 0.055
 }
 
-#[test]
 fn what_is_nearer_hides_what_is_behind() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -377,7 +815,6 @@ fn what_is_nearer_hides_what_is_behind() {
 }
 
 /// Two panes, the farther one first in the tree and last.
-#[test]
 fn transparent_ones_are_blended_from_back_to_front() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -425,7 +862,6 @@ fn transparent_ones_are_blended_from_back_to_front() {
 }
 
 /// A tint: the same mesh at the same place once more, with a glass material.
-#[test]
 fn glass_shows_on_what_is_at_the_same_place() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -458,7 +894,6 @@ fn glass_shows_on_what_is_at_the_same_place() {
 }
 
 /// Cut-out pictures and soft edges.
-#[test]
 fn alpha_is_that_of_the_color_the_texture_and_the_vertices() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -503,7 +938,6 @@ fn alpha_is_that_of_the_color_the_texture_and_the_vertices() {
     }
 }
 
-#[test]
 fn mirrored_ones_look_like_the_others() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -533,7 +967,6 @@ fn mirrored_ones_look_like_the_others() {
     }
 }
 
-#[test]
 fn sides_that_are_not_drawn() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -573,7 +1006,6 @@ fn four_pixels(tree: &mut SceneTree) -> TextureId {
     tree.textures.create_rgba(2, 2, pixels, false)
 }
 
-#[test]
 fn textures_and_vertex_colors() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -641,7 +1073,6 @@ fn textures_and_vertex_colors() {
     }
 }
 
-#[test]
 fn whatever_is_2d_covers_3d() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -689,36 +1120,40 @@ const ASPECTS: [StretchAspect; 5] = [
     StretchAspect::Expand,
 ];
 
-#[test]
+const SKY: [u8; 3] = [0x33, 0x66, 0x99];
+const BALL: Vec3 = vec3(0.7, 0.5, 0.0);
+
+/// A white ball up and to the right, seen in perspective from a bit aside.
+fn sky_and_ball((width, height): (u32, u32), aspect: StretchAspect, is_low: bool) -> SceneTree {
+    let scale = if is_low {
+        low_resolution()
+    } else {
+        ContentScale::canvas_items(64.0, 48.0)
+    };
+    let mut tree = scene();
+    tree.clear_color = Color::hex(0x336699);
+    tree.set_content_scale(scale.with_aspect(aspect));
+    tree.set_window_size(vec2(width as f32, height as f32), 1.0);
+    let camera = tree.get_node("Camera").expect("it is there");
+    *tree.camera_3d_mut(camera).unwrap() = Camera3D::default();
+    let from = Transform3D::from_position(vec3(0.5, 0.3, 5.0));
+    tree.set_transform_3d(camera, from);
+    let ball = tree.meshes.add(SphereMesh::default());
+    let white = tree.materials_3d.add(unshaded(Color::WHITE));
+    let node = Node::mesh_instance_3d("Ball", ball).with_material_override(white);
+    add(&mut tree, node.with_position_3d(BALL));
+    tree
+}
+
 fn bars_stay_black_and_everything_is_where_the_camera_says() {
     let Some((_guard, mut renderer)) = renderer(200, 100) else {
         return;
     };
-    let sky = Color::hex(0x336699);
     for (width, height) in [(200, 100), (100, 200), (171, 93)] {
         renderer.resize(width, height);
         for is_low in [false, true] {
             for aspect in ASPECTS {
-                let scale = if is_low {
-                    low_resolution()
-                } else {
-                    ContentScale::canvas_items(64.0, 48.0)
-                };
-                let mut tree = scene();
-                tree.clear_color = sky;
-                tree.set_content_scale(scale.with_aspect(aspect));
-                tree.set_window_size(vec2(width as f32, height as f32), 1.0);
-                // Up and to the right, seen in perspective from a bit aside.
-                let place = vec3(0.7, 0.5, 0.0);
-                let camera = tree.get_node("Camera").expect("it is there");
-                *tree.camera_3d_mut(camera).unwrap() = Camera3D::default();
-                let from = Transform3D::from_position(vec3(0.5, 0.3, 5.0));
-                tree.set_transform_3d(camera, from);
-                let ball = tree.meshes.add(SphereMesh::default());
-                let white = tree.materials_3d.add(unshaded(Color::WHITE));
-                let node = Node::mesh_instance_3d("Ball", ball).with_material_override(white);
-                add(&mut tree, node.with_position_3d(place));
-
+                let mut tree = sky_and_ball((width, height), aspect, is_low);
                 let image = draw(&mut renderer, &mut tree);
                 let what = format!("{width} x {height}, {aspect:?}, low: {is_low}");
                 let stretch = tree.draw_list().stretch;
@@ -737,13 +1172,13 @@ fn bars_stay_black_and_everything_is_where_the_camera_says() {
                             }
                             color => {
                                 assert!(in_game, "{what}: the sky at {at}");
-                                assert_near(color, [0x33, 0x66, 0x99], &what);
+                                assert_near(color, SKY, &what);
                             }
                         }
                     }
                 }
                 let view = tree.current_camera_3d_view().expect("a camera");
-                let expected = stretch.viewport_to_window(view.unproject_position(place));
+                let expected = stretch.viewport_to_window(view.unproject_position(BALL));
                 // The size of one pixel of the game.
                 let step = match stretch.render_size {
                     Some(size) => stretch.screen_size / size.as_vec2(),
@@ -756,6 +1191,313 @@ fn bars_stay_black_and_everything_is_where_the_camera_says() {
                 assert!((size.x - size.y).abs() <= 1.5, "{what}: {size}");
             }
         }
+    }
+}
+
+/// Neither the bars nor the edge beside them get anything from the samples.
+fn smooth_edges_end_at_the_bars() {
+    let Some((_guard, mut renderer)) = renderer(200, 100) else {
+        return;
+    };
+    let sky = SKY.map(linear);
+    for (width, height) in [(200, 100), (100, 200), (171, 93)] {
+        renderer.resize(width, height);
+        for (is_low, aspect) in [false, true]
+            .into_iter()
+            .flat_map(|l| ASPECTS.map(|a| (l, a)))
+        {
+            let mut tree = sky_and_ball((width, height), aspect, is_low);
+            tree.msaa_3d = Msaa::X4;
+            let image = draw(&mut renderer, &mut tree);
+            let what = format!("{width} x {height}, {aspect:?}, low: {is_low}");
+            let stretch = tree.draw_list().stretch;
+            let start = stretch.screen_offset;
+            let end = start + stretch.screen_size;
+            let mut mixed = 0;
+            for y in 0..height {
+                for x in 0..width {
+                    let at = vec2(x as f32, y as f32) + 0.5;
+                    let color = pixel(&image, x, y);
+                    if !(at.cmpge(start).all() && at.cmplt(end).all()) {
+                        assert_eq!(color, [0, 0, 0], "{what}: outside, at {at}");
+                        continue;
+                    }
+                    // So much of the pixel shows the ball, by its red light.
+                    let part = (linear(color[0]) - sky[0]) / (1.0 - sky[0]);
+                    let part = part.clamp(0.0, 1.0);
+                    let expected =
+                        sky.map(|sky| (srgb(sky + part * (1.0 - sky)) * 255.0).round() as u8);
+                    let near = color.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2);
+                    assert!(near, "{what}: {color:?} at {at}, not {expected:?}");
+                    mixed += u32::from(part > 0.1 && part < 0.9);
+                }
+            }
+            assert!(
+                mixed > 5,
+                "{what}: only {mixed} pixels at the edge are mixed"
+            );
+        }
+    }
+}
+
+/// The edge of the game area is then inside of a pixel. That one is drawn or
+/// not, but never a part of it.
+fn a_target_may_have_another_size_than_the_window() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let green = Color::hex(0x40ff80);
+    let mut cut = 0;
+    for ((width, height), window) in [
+        ((123, 8), vec2(141.0, 6.0)),
+        ((90, 120), vec2(101.0, 77.0)),
+        ((101, 40), vec2(202.0, 90.0)),
+        ((57, 99), vec2(40.0, 121.0)),
+    ] {
+        renderer.resize(width, height);
+        for (msaa, aspect) in [Msaa::Disabled, Msaa::X4]
+            .into_iter()
+            .flat_map(|m| ASPECTS.map(|a| (m, a)))
+        {
+            for covered in [false, true] {
+                let mut tree = scene();
+                tree.msaa_3d = msaa;
+                tree.set_content_scale(ContentScale::canvas_items(64.0, 48.0).with_aspect(aspect));
+                tree.set_window_size(window, 1.0);
+                if covered {
+                    let node = cube(&mut tree, unshaded(green));
+                    add(&mut tree, node.with_scale_3d(vec3(100.0, 100.0, 1.0)));
+                } else {
+                    tree.clear_color = green;
+                }
+                let image = draw(&mut renderer, &mut tree);
+                let stretch = tree.draw_list().stretch;
+                let to = vec2(width as f32, height as f32) / stretch.window;
+                let start = stretch.screen_offset * to;
+                let end = start + stretch.screen_size * to;
+                cut += u32::from(start != start.round() || end != end.round());
+                let (start, end) = (start.round(), end.round());
+                for y in 0..height {
+                    for x in 0..width {
+                        let at = vec2(x as f32, y as f32) + 0.5;
+                        let is_inside = at.cmpgt(start).all() && at.cmplt(end).all();
+                        let expected = if is_inside {
+                            [0x40, 0xff, 0x80]
+                        } else {
+                            [0; 3]
+                        };
+                        let what = format!("{width} x {height}, {aspect:?}, {msaa:?}, at {at}");
+                        assert_near(pixel(&image, x, y), expected, &what);
+                    }
+                }
+            }
+        }
+    }
+    assert!(cut > 20, "only {cut} areas end inside of a pixel");
+}
+
+/// A pixel is drawn even if a triangle covers only its corner. Colors, normals
+/// and places in textures must be those of the triangle there.
+fn nothing_comes_from_beyond_a_triangle() {
+    let Some((_guard, mut renderer)) = renderer(200, 200) else {
+        return;
+    };
+    let brightest = |image: &Image, channel: usize| {
+        let pixels = image.rgba.as_chunks::<4>().0.iter();
+        pixels.map(|p| p[channel]).max().unwrap_or(0)
+    };
+    let turn = Quat::from_euler(EulerRot::YXZ, 0.6, 0.1, 0.0);
+    // Small triangles, of which some are seen from the side.
+    let grid = |tree: &mut SceneTree, material, colors: &[Color], normals: &[Vec3]| {
+        let count = 60;
+        let corner = |x: usize, y: usize| {
+            let (u, v) = (x as f32 / count as f32 - 0.5, y as f32 / count as f32 - 0.5);
+            vec3(u, 0.15 * (u * 9.0).sin() * (v * 7.0).cos(), v)
+        };
+        let mut surface = MeshSurface {
+            material: tree.materials_3d.add(StandardMaterial3D {
+                cull_mode: CullMode3D::Disabled,
+                ..material
+            }),
+            ..Default::default()
+        };
+        for i in 0..count * count {
+            for (x, y) in [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)] {
+                let (x, y) = (i % count + x, i / count + y);
+                let which = x * 7 + y * 5 + x * y;
+                surface.vertices.push(corner(x, y));
+                let of = |all: &[Color]| all.get(which % all.len().max(1)).copied();
+                surface.colors.extend(of(colors));
+                let normal = normals.get(which % normals.len().max(1));
+                surface.normals.extend(normal);
+            }
+        }
+        let mesh = tree.meshes.add(ArrayMesh {
+            surfaces: vec![surface],
+        });
+        let node = Node::mesh_instance_3d("Grid", mesh);
+        node.with_transform_3d(Transform3D {
+            scale: Vec3::splat(2.0),
+            ..turned(turn)
+        })
+    };
+    for msaa in [Msaa::Disabled, Msaa::X4] {
+        let mut tree = scene();
+        tree.msaa_3d = msaa;
+        tree.set_window_size(vec2(200.0, 200.0), 1.0);
+        let material = StandardMaterial3D {
+            vertex_color_use_as_albedo: true,
+            ..unshaded(Color::WHITE)
+        };
+        let colors = [Color::hex(0x808080), Color::BLACK, Color::hex(0x804000)];
+        let node = grid(&mut tree, material, &colors, &[]);
+        add(&mut tree, node);
+        let image = draw(&mut renderer, &mut tree);
+        let most = brightest(&image, 0);
+        assert!((100..=129).contains(&most), "{msaa:?}: a color of {most}");
+
+        // All look away from the sun by 60 degrees or more.
+        let mut tree = scene();
+        tree.msaa_3d = msaa;
+        tree.set_window_size(vec2(200.0, 200.0), 1.0);
+        let normals = [60.0_f32, 85.0, 70.0].map(|angle| {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            turn.inverse() * vec3(sin, 0.0, cos)
+        });
+        let node = grid(&mut tree, StandardMaterial3D::default(), &[], &normals);
+        add(&mut tree, node);
+        add(&mut tree, sun(1.0));
+        let most = brightest(&draw(&mut renderer, &mut tree), 0);
+        assert!((170..=189).contains(&most), "{msaa:?}: a light of {most}");
+
+        // Red to the left, blue to the right. Repeated, blue is left of the red.
+        let mut tree = scene();
+        tree.msaa_3d = msaa;
+        tree.set_window_size(vec2(200.0, 200.0), 1.0);
+        let row = [[255, 0, 0, 255], [0, 0, 255, 255]];
+        let texture = tree.textures.create_rgba(2, 1, row.concat(), false);
+        let material = StandardMaterial3D {
+            albedo_texture: texture,
+            texture_filter: TextureFilter3D::Nearest,
+            ..unshaded(Color::WHITE)
+        };
+        let node = square(&mut tree, material).with_rotation_degrees_3d(vec3(0.0, 0.0, 6.0));
+        add(&mut tree, node.with_scale_3d(vec3(1.5, 1.5, 1.0)));
+        let image = draw(&mut renderer, &mut tree);
+        let colors = |from: u32, to: u32, channel: usize| {
+            let all = (0..200 * 200).filter(|i| (from..to).contains(&(i % 200)));
+            let all = all.map(|i| pixel(&image, i % 200, i / 200)[channel]);
+            all.max().unwrap_or(0)
+        };
+        assert_eq!((colors(0, 85, 0), colors(0, 85, 2)), (255, 0), "{msaa:?}");
+        assert_eq!((colors(115, 200, 0), colors(115, 200, 2)), (0, 255));
+    }
+}
+
+/// The same floor, cut from one corner to the other, and the other way.
+fn the_triangles_of_a_floor_do_not_show() {
+    let Some((_guard, mut renderer)) = renderer(200, 100) else {
+        return;
+    };
+    for filter in [TextureFilter3D::Linear, TextureFilter3D::LinearWithMipmaps] {
+        let mut draw_with = |corners: [usize; 6]| {
+            let mut tree = SceneTree::new();
+            tree.set_window_size(vec2(200.0, 100.0), 1.0);
+            let eye = Node::camera_3d("Camera", Camera3D::default());
+            add(&mut tree, eye.with_position_3d(vec3(0.0, 1.0, 3.0)));
+            let size = 32;
+            let texture = (0..size * size).flat_map(|i| match (i / 4 + i / size / 4) % 2 {
+                0 => [230, 200, 150, 255],
+                _ => [90, 60, 40, 255],
+            });
+            let texture = texture.collect();
+            let texture = tree.textures.create_rgba(size, size, texture, false);
+            let material = tree.materials_3d.add(StandardMaterial3D {
+                albedo_texture: texture,
+                texture_filter: filter,
+                uv1_scale: Vec3::splat(16.0),
+                ..unshaded(Color::WHITE)
+            });
+            // Clockwise, seen from above.
+            let uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let uvs = corners.map(|i| vec2(uvs[i].0, uvs[i].1));
+            let vertices = uvs.map(|uv| vec3(uv.x - 0.5, 0.0, uv.y - 0.5) * 40.0);
+            let mesh = tree.meshes.add(ArrayMesh {
+                surfaces: vec![MeshSurface {
+                    vertices: vertices.to_vec(),
+                    uvs: uvs.to_vec(),
+                    material,
+                    ..Default::default()
+                }],
+            });
+            let floor = Node::mesh_instance_3d("Floor", mesh);
+            add(
+                &mut tree,
+                floor.with_rotation_degrees_3d(vec3(0.0, 20.0, 0.0)),
+            );
+            draw(&mut renderer, &mut tree)
+        };
+        let one = draw_with([0, 1, 2, 0, 2, 3]);
+        let other = draw_with([0, 1, 3, 1, 2, 3]);
+        assert_ne!(pixel(&one, 100, 90), pixel(&one, 100, 10), "a floor");
+        for (i, (a, b)) in one.rgba.iter().zip(&other.rgba).enumerate() {
+            let at = (i / 4 % 200, i / 800);
+            assert!(a.abs_diff(*b) <= 2, "{filter:?}: {a} and {b} at {at:?}");
+        }
+    }
+}
+
+fn edges_are_smooth() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let square = |msaa| {
+        let mut tree = scene();
+        tree.msaa_3d = msaa;
+        let node = cube(&mut tree, unshaded(Color::WHITE));
+        let node = node.with_rotation_degrees_3d(vec3(0.0, 0.0, 41.0));
+        add(&mut tree, node);
+        tree
+    };
+    let between = |image: &Image| {
+        let pixels = image.rgba.as_chunks::<4>().0.iter();
+        pixels.filter(|p| (30..=225).contains(&p[0])).count()
+    };
+    assert_eq!(SceneTree::new().msaa_3d, Msaa::X4, "it is the default");
+    let mut tree = square(Msaa::X4);
+    for msaa in [Msaa::X4, Msaa::Disabled, Msaa::Disabled, Msaa::X4] {
+        tree.msaa_3d = msaa;
+        let mixed = between(&draw(&mut renderer, &mut tree));
+        assert_eq!(mixed > 20, msaa == Msaa::X4, "{msaa:?}: {mixed}");
+        assert!(mixed > 20 || mixed == 0, "{msaa:?}: {mixed}");
+    }
+    // Each tree has its own: without in the picture, with in the window.
+    let mut other = square(Msaa::Disabled);
+    let mut last = None;
+    for (inner, outer) in [
+        (Msaa::Disabled, Msaa::X4),
+        (Msaa::X4, Msaa::Disabled),
+        (Msaa::Disabled, Msaa::Disabled),
+    ] {
+        let mut tree = square(outer);
+        let picture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
+        let view = CanvasView {
+            size: vec2(100.0, 100.0),
+            scale: 1.0,
+            center: vec2(50.0, 50.0),
+            zoom: 1.0,
+        };
+        other.msaa_3d = inner;
+        other.refresh();
+        tree.draw_scene(picture, &mut other, view);
+        let window = between(&draw(&mut renderer, &mut tree));
+        assert_eq!(window > 20, outer == Msaa::X4, "{window}");
+        // The picture covers the window.
+        let sprite = Node::sprite("View", picture, vec2(100.0, 100.0));
+        add(&mut tree, sprite.with_position(vec2(50.0, 50.0)));
+        let shown = between(&draw(&mut renderer, &mut tree));
+        assert_eq!(shown > 20, inner == Msaa::X4, "{shown}");
+        assert_ne!(last.replace((window, shown)), Some((window, shown)));
     }
 }
 
@@ -779,7 +1521,6 @@ fn flat_scene(tree: &mut SceneTree) {
     }
 }
 
-#[test]
 fn a_camera_alone_changes_nothing_in_2d() {
     let Some((_guard, mut renderer)) = renderer(200, 100) else {
         return;
@@ -791,10 +1532,15 @@ fn a_camera_alone_changes_nothing_in_2d() {
     }
     for (width, height) in [(200, 100), (100, 200), (171, 93)] {
         renderer.resize(width, height);
-        for mode in &modes {
+        for (i, mode) in modes.iter().enumerate() {
+            // Drivers round some of these in another way when they draw them.
+            let grey = [0.1, 0.3, 0.72, 0.57, 0.9][(i + width as usize) % 5];
             let mut draw_with = |has_camera: bool| {
                 let mut tree = SceneTree::new();
                 flat_scene(&mut tree);
+                if i % 2 == 0 {
+                    tree.clear_color = Color::rgb(grey, 0.35, 0.1);
+                }
                 if has_camera {
                     add(&mut tree, camera());
                 }
@@ -808,7 +1554,6 @@ fn a_camera_alone_changes_nothing_in_2d() {
     }
 }
 
-#[test]
 fn a_new_texture_shows_at_once() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -857,7 +1602,6 @@ fn a_new_texture_shows_at_once() {
 
 /// A square of 50 pixels, or of half of that, shows a texture of 100: the first
 /// smaller copy, or the second. All pixels of one have the same color.
-#[test]
 fn smaller_copies_have_the_mean_color() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -939,7 +1683,6 @@ fn smaller_copies_have_the_mean_color() {
 
 /// Four materials show one texture, whose rows are red twice, then blue twice.
 /// Without mipmaps a quarter of it only meets rows that are red.
-#[test]
 fn only_filters_with_mipmaps_use_them() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -974,7 +1717,6 @@ fn only_filters_with_mipmaps_use_them() {
 }
 
 /// Also where there is no pixel left to halve.
-#[test]
 fn one_color_stays_in_all_copies() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1025,7 +1767,6 @@ fn floor(filter: TextureFilter3D) -> SceneTree {
     tree
 }
 
-#[test]
 fn a_floor_is_calm_in_the_distance() {
     let Some((_guard, mut renderer)) = renderer(200, 100) else {
         return;
@@ -1056,7 +1797,6 @@ fn a_floor_is_calm_in_the_distance() {
 
 /// The same texture, also much smaller than it is, before 3D wants copies of it,
 /// while it shows them and afterwards.
-#[test]
 fn mipmaps_change_nothing_in_2d() {
     let Some((_guard, mut renderer)) = renderer(200, 100) else {
         return;
@@ -1133,7 +1873,6 @@ fn boxes() -> SceneTree {
 
 /// Three materials, two meshes and mirrored ones, all mixed up, and others that
 /// are outside of the picture.
-#[test]
 fn each_one_of_a_batch_has_its_own_place_and_color() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1175,7 +1914,6 @@ fn each_one_of_a_batch_has_its_own_place_and_color() {
     }
 }
 
-#[test]
 fn a_thousand_boxes_are_one_draw_call() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1216,7 +1954,6 @@ fn count(image: &Image, color: [u8; 3]) -> usize {
     pixels.filter(|p| p[..3] == color).count()
 }
 
-#[test]
 fn two_trees_with_the_same_ids() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1266,7 +2003,6 @@ fn two_trees_with_the_same_ids() {
 
 /// What is kept from frame to frame never shows: after each change the picture
 /// is that of a renderer that sees the scene for the first time.
-#[test]
 fn a_kept_renderer_draws_like_a_new_one() {
     type Change = fn(&mut SceneTree, NodeId, [TextureId; 2]);
     fn material(tree: &mut SceneTree, id: NodeId) -> &mut StandardMaterial3D {
@@ -1387,7 +2123,6 @@ fn a_kept_renderer_draws_like_a_new_one() {
     }
 }
 
-#[test]
 fn a_change_that_no_frame_showed_is_not_lost() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1428,7 +2163,6 @@ fn a_change_that_no_frame_showed_is_not_lost() {
 }
 
 /// Another size of the window, and a frame without 3D in between.
-#[test]
 fn windows_change_their_size() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;
@@ -1455,7 +2189,6 @@ fn windows_change_their_size() {
 
 /// An instance counts once, with however many surfaces, and each surface has a
 /// material of its own.
-#[test]
 fn surfaces_have_their_own_materials() {
     let Some((_guard, mut renderer)) = renderer(100, 100) else {
         return;

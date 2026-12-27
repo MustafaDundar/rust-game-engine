@@ -4,7 +4,8 @@
 //!
 //! Run with: `cargo run --example meshes_3d`
 //! Controls: drag or arrows: look from another side · wheel, W/S or a pinch:
-//! distance · Q/E: turn the sun · U: without light · O: orthogonal · Esc: quit
+//! distance · Q/E: turn the sun · U: without light · O: orthogonal · M: smooth
+//! edges on and off · Esc: quit
 
 use std::f32::consts::{PI, TAU};
 
@@ -59,6 +60,8 @@ struct Stage {
     grabbed: Option<Vec2>,
     /// Distance between two fingers in the last frame.
     pinch: Option<f32>,
+    /// Since the time per frame was shown last: seconds and frames.
+    passed: (f32, u32),
 }
 
 impl Default for Stage {
@@ -72,6 +75,7 @@ impl Default for Stage {
             drifting: true,
             grabbed: None,
             pinch: None,
+            passed: (0.0, 0),
         }
     }
 }
@@ -219,14 +223,38 @@ impl Stage {
                     };
                 }
             }
+            "msaa" => {
+                let (msaa, text) = match ctx.tree.msaa_3d {
+                    Msaa::Disabled => (Msaa::X4, "MSAA 4x (M)"),
+                    _ => (Msaa::Disabled, "MSAA off (M)"),
+                };
+                ctx.tree.msaa_3d = msaa;
+                let button = ctx.get_node("Hud/msaa").expect("a button");
+                if let Some(NodeKind::Button(b)) = ctx.tree.node_mut(button).map(|n| &mut n.kind) {
+                    b.text = text.into();
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Twice in a second: how many draw calls there were in the last frame, and
+    /// how long the frames took. That is never less than the screen takes.
+    fn show_numbers(&mut self, ctx: &mut Ctx, delta: f32) {
+        let (seconds, frames) = &mut self.passed;
+        (*seconds, *frames) = (*seconds + delta, *frames + 1);
+        if *seconds >= 0.5 {
+            let time = *seconds * 1000.0 / *frames as f32;
+            let calls = ctx.tree.debug.draw_calls();
+            ctx.set_text("Hud/Calls", format!("{calls} draw calls, {time:.1} ms"));
+            self.passed = (0.0, 0);
         }
     }
 }
 
 impl Script for Stage {
     fn ready(&mut self, ctx: &mut Ctx) {
-        for method in ["move_sun", "unshaded", "orthogonal"] {
+        for method in ["move_sun", "unshaded", "orthogonal", "msaa"] {
             let button = ctx.get_node(&format!("Hud/{method}")).expect("a button");
             ctx.connect(button, "pressed", method);
         }
@@ -239,7 +267,7 @@ impl Script for Stage {
     }
 
     fn process(&mut self, ctx: &mut Ctx, delta: f32) {
-        for method in ["unshaded", "orthogonal"] {
+        for method in ["unshaded", "orthogonal", "msaa"] {
             if ctx.input().is_action_just_pressed(method) {
                 self.act(ctx, method);
             }
@@ -257,8 +285,7 @@ impl Script for Stage {
             t.rotation = Quat::from_rotation_y(self.crane);
         }
         Self::place_labels(ctx);
-        let calls = ctx.tree.debug.draw_calls();
-        ctx.set_text("Hud/Calls", format!("{calls} draw calls"));
+        self.show_numbers(ctx, delta);
     }
 }
 
@@ -650,9 +677,10 @@ fn hud() -> Node {
         Node::label("Calls", "", 15.0, dim)
             .with_anchor(vec2(0.0, 1.0))
             .with_position(vec2(20.0, -BAR + 35.0)),
-        button("move_sun", "Sun (Q/E)", -280.0),
-        button("unshaded", "Unshaded (U)", -88.0),
-        button("orthogonal", "Orthogonal (O)", 104.0),
+        button("move_sun", "Sun (Q/E)", -376.0),
+        button("unshaded", "Unshaded (U)", -184.0),
+        button("orthogonal", "Orthogonal (O)", 8.0),
+        button("msaa", "MSAA 4x (M)", 200.0),
         Node::label("Help", "drag or arrows: look around", 15.0, dim)
             .with_align(HAlign::Right)
             .with_anchor(vec2(1.0, 1.0))
@@ -682,6 +710,7 @@ fn setup(tree: &mut SceneTree) {
         ("sun_on", &[Key::E]),
         ("unshaded", &[Key::U]),
         ("orthogonal", &[Key::O]),
+        ("msaa", &[Key::M]),
     ] {
         tree.input.add_action(action, keys.iter().copied());
     }

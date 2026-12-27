@@ -63,6 +63,33 @@ pub enum AmbientLightSource {
     Color,
 }
 
+/// How light becomes the colors of the screen, which can show none that is
+/// brighter than white (Godot's `Environment.ToneMapper`). For everything 3D,
+/// also the background, never for 2D.
+///
+/// For `Reinhardt`, `Filmic` and `Aces` the `tonemap_white` of the
+/// [`Environment`] is the light that becomes white. With its default of 1 they
+/// still cut highlights off: **use 6 or more for soft ones**. It does nothing for
+/// `Linear` and `Agx`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ToneMapper {
+    /// Colors stay as they are, and all that is brighter than white is cut off.
+    #[default]
+    Linear,
+    /// A simple curve that makes everything a bit darker. With a white of 1 the
+    /// same as `Linear`.
+    Reinhardt,
+    /// Like film: more contrast in the shadows, soft highlights.
+    Filmic,
+    /// More contrast and stronger colors, which turn white where they are
+    /// bright.
+    Aces,
+    /// Soft highlights that keep their color for long, a bit darker and paler
+    /// than the others. It has a white of its own, `tonemap_agx_white`.
+    Agx,
+}
+
 /// Settings of a [`NodeKind::WorldEnvironment`]. Defaults match Godot.
 ///
 /// ```
@@ -87,6 +114,18 @@ pub struct Environment {
     /// For [`AmbientLightSource::Color`], like the energy.
     pub ambient_light_color: Color,
     pub ambient_light_energy: f32,
+    pub tonemap_mode: ToneMapper,
+    /// The light is multiplied by this before anything else, 0 to 1000.
+    pub tonemap_exposure: f32,
+    /// How much light is white, 1 to 1000. Not for [`ToneMapper::Linear`], nor
+    /// for [`ToneMapper::Agx`]. With 1, `Reinhardt` is the same picture as
+    /// `Linear`, and `Filmic` and `Aces` still cut at 1: use 6 or more for soft
+    /// highlights.
+    pub tonemap_white: f32,
+    /// The same for [`ToneMapper::Agx`], 2 to 1000.
+    pub tonemap_agx_white: f32,
+    /// For [`ToneMapper::Agx`], 0.1 to 10.
+    pub tonemap_agx_contrast: f32,
 }
 
 impl Default for Environment {
@@ -97,6 +136,11 @@ impl Default for Environment {
             ambient_light_source: AmbientLightSource::Background,
             ambient_light_color: Color::BLACK,
             ambient_light_energy: 1.0,
+            tonemap_mode: ToneMapper::Linear,
+            tonemap_exposure: 1.0,
+            tonemap_white: 1.0,
+            tonemap_agx_white: 16.29,
+            tonemap_agx_contrast: 1.25,
         }
     }
 }
