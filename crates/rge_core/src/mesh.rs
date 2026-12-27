@@ -531,6 +531,23 @@ pub struct MeshInstance3D {
     /// Of [`SceneTree::materials_3d`]. Unless it is [`Material3DId::NONE`], it
     /// takes the place of all materials of the mesh.
     pub material_override: Material3DId,
+    pub cast_shadow: ShadowCasting,
+}
+
+/// Whether a [`MeshInstance3D`] is in the way of light (Godot's
+/// `GeometryInstance3D.ShadowCastingSetting`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ShadowCasting {
+    /// Throws no shadow.
+    Off,
+    /// Transparent materials throw none.
+    #[default]
+    On,
+    /// Both sides of each triangle count, for thin things such as a plane.
+    DoubleSided,
+    /// Cannot be seen, only its shadow.
+    ShadowsOnly,
 }
 
 impl SceneTree {

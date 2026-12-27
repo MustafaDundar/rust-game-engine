@@ -244,6 +244,52 @@ impl CameraView3D {
         self.position
     }
 
+    pub(crate) fn near(&self) -> f32 {
+        self.camera.near
+    }
+
+    pub(crate) fn far(&self) -> f32 {
+        self.camera.far
+    }
+
+    pub(crate) fn is_orthogonal(&self) -> bool {
+        self.camera.projection == Projection::Orthogonal
+    }
+
+    /// Half the larger side of the view: at depth 1 for perspective, else
+    /// everywhere.
+    pub(crate) fn half_extent(&self) -> f64 {
+        let half = self.half();
+        f64::from(half.x.max(half.y))
+    }
+
+    /// Minimal bounding sphere `(center, radius)` of the part of the view
+    /// between `z0` and `z1` metres along its direction of view.
+    pub(crate) fn slice_sphere(&self, z0: f32, z1: f32) -> (glam::DVec3, f64) {
+        let half = self.half();
+        let (hx, hy) = (f64::from(half.x), f64::from(half.y));
+        let (z0, z1) = (f64::from(z0), f64::from(z1));
+        let (c, r) = match self.camera.projection {
+            Projection::Orthogonal => {
+                let c = 0.5 * (z0 + z1);
+                let dz = 0.5 * (z1 - z0);
+                (c, (hx * hx + hy * hy + dz * dz).sqrt())
+            }
+            Projection::Perspective => {
+                let k = hx * hx + hy * hy;
+                let c_eq = 0.5 * (1.0 + k) * (z0 + z1);
+                if c_eq > z1 {
+                    (z1, k.sqrt() * z1)
+                } else {
+                    let dz = z1 - c_eq;
+                    (c_eq, (k * z1 * z1 + dz * dz).sqrt())
+                }
+            }
+        };
+        let forward = (-self.axes.z_axis).as_dvec3();
+        (self.position.as_dvec3() + forward * c, r)
+    }
+
     /// Whether a sphere of `radius` around `center` can touch the view.
     /// Conservative: also `true` for some spheres that are just outside, near
     /// an edge or corner.

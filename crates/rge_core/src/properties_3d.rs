@@ -7,9 +7,10 @@ use glam::{Quat, Vec2, Vec3};
 use crate::transforms_3d::Local3D;
 use crate::{
     AmbientLightSource, BackgroundMode, Camera3D, Color, CullMode3D, DirectionalLight3D,
-    Environment, KeepAspect, Material3DId, Mesh, MeshId, MeshInstance3D, NodeId, NodeKind,
-    OmniLight3D, PlaneOrientation, Projection, SceneTree, ShadingMode, SpotLight3D,
-    StandardMaterial3D, TextureFilter3D, TextureId, ToneMapper, Transparency, Variant,
+    DirectionalShadowMode, Environment, KeepAspect, Material3DId, Mesh, MeshId, MeshInstance3D,
+    NodeId, NodeKind, OmniLight3D, PlaneOrientation, Projection, SceneTree, ShadingMode,
+    ShadowCasting, SpotLight3D, StandardMaterial3D, TextureFilter3D, TextureId, ToneMapper,
+    Transparency, Variant,
 };
 #[cfg(feature = "scene")]
 use crate::{Node, transforms_3d::turn};
@@ -410,6 +411,17 @@ names! {
         NearestWithMipmaps "nearest_with_mipmaps"
         LinearWithMipmaps "linear_with_mipmaps"
     }
+    ShadowCasting SHADOW_CASTING {
+        Off "off"
+        On "on"
+        DoubleSided "double_sided"
+        ShadowsOnly "shadows_only"
+    }
+    DirectionalShadowMode DIRECTIONAL_SHADOW_MODE {
+        Orthogonal "orthogonal"
+        Parallel2Splits "parallel_2_splits"
+        Parallel4Splits "parallel_4_splits"
+    }
 }
 
 /// A property that is a field of the same name.
@@ -456,6 +468,8 @@ const SPECULAR: Property3DKind = float(0.0, 1e4, 0.01);
 const ATTENUATION: Property3DKind = float(-10.0, 10.0, 0.01);
 const SPOT_ANGLE: Property3DKind = float(0.1, 180.0, 0.1);
 const SPOT_ANGLE_ATTENUATION: Property3DKind = float(0.001, 1000.0, 0.01);
+const SHADOW_BIAS: Property3DKind = float(0.0, 10.0, 0.001);
+const SHADOW_SPLIT: Property3DKind = float(0.0, 1.0, 0.001);
 const MESH: Property3DKind = Property3DKind::Resource(ResourceKind3D::Mesh);
 const MATERIAL: Property3DKind = Property3DKind::Resource(ResourceKind3D::Material);
 
@@ -662,6 +676,7 @@ const TYPES: &[NodeType3D] = &[
             SCALE,
             field!(MeshInstance "Mesh", mesh, MESH, ""),
             field!(MeshInstance "Mesh", material_override, MATERIAL, ""),
+            field!(since 5, MeshInstance "Mesh", cast_shadow, SHADOW_CASTING, "\"on\""),
         ],
         since: 3,
         #[cfg(feature = "scene")]
@@ -678,6 +693,20 @@ const TYPES: &[NodeType3D] = &[
             field!(Light "Light", light_color, Property3DKind::Color, "\"#ffffff\""),
             field!(Light "Light", light_energy, ENERGY, "1"),
             field!(since 4, Light "Light", light_specular, SPECULAR, "1"),
+            field!(since 5, Light "Shadow", shadow_enabled, Property3DKind::Bool, "false"),
+            field!(since 5, Light "Shadow", shadow_bias, SHADOW_BIAS, "0.1"),
+            field!(since 5, Light "Shadow", shadow_normal_bias, SHADOW_BIAS, "2"),
+            field!(since 5, Light "Shadow", shadow_opacity, UNIT, "1"),
+            field!(since 5, Light "Shadow", shadow_blur, SHADOW_BIAS, "1"),
+            field!(
+                since 5, Light "Directional Shadow", directional_shadow_mode, DIRECTIONAL_SHADOW_MODE,
+                "\"parallel_4_splits\""
+            ),
+            field!(since 5, Light "Directional Shadow", directional_shadow_split_1, SHADOW_SPLIT, "0.1"),
+            field!(since 5, Light "Directional Shadow", directional_shadow_split_2, SHADOW_SPLIT, "0.2"),
+            field!(since 5, Light "Directional Shadow", directional_shadow_split_3, SHADOW_SPLIT, "0.5"),
+            field!(since 5, Light "Directional Shadow", directional_shadow_fade_start, SHADOW_SPLIT, "0.8"),
+            field!(since 5, Light "Directional Shadow", directional_shadow_max_distance, LENGTH, "100"),
         ],
         since: 3,
         #[cfg(feature = "scene")]
@@ -694,6 +723,11 @@ const TYPES: &[NodeType3D] = &[
             field!(since 4, OmniLight "Light", light_color, Property3DKind::Color, "\"#ffffff\""),
             field!(since 4, OmniLight "Light", light_energy, ENERGY, "1"),
             field!(since 4, OmniLight "Light", light_specular, SPECULAR, "0.5"),
+            field!(since 5, OmniLight "Shadow", shadow_enabled, Property3DKind::Bool, "false"),
+            field!(since 5, OmniLight "Shadow", shadow_bias, SHADOW_BIAS, "0.1"),
+            field!(since 5, OmniLight "Shadow", shadow_normal_bias, SHADOW_BIAS, "1"),
+            field!(since 5, OmniLight "Shadow", shadow_opacity, UNIT, "1"),
+            field!(since 5, OmniLight "Shadow", shadow_blur, SHADOW_BIAS, "1"),
             field!(since 4, OmniLight "Omni", omni_range, LENGTH, "5"),
             field!(since 4, OmniLight "Omni", omni_attenuation, ATTENUATION, "1"),
         ],
@@ -712,6 +746,11 @@ const TYPES: &[NodeType3D] = &[
             field!(since 4, SpotLight "Light", light_color, Property3DKind::Color, "\"#ffffff\""),
             field!(since 4, SpotLight "Light", light_energy, ENERGY, "1"),
             field!(since 4, SpotLight "Light", light_specular, SPECULAR, "0.5"),
+            field!(since 5, SpotLight "Shadow", shadow_enabled, Property3DKind::Bool, "false"),
+            field!(since 5, SpotLight "Shadow", shadow_bias, SHADOW_BIAS, "0.03"),
+            field!(since 5, SpotLight "Shadow", shadow_normal_bias, SHADOW_BIAS, "1"),
+            field!(since 5, SpotLight "Shadow", shadow_opacity, UNIT, "1"),
+            field!(since 5, SpotLight "Shadow", shadow_blur, SHADOW_BIAS, "1"),
             field!(since 4, SpotLight "Spot", spot_range, LENGTH, "5"),
             field!(since 4, SpotLight "Spot", spot_attenuation, ATTENUATION, "1"),
             field!(since 4, SpotLight "Spot", spot_angle, SPOT_ANGLE, "45"),

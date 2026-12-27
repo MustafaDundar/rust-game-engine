@@ -21,7 +21,7 @@ use crate::{Color, NodeId, NodeKind, SceneTree};
 /// assert!(tree.global_forward_3d(sun).y < 0.0);
 /// ```
 ///
-/// The first visible one in tree order counts, without shadows yet. Later
+/// The first visible one in tree order counts. Later
 /// versions add fields: end with `..Default::default()`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DirectionalLight3D {
@@ -30,6 +30,42 @@ pub struct DirectionalLight3D {
     pub light_energy: f32,
     /// How strong its reflection on shiny surfaces is, 0 for none.
     pub light_specular: f32,
+    /// Things in the way of the light throw shadows. Off by default, as in
+    /// Godot: all that throws one is drawn again for each light.
+    pub shadow_enabled: bool,
+    /// Keeps surfaces from shadowing themselves, which shows as stripes. With too
+    /// much, shadows come off the things that throw them.
+    pub shadow_bias: f32,
+    /// The same, moved along the normal of the surface instead.
+    pub shadow_normal_bias: f32,
+    /// 1 for shadows without any of this light, 0 for none.
+    pub shadow_opacity: f32,
+    /// How soft the edges are.
+    pub shadow_blur: f32,
+    pub directional_shadow_mode: DirectionalShadowMode,
+    /// Where the first part ends, as a share of `directional_shadow_max_distance`.
+    pub directional_shadow_split_1: f32,
+    pub directional_shadow_split_2: f32,
+    pub directional_shadow_split_3: f32,
+    /// Where shadows begin to fade out, as a share of the same.
+    pub directional_shadow_fade_start: f32,
+    /// In meters from the camera. What is farther away has no shadow. Less makes
+    /// all nearer ones sharper.
+    pub directional_shadow_max_distance: f32,
+}
+
+/// How the shadows of a [`DirectionalLight3D`] share their picture, from the
+/// camera into the distance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DirectionalShadowMode {
+    /// One part for all. The fastest, for small scenes and views from above.
+    Orthogonal,
+    /// A sharp part nearby and one for the rest.
+    Parallel2Splits,
+    /// Four parts, each coarser than the one before.
+    #[default]
+    Parallel4Splits,
 }
 
 impl Default for DirectionalLight3D {
@@ -38,6 +74,17 @@ impl Default for DirectionalLight3D {
             light_color: Color::WHITE,
             light_energy: 1.0,
             light_specular: 1.0,
+            shadow_enabled: false,
+            shadow_bias: 0.1,
+            shadow_normal_bias: 2.0,
+            shadow_opacity: 1.0,
+            shadow_blur: 1.0,
+            directional_shadow_mode: DirectionalShadowMode::default(),
+            directional_shadow_split_1: 0.1,
+            directional_shadow_split_2: 0.2,
+            directional_shadow_split_3: 0.5,
+            directional_shadow_fade_start: 0.8,
+            directional_shadow_max_distance: 100.0,
         }
     }
 }
@@ -57,6 +104,18 @@ pub struct OmniLight3D {
     /// How fast the light gets weaker on its way: the power of the distance. 2 is
     /// as in nature, 0 stays bright until shortly before the end.
     pub omni_attenuation: f32,
+    /// Things in the way of the light throw shadows. Off by default, as in
+    /// Godot: all that throws one is drawn again for each light.
+    pub shadow_enabled: bool,
+    /// Keeps surfaces from shadowing themselves, which shows as stripes. With too
+    /// much, shadows come off the things that throw them.
+    pub shadow_bias: f32,
+    /// The same, moved along the normal of the surface instead.
+    pub shadow_normal_bias: f32,
+    /// 1 for shadows without any of this light, 0 for none.
+    pub shadow_opacity: f32,
+    /// How soft the edges are.
+    pub shadow_blur: f32,
 }
 
 impl Default for OmniLight3D {
@@ -67,6 +126,11 @@ impl Default for OmniLight3D {
             light_specular: 0.5,
             omni_range: 5.0,
             omni_attenuation: 1.0,
+            shadow_enabled: false,
+            shadow_bias: 0.1,
+            shadow_normal_bias: 1.0,
+            shadow_opacity: 1.0,
+            shadow_blur: 1.0,
         }
     }
 }
@@ -89,6 +153,18 @@ pub struct SpotLight3D {
     pub spot_angle: f32,
     /// How soft the side of the cone is: more is harder.
     pub spot_angle_attenuation: f32,
+    /// Things in the way of the light throw shadows. Off by default, as in
+    /// Godot: all that throws one is drawn again for each light.
+    pub shadow_enabled: bool,
+    /// Keeps surfaces from shadowing themselves, which shows as stripes. With too
+    /// much, shadows come off the things that throw them.
+    pub shadow_bias: f32,
+    /// The same, moved along the normal of the surface instead.
+    pub shadow_normal_bias: f32,
+    /// 1 for shadows without any of this light, 0 for none.
+    pub shadow_opacity: f32,
+    /// How soft the edges are.
+    pub shadow_blur: f32,
 }
 
 impl Default for SpotLight3D {
@@ -101,6 +177,11 @@ impl Default for SpotLight3D {
             spot_attenuation: 1.0,
             spot_angle: 45.0,
             spot_angle_attenuation: 1.0,
+            shadow_enabled: false,
+            shadow_bias: 0.03,
+            shadow_normal_bias: 1.0,
+            shadow_opacity: 1.0,
+            shadow_blur: 1.0,
         }
     }
 }

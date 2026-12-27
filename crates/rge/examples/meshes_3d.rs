@@ -5,7 +5,7 @@
 //! Run with: `cargo run --example meshes_3d`
 //! Controls: drag or arrows: look from another side · wheel, W/S or a pinch:
 //! distance · Q/E: turn the sun · U: without light · O: orthogonal · M: smooth
-//! edges on and off · Esc: quit
+//! edges on and off · H: shadows · Esc: quit
 
 use std::f32::consts::{PI, TAU};
 
@@ -146,7 +146,7 @@ impl Stage {
             c.size = 2.0 * distance * (FOV.to_radians() / 2.0).tan();
             if c.projection == Projection::Orthogonal {
                 // Only `size` counts then, so keep everything in front of it.
-                from = from.normalize() * 100.0;
+                from = from.normalize() * 25.0;
             }
         }
         ctx.tree.set_global_position_3d(camera, MIDDLE + from);
@@ -223,6 +223,18 @@ impl Stage {
                     };
                 }
             }
+            "shadows" => {
+                let sun = ctx.get_node("Sun").unwrap();
+                let lamp = ctx.get_node("Crane/Lamp").unwrap();
+                let spot = ctx.get_node("Crane/Spot").unwrap();
+                let enabled = !ctx.tree.directional_light_3d(sun).unwrap().shadow_enabled;
+                ctx.tree
+                    .directional_light_3d_mut(sun)
+                    .unwrap()
+                    .shadow_enabled = enabled;
+                ctx.tree.omni_light_3d_mut(lamp).unwrap().shadow_enabled = enabled;
+                ctx.tree.spot_light_3d_mut(spot).unwrap().shadow_enabled = enabled;
+            }
             "msaa" => {
                 let (msaa, text) = match ctx.tree.msaa_3d {
                     Msaa::Disabled => (Msaa::X4, "MSAA 4x (M)"),
@@ -254,7 +266,7 @@ impl Stage {
 
 impl Script for Stage {
     fn ready(&mut self, ctx: &mut Ctx) {
-        for method in ["move_sun", "unshaded", "orthogonal", "msaa"] {
+        for method in ["move_sun", "unshaded", "orthogonal", "msaa", "shadows"] {
             let button = ctx.get_node(&format!("Hud/{method}")).expect("a button");
             ctx.connect(button, "pressed", method);
         }
@@ -267,7 +279,7 @@ impl Script for Stage {
     }
 
     fn process(&mut self, ctx: &mut Ctx, delta: f32) {
-        for method in ["unshaded", "orthogonal", "msaa"] {
+        for method in ["unshaded", "orthogonal", "msaa", "shadows"] {
             if ctx.input().is_action_just_pressed(method) {
                 self.act(ctx, method);
             }
@@ -330,14 +342,6 @@ fn boards(x: u32, y: u32) -> Color {
         _ if y % 12 == 2 => wood.darkened(0.35),
         _ => wood.darkened(0.14 - grain),
     }
-}
-
-/// Dark in the middle and clear at the edge: what stands on it looks as if it
-/// kept some light away. (There are no real shadows yet.)
-fn shade(x: u32, y: u32) -> Color {
-    let from_middle = (vec2(x as f32, y as f32) - Vec2::splat(31.5)).length() / 31.5;
-    let dark = (1.0 - from_middle).clamp(0.0, 1.0);
-    Color::BLACK.with_alpha(0.62 * dark * (2.0 - dark))
 }
 
 fn matte(color: u32) -> StandardMaterial3D {
@@ -414,24 +418,6 @@ fn stage(tree: &mut SceneTree) -> Node {
         });
         stage = stage.with_child(Node::mesh_instance_3d(name, mesh).with_position_3d(Vec3::Y * y));
     }
-
-    let texture = picture(tree, 64, shade);
-    let dark = tree.materials_3d.add(StandardMaterial3D {
-        albedo_texture: texture,
-        shading_mode: ShadingMode::Unshaded,
-        transparency: Transparency::Alpha,
-        ..Default::default()
-    });
-    let dark = tree.meshes.add(PlaneMesh {
-        size: Vec2::ONE,
-        material: dark,
-        ..Default::default()
-    });
-    let shadow = |size: f32, y: f32| {
-        Node::mesh_instance_3d("Shadow", dark)
-            .with_position_3d(Vec3::Y * y)
-            .with_scale_3d(vec3(size, 1.0, size))
-    };
 
     // Colors to choose from, each a material that any mesh can use.
     let red = tree.materials_3d.add(matte(0xe76f51));
@@ -520,8 +506,6 @@ fn stage(tree: &mut SceneTree) -> Node {
             .with_children([
                 Node::mesh_instance_3d("Stand", stand)
                     .with_position_3d(Vec3::Y * (STAND_HEIGHT / 2.0)),
-                shadow(2.1, 0.01),
-                shadow(1.1, STAND_HEIGHT + 0.01),
                 Node::mesh_instance_3d("Shown", mesh)
                     .with_position_3d(Vec3::Y * (STAND_HEIGHT + half_height))
                     .with_rotation_degrees_3d(vec3(0.0, turned, 0.0)),
@@ -578,7 +562,6 @@ fn stage(tree: &mut SceneTree) -> Node {
             .with_position_3d(at)
             .with_scale_3d(Vec3::splat(size))
             .with_children([
-                shadow(1.5, 0.01),
                 Node::mesh_instance_3d("Trunk", trunk).with_position_3d(Vec3::Y * 0.2),
                 Node::mesh_instance_3d("Low", cone).with_position_3d(Vec3::Y * 0.75),
                 Node::mesh_instance_3d("High", cone)
@@ -587,7 +570,7 @@ fn stage(tree: &mut SceneTree) -> Node {
             ]);
         stage = stage.with_child(tree);
     }
-    stage.with_child(shadow(2.2, 0.01))
+    stage
 }
 
 /// A post with a lamp, around which a crate turns, and another one that hangs
@@ -614,6 +597,7 @@ fn crane(tree: &mut SceneTree) -> Node {
         ..matte(0x604530)
     });
     let warm = OmniLight3D {
+        shadow_enabled: true,
         light_color: Color::hex(0xffac54),
         light_energy: 2.0,
         omni_range: 5.5,
@@ -621,6 +605,7 @@ fn crane(tree: &mut SceneTree) -> Node {
     };
     // On the other end of the turning arm, directed down and out.
     let spot = SpotLight3D {
+        shadow_enabled: true,
         light_color: Color::hex(0x53caff),
         light_energy: 5.0,
         spot_angle: 21.0,
@@ -657,7 +642,7 @@ fn crane(tree: &mut SceneTree) -> Node {
             .with_position_3d(Vec3::Y * 2.88)
             .with_child(Node::mesh_instance_3d("Bulb", lamp)),
         Node::spot_light_3d("Spot", spot)
-            .with_position_3d(Vec3::Y * 2.65)
+            .with_position_3d(vec3(-0.2, 2.65, 0.0))
             .with_rotation_degrees_3d(vec3(-40.0, 90.0, 0.0)),
         mark("OmniLight3D", Vec3::Y * 3.4),
         Node::mesh_instance_3d("Crate", crate_mesh).with_position_3d(Vec3::Y * 1.75),
@@ -692,7 +677,7 @@ fn label(name: &str) -> Node {
 
 fn hud() -> Node {
     let button = |name: &str, text: &str, x: f32| {
-        Node::button(name, text, vec2(176.0, 40.0))
+        Node::button(name, text, vec2(148.0, 40.0))
             .with_anchor(vec2(0.5, 1.0))
             .with_position(vec2(x, -BAR + 12.0))
     };
@@ -711,10 +696,11 @@ fn hud() -> Node {
         Node::label("Calls", "", 15.0, dim)
             .with_anchor(vec2(0.0, 1.0))
             .with_position(vec2(20.0, -BAR + 35.0)),
-        button("move_sun", "Sun (Q/E)", -376.0),
-        button("unshaded", "Unshaded (U)", -184.0),
-        button("orthogonal", "Orthogonal (O)", 8.0),
-        button("msaa", "MSAA 4x (M)", 200.0),
+        button("move_sun", "Sun (Q/E)", -394.0),
+        button("unshaded", "Unshaded (U)", -234.0),
+        button("orthogonal", "Orthogonal (O)", -74.0),
+        button("msaa", "MSAA 4x (M)", 86.0),
+        button("shadows", "Shadows (H)", 246.0),
         Node::label("Help", "drag or arrows: look around", 15.0, dim)
             .with_align(HAlign::Right)
             .with_anchor(vec2(1.0, 1.0))
@@ -745,6 +731,7 @@ fn setup(tree: &mut SceneTree) {
         ("unshaded", &[Key::U]),
         ("orthogonal", &[Key::O]),
         ("msaa", &[Key::M]),
+        ("shadows", &[Key::H]),
     ] {
         tree.input.add_action(action, keys.iter().copied());
     }
@@ -779,7 +766,14 @@ fn setup(tree: &mut SceneTree) {
             .with_script(Stage::default())
             .with_children([
                 Node::camera_3d("Camera", camera),
-                Node::directional_light_3d("Sun", DirectionalLight3D::default()),
+                Node::directional_light_3d(
+                    "Sun",
+                    DirectionalLight3D {
+                        shadow_enabled: true,
+                        directional_shadow_max_distance: 30.0,
+                        ..Default::default()
+                    },
+                ),
                 Node::world_environment("World", environment),
                 stage,
                 crane,

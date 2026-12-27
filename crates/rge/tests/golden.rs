@@ -265,6 +265,12 @@ const BRIGHT_3D: Golden = still(&scenes_3d::SCENES[5]);
 
 /// Two rows of balls between an omni light and a spot.
 const LAMPS_3D: Golden = still(&scenes_3d::SCENES[6]);
+const SHADOWS_3D: Golden = still(&scenes_3d::SCENES[7]);
+
+#[test]
+fn shadows_3d() {
+    check(&SHADOWS_3D);
+}
 
 #[test]
 fn both_lamps_and_all_balls_are_in_view() {
@@ -566,7 +572,7 @@ fn small_changes_are_noticed() {
         let scene = list.scene_3d.as_mut().expect("has a Camera3D");
         scene.sun.as_mut().expect("has a sun")
     }
-    let changes: [(&Golden, &str, Change); 35] = [
+    let changes: [(&Golden, &str, Change); 38] = [
         (&UI, "text one pixel to the right", |list| {
             for i in &mut list.items {
                 // Glyphs: textured quads of the font atlas.
@@ -753,6 +759,19 @@ fn small_changes_are_noticed() {
                     material.texture_filter = TextureFilter3D::LinearWithMipmaps;
                 }
             });
+        }),
+        (&SHADOWS_3D, "no sun shadows", |list| {
+            sun(list).shadow.as_mut().unwrap().opacity = 0.0;
+        }),
+        (&SHADOWS_3D, "no spot shadows", |list| {
+            let scene = list.scene_3d.as_mut().unwrap();
+            let spot = scene.lights.iter_mut().find(|l| l.cone.is_some()).unwrap();
+            spot.shadow = None;
+        }),
+        (&SHADOWS_3D, "no omni shadows", |list| {
+            let scene = list.scene_3d.as_mut().unwrap();
+            let lamp = scene.lights.iter_mut().find(|l| l.cone.is_none()).unwrap();
+            lamp.shadow = None;
         }),
         (&LAMPS_3D, "the bulb 20% dimmer", |list| {
             let scene = list.scene_3d.as_mut().expect("has a camera");

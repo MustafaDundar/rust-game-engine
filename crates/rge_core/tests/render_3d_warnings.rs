@@ -33,6 +33,7 @@ const CAMERA: &str = "3D nodes are only drawn with a Camera3D";
 const LIGHT: &str = "the 3D scene has no light: add a DirectionalLight3D or a WorldEnvironment";
 const SUNS: &str = "only the first visible DirectionalLight3D gives light";
 const LIGHTS: &str = "at most 32 lamps give light in one view";
+const SHADOW_VIEWS: &str = "not all lamps fit in the shadow picture; some have no shadows";
 
 /// One test, since there is one log.
 #[test]
@@ -187,6 +188,43 @@ fn lamps_and_emission_warnings() {
     }
     assert_eq!(draw(&mut tree), [LIGHTS]);
     assert!(draw(&mut tree).is_empty(), "only once");
+
+    // Lamp shadow overflow warns once: culled, disabled or zero-opacity shadows
+    // do not count, and exceeding 64 views or atlas capacity warns once.
+    let mut tree = SceneTree::new();
+    let root = tree.root();
+    tree.add_child(
+        root,
+        Node::camera_3d("Camera", Camera3D::default()).with_position_3d(vec3(0.0, 0.0, 10.0)),
+    );
+    for _ in 0..12 {
+        tree.add_child(
+            root,
+            Node::omni_light_3d(
+                "NoShadow",
+                OmniLight3D {
+                    shadow_enabled: true,
+                    shadow_opacity: 0.0,
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+    assert!(draw(&mut tree).is_empty(), "opacity 0 casts no shadow");
+    for _ in 0..11 {
+        tree.add_child(
+            root,
+            Node::omni_light_3d(
+                "ShadowOmni",
+                OmniLight3D {
+                    shadow_enabled: true,
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+    assert_eq!(draw(&mut tree), [SHADOW_VIEWS]);
+    assert!(draw(&mut tree).is_empty(), "shadow overflow warns once");
 }
 
 #[cfg(feature = "scene")]

@@ -3,7 +3,8 @@
 /// As the renderer puts them together.
 const MESH: &str = concat!(
     include_str!("../src/scene3d/tonemap.wgsl"),
-    include_str!("../src/scene3d/mesh.wgsl")
+    include_str!("../src/scene3d/mesh.wgsl"),
+    include_str!("../src/scene3d/shadows.wgsl")
 );
 
 #[test]
@@ -11,6 +12,12 @@ fn own_shaders_are_valid() {
     for source in [
         include_str!("../src/sprite.wgsl"),
         MESH,
+        include_str!("../src/scene3d/cast.wgsl"),
+        concat!(
+            include_str!("../src/scene3d/tonemap.wgsl"),
+            include_str!("../src/scene3d/mesh.wgsl"),
+            include_str!("../src/scene3d/plain.wgsl")
+        ),
         concat!(
             include_str!("../src/scene3d/tonemap.wgsl"),
             include_str!("../src/scene3d/tonemap_pass.wgsl")

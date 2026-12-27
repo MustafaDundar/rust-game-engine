@@ -14,6 +14,7 @@ use crate::{PipelineParts, Renderer};
 
 mod mips;
 mod resources;
+mod shadows;
 mod ways;
 
 use mips::{MipPipelines, Samplers3D};
@@ -24,7 +25,11 @@ use ways::Shape;
 pub use ways::Way3D;
 pub(crate) use ways::{Abilities, LaterError, Ways3D};
 
-const MESH_WGSL: &str = concat!(include_str!("tonemap.wgsl"), include_str!("mesh.wgsl"));
+const MESH_WGSL: &str = concat!(
+    include_str!("tonemap.wgsl"),
+    include_str!("mesh.wgsl"),
+    include_str!("plain.wgsl")
+);
 
 const TONEMAP_WGSL: &str = concat!(
     include_str!("tonemap.wgsl"),
@@ -145,9 +150,8 @@ struct Look {
 }
 
 impl Look {
-    fn of(world: &RenderWorld3D, batch: &Batch3D, way: Way3D) -> Self {
-        let material = world.materials.get(&batch.material).map(|(_, m)| m);
-        let culled = match material.map(|m| m.cull_mode).unwrap_or_default() {
+    fn culled(mode: CullMode3D, mirrored: bool) -> Option<wgpu::Face> {
+        let culled = match mode {
             CullMode3D::Back => Some(wgpu::Face::Back),
             CullMode3D::Front => Some(wgpu::Face::Front),
             CullMode3D::Disabled => None,
@@ -156,9 +160,17 @@ impl Look {
             wgpu::Face::Back => wgpu::Face::Front,
             wgpu::Face::Front => wgpu::Face::Back,
         });
+        if mirrored { turned } else { culled }
+    }
+
+    fn of(world: &RenderWorld3D, batch: &Batch3D, way: Way3D) -> Self {
+        let material = world.materials.get(&batch.material).map(|(_, m)| m);
         Self {
             way,
-            culled: if batch.mirrored { turned } else { culled },
+            culled: Self::culled(
+                material.map(|m| m.cull_mode).unwrap_or_default(),
+                batch.mirrored,
+            ),
             is_transparent: material.is_some_and(|m| m.transparency == Transparency::Alpha),
         }
     }
@@ -180,6 +192,7 @@ pub(crate) struct Pipelines3D {
     meshes: Vec<(Look, wgpu::RenderPipeline)>,
     samplers: Samplers3D,
     mips: MipPipelines,
+    shadows: shadows::Support,
 }
 
 /// Whether 3D can be drawn.
@@ -274,6 +287,7 @@ impl Pipelines3D {
             meshes: Vec::new(),
             samplers: Samplers3D::new(device),
             mips: Vec::new(),
+            shadows: shadows::Support::default(),
         }
     }
 
@@ -345,11 +359,12 @@ impl Pipelines3D {
     }
 
     fn make(
-        &self,
         device: &wgpu::Device,
         look: Look,
         target: wgpu::TextureFormat,
         samples: u32,
+        layout: &wgpu::PipelineLayout,
+        module: &wgpu::ShaderModule,
     ) -> wgpu::RenderPipeline {
         // Transparent ones hide nothing, but what is in front hides them. What is
         // at the same place does not: a tint over a model has its mesh.
@@ -359,8 +374,8 @@ impl Pipelines3D {
         };
         PipelineParts {
             label: "rge mesh pipeline",
-            layout: Some(&self.mesh_layout),
-            module: &self.module,
+            layout: Some(layout),
+            module,
             entries: ["vs_mesh", "fs_mesh"],
             buffers: &[Some(Vertex::layout()), Some(Place::layout())],
             primitive: wgpu::PrimitiveState {
@@ -442,6 +457,7 @@ impl Target3D<'_> {
 pub(crate) struct Drawn3D {
     /// Without that of the background.
     pub draw_calls: u32,
+    pub shadow_passes: u32,
     /// How many instances of meshes.
     pub meshes: u32,
 }
@@ -505,7 +521,16 @@ impl Renderer {
             if pipelines.get(look).is_some() {
                 continue;
             }
-            let make = |device: &_| pipelines.make(device, look, target, samples);
+            let make = |device: &_| {
+                Pipelines3D::make(
+                    device,
+                    look,
+                    target,
+                    samples,
+                    &pipelines.mesh_layout,
+                    &pipelines.module,
+                )
+            };
             let (made, error) = self.catching(make);
             error.map_or(Ok(()), Err)?;
             pipelines.meshes.push((look, made));
@@ -580,6 +605,7 @@ impl Renderer {
             let most = self.device.limits().max_buffer_size;
             errors.extend(canvas.write_places(&self.device, &self.queue, world, most));
         }
+        self.prepare_shadows(&mut pipelines, &mut canvas, scene, &mut errors);
         let frame = Frame3D::new(scene, time, way);
         // Leave the unused lamps on the GPU alone.
         let used = scene.lights.len().min(MAX_LIGHTS_3D);
@@ -616,6 +642,10 @@ impl Renderer {
         let a = f64::from(at_once(made.way));
         let clear = target.background.map(|color| wgpu::Color { a, ..color });
         let clear = clear.unwrap_or(wgpu::Color::BLACK);
+        let shadows = pipelines.receiver(canvas);
+        if let Some(receiver) = &shadows {
+            receiver.draw(encoder, canvas, scene, &mut drawn);
+        }
         let mut pass = made.begin_pass(encoder, target.view, clear);
         let [x, y, w, h] = target.pixels();
         pass.set_scissor_rect(x, y, w, h);
@@ -627,6 +657,9 @@ impl Renderer {
         if target.background.is_none() {
             pass.set_pipeline(background);
             pass.draw(0..3, 0..1);
+        }
+        if let Some(receiver) = &shadows {
+            receiver.bind(&mut pass);
         }
         pass.set_vertex_buffer(1, canvas.places.slice(..));
         drawn.meshes = canvas.meshes_drawn;
@@ -643,7 +676,11 @@ impl Renderer {
             let new = Some((batch.material, batch.mirrored));
             if look != new {
                 let of = Look::of(&scene.world, batch, made.way);
-                let Some(pipeline) = pipelines.get(of) else {
+                let pipeline = shadows
+                    .as_ref()
+                    .and_then(|r| r.get(of))
+                    .or_else(|| pipelines.get(of));
+                let Some(pipeline) = pipeline else {
                     continue;
                 };
                 pass.set_pipeline(pipeline);
@@ -905,6 +942,27 @@ mod tests {
             let errors = renderer.take_errors();
             assert_eq!(errors.len(), usize::from(failing == ways.len()));
         }
+    }
+
+    /// The shadows of a frame that was refused were not drawn either.
+    #[test]
+    fn a_refused_frame_draws_its_shadows_again() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut tree = red_ball();
+        let sun = rge_core::DirectionalLight3D {
+            shadow_enabled: true,
+            ..Default::default()
+        };
+        tree.add_child(tree.root(), Node::directional_light_3d("Sun", sun));
+        let ways: Vec<_> = renderer.ways_3d.possible(Msaa::X4).collect();
+        renderer.ways_3d.refused_later = ways[..1].to_vec();
+        let passes = [(); 5].map(|()| {
+            picture(&mut renderer, &mut tree);
+            renderer.shadow_passes_3d()
+        });
+        assert_eq!(passes, [1, 0, 1, 0, 0]);
     }
 
     /// What GL has to do, tried with a driver that tells what is wrong.

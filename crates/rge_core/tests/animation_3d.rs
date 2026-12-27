@@ -420,3 +420,69 @@ fn tweens_and_animations_change_lamp_properties() {
     assert!((s.spot_attenuation - 1.0).abs() < 1e-5);
     assert!((s.spot_angle - 40.0).abs() < 1e-5);
 }
+
+#[test]
+fn tweens_and_animations_change_shadow_properties() {
+    let mut tree = SceneTree::new();
+    let sun = add(
+        &mut tree,
+        Node::directional_light_3d("Sun", DirectionalLight3D::default()),
+    );
+    let omni = add(
+        &mut tree,
+        Node::omni_light_3d("Omni", OmniLight3D::default()),
+    );
+    let spot = add(
+        &mut tree,
+        Node::spot_light_3d("Spot", SpotLight3D::default()),
+    );
+
+    tree.create_tween(sun)
+        .set_parallel(true)
+        .tween_property(sun, "shadow_bias", 0.5, 1.0)
+        .tween_property(sun, "shadow_normal_bias", 4.0, 1.0)
+        .tween_property(sun, "shadow_opacity", 0.0, 1.0)
+        .tween_property(sun, "shadow_blur", 3.0, 1.0)
+        .tween_property(sun, "directional_shadow_split_1", 0.3, 1.0)
+        .tween_property(sun, "directional_shadow_fade_start", 0.4, 1.0)
+        .tween_property(sun, "directional_shadow_max_distance", 200.0, 1.0)
+        .tween_property(omni, "shadow_opacity", 0.2, 1.0)
+        .tween_property(spot, "shadow_blur", 5.0, 1.0);
+    steps(&mut tree, 0.5, 1);
+    let l = tree.directional_light_3d(sun).unwrap();
+    assert!((l.shadow_bias - 0.3).abs() < 1e-5);
+    assert!((l.shadow_normal_bias - 3.0).abs() < 1e-5);
+    assert!((l.shadow_opacity - 0.5).abs() < 1e-5);
+    assert!((l.shadow_blur - 2.0).abs() < 1e-5);
+    assert!((l.directional_shadow_split_1 - 0.2).abs() < 1e-5);
+    assert!((l.directional_shadow_fade_start - 0.6).abs() < 1e-5);
+    assert!((l.directional_shadow_max_distance - 150.0).abs() < 1e-4);
+    assert!((tree.omni_light_3d(omni).unwrap().shadow_opacity - 0.6).abs() < 1e-5);
+    assert!((tree.spot_light_3d(spot).unwrap().shadow_blur - 3.0).abs() < 1e-5);
+    steps(&mut tree, 0.5, 1);
+
+    let animation = Animation::new(1.0)
+        .value_track("Sun:shadow_opacity", [(0.0, 0.0), (1.0, 1.0)])
+        .value_track("Omni:shadow_bias", [(0.0, 0.0), (1.0, 0.4)])
+        .value_track("Spot:shadow_normal_bias", [(0.0, 0.0), (1.0, 2.0)]);
+    play(&mut tree, animation);
+    steps(&mut tree, 0.5, 1);
+    assert!((tree.directional_light_3d(sun).unwrap().shadow_opacity - 0.5).abs() < 1e-5);
+    assert!((tree.omni_light_3d(omni).unwrap().shadow_bias - 0.2).abs() < 1e-5);
+    assert!((tree.spot_light_3d(spot).unwrap().shadow_normal_bias - 1.0).abs() < 1e-5);
+
+    // Non-animatable bool and enum shadow fields do not start a tween.
+    let mesh = add(&mut tree, Node::mesh_instance_3d("Mesh", MeshId::NONE));
+    for (id, prop) in [
+        (sun, "shadow_enabled"),
+        (sun, "directional_shadow_mode"),
+        (mesh, "cast_shadow"),
+    ] {
+        let tween = tree
+            .create_tween(id)
+            .tween_property(id, prop, 1.0, 1.0)
+            .id();
+        steps(&mut tree, 0.25, 1);
+        assert!(!tree.is_tween_running(tween), "{prop}");
+    }
+}

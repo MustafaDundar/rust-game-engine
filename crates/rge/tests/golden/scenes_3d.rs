@@ -23,7 +23,7 @@ pub struct Scene3D {
 }
 
 /// All of them. `tools/web_golden.mjs` finds their names here.
-pub const SCENES: [Scene3D; 7] = [
+pub const SCENES: [Scene3D; 8] = [
     Scene3D {
         name: "solids_3d",
         config: plain,
@@ -64,6 +64,12 @@ pub const SCENES: [Scene3D; 7] = [
         name: "lamps_3d",
         config: plain,
         setup: lamps,
+        size: (480, 320),
+    },
+    Scene3D {
+        name: "shadows_3d",
+        config: plain,
+        setup: shadows,
         size: (480, 320),
     },
 ];
@@ -687,4 +693,76 @@ fn lamps(tree: &mut SceneTree) {
         .with_position_3d(vec3(2.65, 2.8, 0.3))
         .with_rotation_degrees_3d(vec3(-90.0, 0.0, 0.0));
     tree.add_child(root, spot);
+}
+
+/// A long shadow from the sun and shorter ones from the two lamps.
+fn shadows(tree: &mut SceneTree) {
+    tree.directional_shadow_size = 1024;
+    tree.positional_shadow_size = 1024;
+    camera(tree, 38.0, vec3(0.0, 6.3, 7.8), vec3(0.0, 0.35, 0.0));
+    let root = tree.root();
+    tree.add_child(root, environment(0x2c3344, 0x656e82));
+    let floor = tree.meshes.add(PlaneMesh {
+        size: vec2(20.0, 20.0),
+        material: tree.materials_3d.add(colored(0xaaa6a2)),
+        ..Default::default()
+    });
+    tree.add_child(root, Node::mesh_instance_3d("Floor", floor));
+    let cube = tree.meshes.add(BoxMesh::default());
+    let ball = tree.meshes.add(SphereMesh::default());
+    for (i, (mesh, x, z, height, color)) in [
+        (cube, -2.4, -0.85, 1.55, 0xc57c64),
+        (ball, -1.55, 1.1, 1.2, 0x6b9cbb),
+        (cube, 0.0, -0.15, 1.1, 0xd3b877),
+        (ball, 1.8, -1.15, 1.4, 0x85b2a3),
+        (cube, 2.45, 1.1, 1.3, 0xa68cae),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let width = if mesh == ball { height } else { 1.0 };
+        let object = Node::mesh_instance_3d(format!("Object{i}"), mesh)
+            .with_position_3d(vec3(x, height * 0.5, z))
+            .with_scale_3d(vec3(width, height, width))
+            .with_rotation_degrees_3d(vec3(0.0, 23.0, 0.0))
+            .with_material_override(tree.materials_3d.add(colored(color)));
+        tree.add_child(root, object);
+    }
+    let sun = DirectionalLight3D {
+        light_energy: 0.52,
+        shadow_enabled: true,
+        shadow_blur: 1.6,
+        directional_shadow_max_distance: 20.0,
+        ..Default::default()
+    };
+    tree.add_child(
+        root,
+        Node::directional_light_3d("Sun", sun).with_rotation_degrees_3d(vec3(-42.0, 58.0, 0.0)),
+    );
+    let lamp = OmniLight3D {
+        light_color: Color::hex(0xffb975),
+        light_energy: 6.0,
+        omni_range: 7.0,
+        shadow_enabled: true,
+        shadow_blur: 1.8,
+        ..Default::default()
+    };
+    tree.add_child(
+        root,
+        Node::omni_light_3d("Lamp", lamp).with_position_3d(vec3(-1.0, 2.5, -1.0)),
+    );
+    let spot = SpotLight3D {
+        light_color: Color::hex(0x79bcff),
+        light_energy: 10.0,
+        spot_range: 8.0,
+        spot_angle: 48.0,
+        shadow_enabled: true,
+        shadow_blur: 2.0,
+        ..Default::default()
+    };
+    let id = tree.add_child(
+        root,
+        Node::spot_light_3d("Spot", spot).with_position_3d(vec3(3.1, 3.0, -0.4)),
+    );
+    assert!(tree.look_at_3d(id, vec3(1.6, 0.0, 0.15), Vec3::Y));
 }

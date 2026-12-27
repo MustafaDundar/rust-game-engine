@@ -198,6 +198,7 @@ fn lights_meshes_and_environments_have_properties() {
     let expected = MeshInstance3D {
         mesh,
         material_override: material,
+        ..Default::default()
     };
     assert_eq!(*tree.mesh_instance_3d(shown).unwrap(), expected);
     assert!(!tree.set_property_3d(shown, "mesh", material));
@@ -252,15 +253,15 @@ fn lamps_and_materials_have_godot_sections_and_script_access() {
     };
     assert_eq!(
         sections(node_type_3d("DirectionalLight3D").unwrap().properties),
-        ["Transform", "Light"]
+        ["Transform", "Light", "Shadow", "Directional Shadow"]
     );
     assert_eq!(
         sections(node_type_3d("OmniLight3D").unwrap().properties),
-        ["Transform", "Light", "Omni"]
+        ["Transform", "Light", "Shadow", "Omni"]
     );
     assert_eq!(
         sections(node_type_3d("SpotLight3D").unwrap().properties),
-        ["Transform", "Light", "Spot"]
+        ["Transform", "Light", "Shadow", "Spot"]
     );
     assert_eq!(
         sections(resource_type_3d("StandardMaterial3D").unwrap().properties),
@@ -324,6 +325,7 @@ fn lamps_and_materials_have_godot_sections_and_script_access() {
             light_specular: 0.75,
             omni_range: 12.0,
             omni_attenuation: 2.0,
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -336,10 +338,70 @@ fn lamps_and_materials_have_godot_sections_and_script_access() {
             spot_attenuation: 1.5,
             spot_angle: 30.0,
             spot_angle_attenuation: 2.5,
+            ..Default::default()
         }
     );
     assert_eq!(tree.property_3d(omni, "omni_range"), Some(12.0_f32.into()));
     assert_eq!(tree.property_3d(spot, "spot_angle"), Some(30.0_f32.into()));
     assert_eq!(tree.property_3d(omni, "spot_angle"), None);
     assert_eq!(tree.property_3d(spot, "omni_range"), None);
+}
+
+#[test]
+fn shadow_properties_and_cast_shadow_work() {
+    let mut tree = SceneTree::new();
+    let sun = add(&mut tree, "DirectionalLight3D");
+    let omni = add(&mut tree, "OmniLight3D");
+    let spot = add(&mut tree, "SpotLight3D");
+    let mesh = add(&mut tree, "MeshInstance3D");
+
+    assert!(tree.set_property_3d(sun, "shadow_enabled", true));
+    assert!(tree.set_property_3d(sun, "shadow_bias", 0.25));
+    assert!(tree.set_property_3d(sun, "shadow_normal_bias", 1.5));
+    assert!(tree.set_property_3d(sun, "shadow_opacity", 0.6));
+    assert!(tree.set_property_3d(sun, "shadow_blur", 2.0));
+    assert!(tree.set_property_3d(sun, "directional_shadow_mode", "parallel_2_splits"));
+    assert!(tree.set_property_3d(sun, "directional_shadow_split_1", 0.15));
+    assert!(tree.set_property_3d(sun, "directional_shadow_split_2", 0.35));
+    assert!(tree.set_property_3d(sun, "directional_shadow_split_3", 0.65));
+    assert!(tree.set_property_3d(sun, "directional_shadow_fade_start", 0.9));
+    assert!(tree.set_property_3d(sun, "directional_shadow_max_distance", 250.0));
+    let s = tree.directional_light_3d(sun).unwrap();
+    assert!(s.shadow_enabled);
+    assert_eq!(s.shadow_bias, 0.25);
+    assert_eq!(s.shadow_normal_bias, 1.5);
+    assert_eq!(s.shadow_opacity, 0.6);
+    assert_eq!(s.shadow_blur, 2.0);
+    assert_eq!(
+        s.directional_shadow_mode,
+        DirectionalShadowMode::Parallel2Splits
+    );
+    assert_eq!(s.directional_shadow_split_1, 0.15);
+    assert_eq!(s.directional_shadow_split_2, 0.35);
+    assert_eq!(s.directional_shadow_split_3, 0.65);
+    assert_eq!(s.directional_shadow_fade_start, 0.9);
+    assert_eq!(s.directional_shadow_max_distance, 250.0);
+
+    assert!(tree.set_property_3d(omni, "shadow_enabled", true));
+    assert!(tree.set_property_3d(omni, "shadow_bias", 0.05));
+    assert!(tree.set_property_3d(omni, "shadow_opacity", 0.5));
+    assert!(!tree.set_property_3d(omni, "directional_shadow_mode", "orthogonal"));
+    assert_eq!(tree.property_3d(omni, "shadow_enabled"), Some(true.into()));
+
+    assert!(tree.set_property_3d(spot, "shadow_enabled", true));
+    assert!(tree.set_property_3d(spot, "shadow_blur", 0.5));
+    assert_eq!(tree.spot_light_3d(spot).unwrap().shadow_blur, 0.5);
+
+    for (text, expected) in [
+        ("off", ShadowCasting::Off),
+        ("on", ShadowCasting::On),
+        ("double_sided", ShadowCasting::DoubleSided),
+        ("shadows_only", ShadowCasting::ShadowsOnly),
+    ] {
+        assert!(tree.set_property_3d(mesh, "cast_shadow", text));
+        assert_eq!(tree.mesh_instance_3d(mesh).unwrap().cast_shadow, expected);
+        assert_eq!(tree.property_3d(mesh, "cast_shadow"), Some(text.into()));
+    }
+    assert!(!tree.set_property_3d(mesh, "cast_shadow", "none"));
+    assert!(!tree.set_property_3d(sun, "directional_shadow_mode", "invalid"));
 }

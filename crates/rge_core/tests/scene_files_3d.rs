@@ -484,27 +484,27 @@ fn what_is_unknown_may_be_newer() {
 
 #[test]
 fn newer_files_are_refused() {
-    let says = "this scene has format 5; this version of RGE reads up to 4";
+    let says = "this scene has format 6; this version of RGE reads up to 5";
     for text in [
-        "(format: 5, name: \"A\")",
-        "(format: 5, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
-        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(5))",
+        "(format: 6, name: \"A\")",
+        "(format: 6, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
+        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(6))",
     ] {
         let message = error(text);
         assert!(message.contains(says), "{message}");
     }
     // Known fields with new values.
-    assert!(error("(format: 5, name: \"A\", position: (1, 2, 3))").contains(says));
+    assert!(error("(format: 6, name: \"A\", position: (1, 2, 3))").contains(says));
     // In the root alone. What else is wrong is said of files that are not newer.
-    let child = parse("(name: \"A\", children: [(name: \"B\", format: 5)])");
+    let child = parse("(name: \"A\", children: [(name: \"B\", format: 6)])");
     load(&child);
-    for text in ["(format: 4, gravity: 3)", "(gravity: 3)", "(format: 2"] {
+    for text in ["(format: 5, gravity: 3)", "(gravity: 3)", "(format: 2"] {
         assert!(!error(text).contains("this scene has"), "{text}");
     }
 
     let dir = std::env::temp_dir().join(format!("rge_newer_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("new.ron"), "(format: 5, name: \"N\", odd: 1)").unwrap();
+    std::fs::write(dir.join("new.ron"), "(format: 6, name: \"N\", odd: 1)").unwrap();
     let scene = PackedScene::parse(
         "(name: \"A\", children: [(name: \"B\", instance: \"new.ron\")])",
         &dir,
@@ -1249,7 +1249,12 @@ fn scenes_with_lamps_or_shiny_materials_need_format_4() {
 
 #[test]
 fn every_property_of_a_lamp_is_saved() {
-    for type_name in ["DirectionalLight3D", "OmniLight3D", "SpotLight3D"] {
+    for type_name in [
+        "DirectionalLight3D",
+        "OmniLight3D",
+        "SpotLight3D",
+        "MeshInstance3D",
+    ] {
         let t = node_type_3d(type_name).unwrap();
         let plain = load(&parse(&format!("(type: \"{type_name}\")")));
         let read_kind = |(tree, id): &(SceneTree, NodeId)| tree.node(*id).unwrap().kind.clone();
@@ -1260,8 +1265,17 @@ fn every_property_of_a_lamp_is_saved() {
             .filter(|p| p.in_files && p.section != "Transform")
         {
             let other: Vec<String> = match p.kind {
+                Property3DKind::Bool => {
+                    vec![if p.default == "true" { "false" } else { "true" }.into()]
+                }
                 Property3DKind::Float { min, max, .. } => vec![min.to_string(), max.to_string()],
                 Property3DKind::Color => vec!["(0.45, 0.1, 0.9)".into()],
+                Property3DKind::Enum(names) => names
+                    .iter()
+                    .map(|n| format!("\"{n}\""))
+                    .filter(|quoted| quoted != p.default)
+                    .collect(),
+                Property3DKind::Resource(_) => continue,
                 other => panic!("{other:?} is not tested"),
             };
             for value in other.iter().map(|v| &**v).chain([p.default]) {
@@ -1295,6 +1309,86 @@ fn every_property_of_a_lamp_is_saved() {
             }
         }
     }
+}
+
+#[test]
+fn scenes_with_shadows_need_format_5_and_others_stay_as_before() {
+    let format = |text: &str| parse(&parse(text).to_ron().unwrap()).root.format;
+    for (text, expected) in [
+        (
+            "(type: \"DirectionalLight3D\", properties: {\"shadow_enabled\": true})",
+            Some(5),
+        ),
+        (
+            "(type: \"DirectionalLight3D\", properties: {\"directional_shadow_mode\": \"orthogonal\"})",
+            Some(5),
+        ),
+        (
+            "(type: \"DirectionalLight3D\", properties: {\"directional_shadow_max_distance\": 50})",
+            Some(5),
+        ),
+        (
+            "(type: \"OmniLight3D\", properties: {\"shadow_bias\": 0.2})",
+            Some(5),
+        ),
+        (
+            "(type: \"SpotLight3D\", properties: {\"shadow_blur\": 2})",
+            Some(5),
+        ),
+        (
+            "(type: \"MeshInstance3D\", properties: {\"cast_shadow\": \"double_sided\"})",
+            Some(5),
+        ),
+        (
+            "(instance: \"b.ron\", properties: {\"cast_shadow\": \"off\"})",
+            Some(5),
+        ),
+        (
+            "(instance: \"b.ron\", properties: {\"shadow_opacity\": 0.5})",
+            Some(5),
+        ),
+        (
+            "(children: [(name: \"Sun\", type: \"DirectionalLight3D\"), (type: \"AnimationPlayer\", \
+             library: {\"a\": (length: 1, tracks: [(path: \"Sun:shadow_opacity\", \
+             keys: [(0, 1), (1, 0)])])})])",
+            Some(5),
+        ),
+        (
+            "(children: [(name: \"Sun\", type: \"DirectionalLight3D\"), (type: \"AnimationPlayer\", \
+             library: {\"a\": (length: 1, tracks: [(path: \"Sun:directional_shadow_max_distance\", \
+             keys: [(0, 50), (1, 100)])])})])",
+            Some(5),
+        ),
+        // Without shadow properties, format 4 stays format 4.
+        (
+            "(type: \"OmniLight3D\", properties: {\"omni_range\": 10})",
+            Some(4),
+        ),
+        (
+            "(type: \"SpotLight3D\", properties: {\"spot_angle\": 30})",
+            Some(4),
+        ),
+        (
+            "(type: \"DirectionalLight3D\", properties: {\"light_specular\": 0.5})",
+            Some(4),
+        ),
+        // Format 3 stays format 3.
+        ("(type: \"MeshInstance3D\")", Some(3)),
+    ] {
+        assert_eq!(format(text), expected, "{text}");
+    }
+    // Packing a format-4 scene with default shadow fields keeps format 4 byte for byte.
+    let lamp_scene = parse(
+        "(format: 4, name: \"Root\", children: [\
+         (name: \"Omni\", type: \"OmniLight3D\", properties: {\"omni_range\": 12}), \
+         (name: \"Spot\", type: \"SpotLight3D\", properties: {\"spot_angle\": 30})\
+         ])",
+    );
+    let (tree, id) = load(&lamp_scene);
+    let saved = PackedScene::pack(&tree, id, "").unwrap().to_ron().unwrap();
+    assert!(saved.starts_with("(\n    format: 4,\n"), "{saved}");
+    assert!(!saved.contains("shadow"), "{saved}");
+    assert_eq!(parse(&saved).to_ron().unwrap(), saved);
 }
 
 #[test]

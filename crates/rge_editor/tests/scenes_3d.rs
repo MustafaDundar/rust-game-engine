@@ -120,7 +120,13 @@ fn every_property_can_be_set_and_taken_away() {
             let mut d = from_text(&text).expect("a scene");
             let value = match p.kind {
                 Property3DKind::Bool => "true",
-                Property3DKind::Float { .. } => "7.5",
+                Property3DKind::Float { max, .. } => {
+                    if max < 7.5 {
+                        "0.75"
+                    } else {
+                        "7.5"
+                    }
+                }
                 Property3DKind::Vec3 { .. } => "(1, -2.5, 3)",
                 Property3DKind::Quat => "(0, 0.6, 0, 0.8)",
                 Property3DKind::Enum(names) => &format!("\"{}\"", names[1]),
@@ -500,13 +506,43 @@ fn versions_of_files() {
     assert_eq!(scene.root().desc().format, Some(9));
 
     for text in [
-        "(format: 5, name: \"A\")",
-        "(format: 5, name: \"A\", gravity: 1)",
+        "(format: 6, name: \"A\")",
+        "(format: 6, name: \"A\", gravity: 1)",
     ] {
         let error = from_text(text).err().expect("it is newer");
-        let says = "this scene has format 5; this version of RGE reads up to 4";
+        let says = "this scene has format 6; this version of RGE reads up to 5";
         assert!(error.contains(says), "{error}");
     }
+}
+
+#[test]
+fn shadow_properties_raise_format_to_5() {
+    let mut d =
+        from_text("(format: 3, name: \"A\", type: \"DirectionalLight3D\")").expect("a scene");
+    set(&mut d, "A", "properties/light_specular", "0.5");
+    assert_eq!(d.scene().root().desc().format, Some(4));
+    set(&mut d, "A", "properties/shadow_enabled", "true");
+    assert_eq!(d.scene().root().desc().format, Some(5));
+    set(
+        &mut d,
+        "A",
+        "properties/directional_shadow_mode",
+        "\"parallel_2_splits\"",
+    );
+    assert_eq!(d.scene().root().desc().format, Some(5));
+    check(&d);
+
+    let mut d = from_text("(format: 3, name: \"M\", type: \"MeshInstance3D\")").expect("a scene");
+    set(&mut d, "M", "properties/cast_shadow", "\"double_sided\"");
+    assert_eq!(d.scene().root().desc().format, Some(5));
+    check(&d);
+
+    let mut d = from_text("(format: 4, name: \"O\", type: \"OmniLight3D\")").expect("a scene");
+    set(&mut d, "O", "properties/omni_range", "10");
+    assert_eq!(d.scene().root().desc().format, Some(4));
+    set(&mut d, "O", "properties/shadow_opacity", "0.5");
+    assert_eq!(d.scene().root().desc().format, Some(5));
+    check(&d);
 }
 
 #[test]

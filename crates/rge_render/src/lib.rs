@@ -468,6 +468,9 @@ pub struct Renderer {
     adapter_info: wgpu::AdapterInfo,
     /// Draw calls in the last frame.
     draw_calls: u32,
+    shadow_passes: u32,
+    fail_shadow_texture: bool,
+    delay_shadows: bool,
     /// Instances of 3D meshes in the last frame.
     meshes_drawn: u32,
     /// Format of the views we render into (an sRGB view of the surface if needed).
@@ -812,6 +815,9 @@ impl Renderer {
             headless: None,
             adapter_info,
             draw_calls: 0,
+            shadow_passes: 0,
+            fail_shadow_texture: false,
+            delay_shadows: false,
             meshes_drawn: 0,
             target_format,
             pipeline,
@@ -933,6 +939,8 @@ impl Renderer {
     /// and all that failed.
     #[doc(hidden)]
     pub fn test_3d(&mut self, first: Way3D, failing: &[Way3D]) {
+        self.fail_shadow_texture = false;
+        self.delay_shadows = false;
         self.support_3d = Support3D::default();
         self.ways_3d = self
             .ways_3d
@@ -1367,6 +1375,7 @@ impl Renderer {
     /// again.
     pub fn suspend(&mut self) {
         self.ways_3d.drop_targets();
+        self.age_shadows(true);
         self.surface = None;
         self.surface_maker = SurfaceMaker::new(None);
     }
@@ -1496,6 +1505,7 @@ impl Renderer {
 
     /// Draws one frame. `textures` are uploaded first.
     pub fn render(&mut self, list: &DrawList, textures: Vec<TextureUpload>) {
+        self.shadow_passes = 0;
         for upload in &textures {
             self.views.remove(&upload.id);
             self.ways_3d.want(Some(upload.id), None);
@@ -1513,6 +1523,7 @@ impl Renderer {
         self.draw_calls += view_draw_calls;
         self.meshes_drawn += view_meshes;
         self.ways_3d.end_frame(!is_drawn && !self.is_suspended());
+        self.age_shadows(false);
     }
 
     /// Draws `list` into the window or the headless texture. Returns whether
@@ -1988,6 +1999,7 @@ impl Renderer {
         if let Some(scene) = scene_3d {
             let drawn = self.draw_3d(&mut encoder, &target_3d, scene);
             draw_calls += drawn.draw_calls;
+            self.shadow_passes += drawn.shadow_passes;
             meshes_drawn = drawn.meshes;
         }
         let load = |color| match way {

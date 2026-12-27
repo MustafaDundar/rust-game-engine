@@ -288,6 +288,8 @@ pub(crate) struct Ways3D {
     abilities: Abilities,
     /// Out for good.
     refused: Vec<Way3D>,
+    /// How often frames were lost, because their targets were refused later.
+    pub lost: u32,
     /// Whether ways have to prove themselves, and those that began to.
     is_proof_needed: bool,
     proofs: Vec<(Way3D, Proof)>,
@@ -319,6 +321,7 @@ impl Ways3D {
         Self {
             abilities,
             refused: Vec::new(),
+            lost: 0,
             is_proof_needed: backend == wgpu::Backend::Gl,
             proofs: Vec::new(),
             targets: Vec::new(),
@@ -633,6 +636,7 @@ impl crate::Renderer {
             if let (Some(e), Some(made)) = (error, &targets.made) {
                 let way = made.way;
                 targets.made = None;
+                self.ways_3d.lost += 1;
                 fail(&mut targets, way, e.to_string());
             }
         }

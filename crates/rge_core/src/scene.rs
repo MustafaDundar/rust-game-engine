@@ -132,6 +132,13 @@ pub struct SceneTree {
     /// to 56 bytes in place of 12 for each pixel) and time, most of all on
     /// phones: `Msaa::Disabled` is the first thing to try where a game is slow.
     pub msaa_3d: crate::Msaa,
+    /// The width and height in pixels of the picture that all shadows of a
+    /// `DirectionalLight3D` share, from 256 to 8192, rounded down to a power of
+    /// two. Half as much is much faster and has coarser edges. By default 4096, and 2048 on phones and in
+    /// browsers.
+    pub directional_shadow_size: u32,
+    /// The same for the shadows of all lamps in view.
+    pub positional_shadow_size: u32,
     pub(crate) drawn_3d: crate::render_3d::Drawn3D,
     /// The meshes and 3D materials that instances of the same file share.
     #[cfg(feature = "scene")]
@@ -217,6 +224,17 @@ impl Default for SceneTree {
     }
 }
 
+/// Of the pictures for shadows, see [`SceneTree::directional_shadow_size`].
+const SHADOW_SIZE: u32 = if cfg!(any(
+    target_family = "wasm",
+    target_os = "android",
+    target_os = "ios"
+)) {
+    2048
+} else {
+    4096
+};
+
 impl SceneTree {
     pub fn new() -> Self {
         let root_data = NodeData {
@@ -284,6 +302,8 @@ impl SceneTree {
             materials_3d: crate::Materials3D::default(),
             disable_3d: false,
             msaa_3d: Default::default(),
+            directional_shadow_size: SHADOW_SIZE,
+            positional_shadow_size: SHADOW_SIZE,
             drawn_3d: Default::default(),
             #[cfg(feature = "scene")]
             resources_of_files: Default::default(),

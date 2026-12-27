@@ -83,7 +83,7 @@ impl Place {
         }
     }
 
-    fn of(instance: &RenderInstance3D) -> Self {
+    pub(super) fn of(instance: &RenderInstance3D) -> Self {
         let Affine3A {
             matrix3: m,
             translation: t,
@@ -198,6 +198,7 @@ pub(crate) struct MaterialParts<'a> {
 pub(crate) struct Canvas3D {
     /// The uniforms of the frame.
     pub(super) frame: (wgpu::Buffer, wgpu::BindGroup),
+    pub(super) shadows: Option<Box<super::shadows::Shadows>>,
     pub(super) batches: Batches3D,
     meshes: HashMap<MeshId, GpuMesh>,
     materials: HashMap<Material3DId, GpuMaterial>,
@@ -223,6 +224,7 @@ impl Canvas3D {
         let places_capacity = 64;
         Self {
             frame: uniform_block(device, globals, "rge 3D frame", size),
+            shadows: None,
             batches: Batches3D::default(),
             meshes: HashMap::new(),
             materials: HashMap::new(),
@@ -235,7 +237,7 @@ impl Canvas3D {
         }
     }
 
-    fn create_places(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+    pub(super) fn create_places(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rge 3D instances"),
             size: (capacity * size_of::<Place>()) as u64,
@@ -324,7 +326,7 @@ impl Canvas3D {
         (batch.first < end).then_some(batch.first..end)
     }
 
-    fn upload_mesh(
+    pub(super) fn upload_mesh(
         &mut self,
         device: &wgpu::Device,
         world: &RenderWorld3D,
