@@ -2,7 +2,9 @@
 //! ones. `tools/godot_bench/scenes.gd` mirrors every number in here.
 
 use rge_core::prelude::*;
-use rge_core::{AmbientLightSource, RayQuery, TileCollision, TileMapLayer, TileSet};
+use rge_core::{
+    AmbientLightSource, RayQuery, TextureChannel, TileCollision, TileMapLayer, TileSet,
+};
 
 /// The window all scenes are drawn in.
 pub const WINDOW: Vec2 = vec2(1280.0, 720.0);
@@ -129,12 +131,18 @@ pub fn moving_parent_3d(count: usize) -> SceneTree {
     tree
 }
 
+enum Maps {
+    None,
+    Normal,
+    Material,
+}
+
 /// `count` boxes in rows of 100, 2 metres apart around the middle, with one mesh
 /// and four materials, below a sun. `camera` looks at them.
 fn meshes(
     count: usize,
     camera: Node,
-    normals: bool,
+    maps: Maps,
     node: impl Fn(usize, Vec3, Node) -> Node,
 ) -> SceneTree {
     let mut tree = empty();
@@ -153,6 +161,7 @@ fn meshes(
         tree.add_child(root, node);
     }
     let cube = tree.meshes.add(BoxMesh::default());
+    let normals = !matches!(maps, Maps::None);
     let normal_texture = if normals {
         let a = [204, 128, 230, 255];
         let b = [51, 128, 230, 255];
@@ -160,12 +169,31 @@ fn meshes(
     } else {
         TextureId::WHITE
     };
+    let mut surface = StandardMaterial3D {
+        normal_enabled: normals,
+        normal_texture,
+        ..Default::default()
+    };
+    if matches!(maps, Maps::Material) {
+        let numbers = tree
+            .textures
+            .checkerboard(64, 8, [0, 144, 205, 255], [0, 224, 40, 255]);
+        surface.metallic = 0.9;
+        surface.metallic_texture = numbers;
+        surface.metallic_texture_channel = TextureChannel::Blue;
+        surface.roughness_texture = numbers;
+        surface.roughness_texture_channel = TextureChannel::Green;
+        surface.emission_enabled = true;
+        surface.emission_texture = tree.textures.checkerboard(64, 8, [42, 75, 95, 255], [0; 4]);
+        surface.transparency = Transparency::AlphaScissor;
+        surface.albedo_texture = tree
+            .textures
+            .checkerboard(64, 16, [255; 4], [255, 255, 255, 90]);
+    }
     let materials = [0xd06050, 0x60b070, 0x5080d0, 0xd0b050].map(|color| {
         tree.materials_3d.add(StandardMaterial3D {
             albedo_color: Color::hex(color),
-            normal_enabled: normals,
-            normal_texture,
-            ..Default::default()
+            ..surface.clone()
         })
     });
     let rows = count.div_ceil(100);
@@ -189,12 +217,17 @@ fn resting_camera() -> Node {
 
 /// `count` boxes that do nothing, all seen.
 pub fn meshes_3d(count: usize) -> SceneTree {
-    meshes(count, resting_camera(), false, |_, _, node| node)
+    meshes(count, resting_camera(), Maps::None, |_, _, node| node)
 }
 
 /// The boxes of [`meshes_3d`] with one normal map for all four materials.
 pub fn normal_maps_3d(count: usize) -> SceneTree {
-    meshes(count, resting_camera(), true, |_, _, node| node)
+    meshes(count, resting_camera(), Maps::Normal, |_, _, node| node)
+}
+
+/// The same four materials with cutouts, emission and packed roughness and metal.
+pub fn material_maps_3d(count: usize) -> SceneTree {
+    meshes(count, resting_camera(), Maps::Material, |_, _, node| node)
 }
 
 /// Turns by one degree per frame.
@@ -213,12 +246,12 @@ pub fn meshes_3d_around(count: usize) -> SceneTree {
     let camera = Node::camera_3d("Camera", Camera3D::default())
         .with_position_3d(vec3(0.0, 5.0, 0.0))
         .with_script(Turn);
-    meshes(count, camera, false, |_, _, node| node)
+    meshes(count, camera, Maps::None, |_, _, node| node)
 }
 
 /// The boxes of [`meshes_3d`], each moved by a script of its own every frame.
 pub fn moving_meshes_3d(count: usize) -> SceneTree {
-    meshes(count, resting_camera(), false, |i, center, node| {
+    meshes(count, resting_camera(), Maps::None, |i, center, node| {
         let angle = i as f32;
         node.with_script(Orbit3D { center, angle })
     })

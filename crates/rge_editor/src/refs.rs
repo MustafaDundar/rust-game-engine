@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use rge::PackedScene;
-use rge::rge_core::scene_file::PropertyValue;
+use rge::rge_core::scene_file::{PropertyValue, is_model};
 use rge::rge_core::{PropertyKind, node_type, node_type_3d, node_types};
 
 use crate::literal::{quote, unquote};
@@ -97,6 +97,18 @@ fn file_root(path: &Path) -> Option<Rc<FileRoot>> {
     });
     if known.is_some() {
         return known;
+    }
+    if is_model(path) {
+        // Reading all of it takes long, and its root is always such a node.
+        let name = path.file_stem().filter(|_| path.is_file())?;
+        return Some(Rc::new(FileRoot {
+            base_dir: PathBuf::new(),
+            name: name.to_string_lossy().into_owned(),
+            type_name: Some("Node3D".into()),
+            instance: None,
+            properties: BTreeMap::new(),
+            resource_types: BTreeMap::new(),
+        }));
     }
     let scene = PackedScene::load(path).ok()?;
     // What `"#name"` is, only this file knows.

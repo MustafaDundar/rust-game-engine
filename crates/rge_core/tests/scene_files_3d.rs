@@ -484,27 +484,27 @@ fn what_is_unknown_may_be_newer() {
 
 #[test]
 fn newer_files_are_refused() {
-    let says = "this scene has format 7; this version of RGE reads up to 6";
+    let says = "this scene has format 8; this version of RGE reads up to 7";
     for text in [
-        "(format: 7, name: \"A\")",
-        "(format: 7, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
-        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(7))",
+        "(format: 8, name: \"A\")",
+        "(format: 8, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
+        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(8))",
     ] {
         let message = error(text);
         assert!(message.contains(says), "{message}");
     }
     // Known fields with new values.
-    assert!(error("(format: 7, name: \"A\", position: (1, 2, 3))").contains(says));
+    assert!(error("(format: 8, name: \"A\", position: (1, 2, 3))").contains(says));
     // In the root alone. What else is wrong is said of files that are not newer.
-    let child = parse("(name: \"A\", children: [(name: \"B\", format: 7)])");
+    let child = parse("(name: \"A\", children: [(name: \"B\", format: 8)])");
     load(&child);
-    for text in ["(format: 6, gravity: 3)", "(gravity: 3)", "(format: 2"] {
+    for text in ["(format: 7, gravity: 3)", "(gravity: 3)", "(format: 2"] {
         assert!(!error(text).contains("this scene has"), "{text}");
     }
 
     let dir = std::env::temp_dir().join(format!("rge_newer_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("new.ron"), "(format: 7, name: \"N\", odd: 1)").unwrap();
+    std::fs::write(dir.join("new.ron"), "(format: 8, name: \"N\", odd: 1)").unwrap();
     let scene = PackedScene::parse(
         "(name: \"A\", children: [(name: \"B\", instance: \"new.ron\")])",
         &dir,
@@ -2062,4 +2062,53 @@ fn normal_textures_round_trip_list_dependencies_and_report_missing() {
         .unwrap();
     assert!(mat.normal_enabled);
     assert_eq!(mat.normal_texture, TextureId::WHITE);
+}
+
+#[test]
+fn models_and_material_textures_need_format_7() {
+    let format = |text: &str| parse(&parse(text).to_ron().unwrap()).root.format;
+    let material = |fields: &str| {
+        format!("(resources: {{\"m\": {{\"type\": \"StandardMaterial3D\", {fields}}}}})")
+    };
+    for fields in [
+        "\"metallic_texture\": \"m.png\"",
+        "\"roughness_texture_channel\": \"green\"",
+        "\"emission_operator\": \"multiply\"",
+        "\"emission_texture\": \"e.png\"",
+        "\"transparency\": \"alpha_scissor\"",
+        "\"alpha_scissor_threshold\": 0.25",
+    ] {
+        assert_eq!(format(&material(fields)), Some(7), "{fields}");
+    }
+    assert_eq!(format(&material("\"transparency\": \"alpha\"")), Some(3));
+    for file in ["house.glb", "in/House.GLTF"] {
+        let text = format!("(children: [(instance: \"{file}\")])");
+        assert_eq!(format(&text), Some(7), "{file}");
+    }
+    assert_eq!(format("(children: [(instance: \"house.ron\")])"), None);
+}
+
+#[test]
+fn material_textures_round_trip() {
+    let text = "(name: \"Box\", type: \"MeshInstance3D\", properties: {\"material_override\": \
+        {\"type\": \"StandardMaterial3D\", \"emission_operator\": \"multiply\", \
+        \"metallic_texture_channel\": \"blue\", \"roughness_texture_channel\": \"grayscale\", \
+        \"transparency\": \"alpha_scissor\", \"alpha_scissor_threshold\": 0.25}})";
+    let (tree, id) = load(&parse(text));
+    let saved = PackedScene::pack(&tree, id, "").unwrap();
+    let (again, id) = load(&parse(&saved.to_ron().unwrap()));
+    let material = again.mesh_instance_3d(id).unwrap().material_override;
+    let m = again.materials_3d.get(material).unwrap();
+    assert_eq!(m.emission_operator, EmissionOperator::Multiply);
+    assert_eq!(m.metallic_texture_channel, TextureChannel::Blue);
+    assert_eq!(m.roughness_texture_channel, TextureChannel::Grayscale);
+    assert_eq!(m.transparency, Transparency::AlphaScissor);
+    assert_eq!(m.alpha_scissor_threshold, 0.25);
+    assert_eq!(saved.root.format, Some(7));
+}
+
+#[test]
+fn a_model_is_not_read_as_a_scene_file() {
+    let error = PackedScene::load("models/house.glb").unwrap_err();
+    assert!(error.to_string().contains("load_gltf"), "{error}");
 }

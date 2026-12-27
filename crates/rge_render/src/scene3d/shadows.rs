@@ -1,13 +1,14 @@
 //! Two depth pictures per scene tree. Their squares and what goes into
 //! them come from the lights, independently of what the camera sees.
 
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Mutex;
 
 use bytemuck::{Pod, Zeroable};
 use rge_core::{
     Batches3D, MAX_LIGHTS_3D, MAX_SHADOW_VIEWS_3D, RenderScene3D, RenderShadow3D,
-    RenderShadowView3D,
+    RenderShadowView3D, TextureId, Transparency,
 };
 
 use super::Pending;
@@ -19,7 +20,10 @@ use crate::uniform_block;
 
 const SHADED: &str = concat!(
     include_str!("tonemap.wgsl"),
+    include_str!("material.wgsl"),
     include_str!("mesh.wgsl"),
+    include_str!("factors.wgsl"),
+    include_str!("solid.wgsl"),
     include_str!("flat.wgsl"),
     include_str!("shadows.wgsl")
 );
@@ -75,10 +79,77 @@ fn square(rect: [u32; 3], wanted: u32, size: u32) -> [u32; 3] {
 struct Pipelines {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    casts: [[wgpu::RenderPipeline; 3]; 2],
+    casts: Casts,
+    scissor: Option<wgpu::ShaderModule>,
     module: wgpu::ShaderModule,
     mesh_layout: wgpu::PipelineLayout,
     meshes: Vec<(Look, wgpu::RenderPipeline)>,
+}
+
+type Casts = [[wgpu::RenderPipeline; 3]; 2];
+
+fn casts(
+    device: &wgpu::Device,
+    globals: &wgpu::BindGroupLayout,
+    material: Option<&wgpu::BindGroupLayout>,
+) -> Casts {
+    let (source, groups) = if let Some(layout) = material {
+        (
+            concat!(
+                include_str!("cast.wgsl"),
+                include_str!("material.wgsl"),
+                include_str!("scissor.wgsl"),
+                include_str!("cast_mask.wgsl")
+            ),
+            vec![Some(globals), Some(layout)],
+        )
+    } else {
+        (include_str!("cast.wgsl"), vec![Some(globals)])
+    };
+    let cast = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rge shadow caster"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let cast_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("rge shadow caster"),
+        bind_group_layouts: &groups,
+        immediate_size: 0,
+    });
+    [false, true].map(|crossing| {
+        let (vertex, fragment) = match (material.is_some(), crossing) {
+            (false, false) => ("vs_cast", None),
+            (false, true) => ("vs_crossing", Some("fs_crossing")),
+            (true, false) => ("vs_mask", Some("fs_mask")),
+            (true, true) => ("vs_mask_crossing", Some("fs_mask_crossing")),
+        };
+        [None, Some(wgpu::Face::Back), Some(wgpu::Face::Front)].map(|cull_mode| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("rge shadow caster"),
+                layout: Some(&cast_layout),
+                vertex: wgpu::VertexState {
+                    module: &cast,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(Vertex::layout()), Some(Place::layout())],
+                },
+                primitive: wgpu::PrimitiveState {
+                    front_face: wgpu::FrontFace::Cw,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(depth(true, wgpu::CompareFunction::Less)),
+                multisample: Default::default(),
+                fragment: fragment.map(|entry| wgpu::FragmentState {
+                    module: &cast,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        })
+    })
 }
 
 impl Pipelines {
@@ -87,44 +158,7 @@ impl Pipelines {
         globals: &wgpu::BindGroupLayout,
         material: &wgpu::BindGroupLayout,
     ) -> Self {
-        let cast = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rge shadow caster"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cast.wgsl").into()),
-        });
-        let cast_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("rge shadow caster"),
-            bind_group_layouts: &[Some(globals)],
-            immediate_size: 0,
-        });
-        let casts = [false, true].map(|crossing| {
-            [None, Some(wgpu::Face::Back), Some(wgpu::Face::Front)].map(|cull_mode| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("rge shadow caster"),
-                    layout: Some(&cast_layout),
-                    vertex: wgpu::VertexState {
-                        module: &cast,
-                        entry_point: Some(if crossing { "vs_crossing" } else { "vs_cast" }),
-                        compilation_options: Default::default(),
-                        buffers: &[Some(Vertex::layout()), Some(Place::layout())],
-                    },
-                    primitive: wgpu::PrimitiveState {
-                        front_face: wgpu::FrontFace::Cw,
-                        cull_mode,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(depth(true, wgpu::CompareFunction::Less)),
-                    multisample: Default::default(),
-                    fragment: crossing.then_some(wgpu::FragmentState {
-                        module: &cast,
-                        entry_point: Some("fs_crossing"),
-                        compilation_options: Default::default(),
-                        targets: &[],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            })
-        });
+        let casts = casts(device, globals, None);
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -175,6 +209,7 @@ impl Pipelines {
             layout,
             sampler,
             casts,
+            scissor: None,
             module,
             mesh_layout,
             meshes: Vec::new(),
@@ -193,6 +228,7 @@ pub(super) struct Support {
     pipelines: Option<Pipelines>,
     pending: Option<Pending<Pipelines>>,
     broken: bool,
+    masks: Option<Casts>,
 }
 
 struct Square {
@@ -207,6 +243,7 @@ struct Picture {
     size: u32,
     texture: wgpu::TextureView,
     revision: Option<u64>,
+    masks: HashMap<TextureId, u64>,
     views: Vec<RenderShadowView3D>,
     squares: Vec<Square>,
     redraw: bool,
@@ -251,6 +288,14 @@ pub(super) struct Shadows {
 }
 
 impl Shadows {
+    pub(crate) fn changed(&mut self, id: TextureId) {
+        for p in self.pictures.iter_mut().flatten() {
+            if p.masks.contains_key(&id) {
+                p.revision = None;
+            }
+        }
+    }
+
     fn bind(
         &self,
         device: &wgpu::Device,
@@ -353,13 +398,19 @@ impl Pipelines3D {
                     if gpu.get(look).is_some() {
                         continue;
                     }
+                    let module = if look.scissor {
+                        gpu.scissor
+                            .get_or_insert_with(|| super::scissor_shader(device, true))
+                    } else {
+                        &gpu.module
+                    };
                     let pipeline = Pipelines3D::make(
                         device,
                         look,
                         renderer.target_format,
                         way.samples(),
                         &gpu.mesh_layout,
-                        &gpu.module,
+                        module,
                     );
                     gpu.meshes.push((look, pipeline));
                 }
@@ -500,8 +551,8 @@ impl Renderer {
                     shadows.idle[i] = 0;
                 }
             }
-            shadows.active =
-                support.pipelines.is_some() && shadows.prepare(self, canvas, scene, views, errors);
+            shadows.active = support.pipelines.is_some()
+                && shadows.prepare(self, pipelines, canvas, scene, views, errors);
         }
         canvas.shadows = Some(shadows);
     }
@@ -594,6 +645,7 @@ impl Shadows {
                     size,
                     texture,
                     revision: None,
+                    masks: HashMap::new(),
                     views: Vec::new(),
                     squares: Vec::new(),
                     redraw: false,
@@ -622,6 +674,7 @@ impl Shadows {
     fn prepare(
         &mut self,
         renderer: &mut Renderer,
+        pipelines: &mut Pipelines3D,
         canvas: &mut Canvas3D,
         scene: &RenderScene3D,
         mut views: [&[RenderShadowView3D]; 2],
@@ -675,9 +728,17 @@ impl Shadows {
                 continue;
             }
             let p = slot.as_mut().unwrap();
+            let generation =
+                |id: &TextureId| renderer.canvas.textures.get(id).map_or(0, |t| t.generation);
+            if p.masks.iter().any(|(id, old)| generation(id) != *old) {
+                p.revision = None;
+            }
             p.redraw = p.revision != Some(world.revision)
                 || p.views != views
                 || p.rendered != scene.shadow_sizes[i];
+            if p.redraw {
+                p.masks.clear();
+            }
             let wanted = scene.shadow_sizes[i];
             let uv = 1.0 / p.size as f32;
             for (s, view) in p.squares.iter_mut().zip(views) {
@@ -726,6 +787,37 @@ impl Shadows {
                 // A caster may be outside the camera's view.
                 for batch in &s.batches.opaque {
                     canvas.upload_mesh(&renderer.device, world, batch.mesh, errors);
+                    let material = world.materials.get(&batch.material);
+                    if let Some((_, m)) = material
+                        && m.transparency == Transparency::AlphaScissor
+                    {
+                        pipelines.shadows.masks.get_or_insert_with(|| {
+                            casts(
+                                &renderer.device,
+                                &renderer.globals_layout,
+                                Some(&pipelines.material_layout),
+                            )
+                        });
+                        let id = m.albedo_texture;
+                        if super::mips::has_mipmaps(m.texture_filter) {
+                            renderer.ensure_levels(&mut pipelines.mips, id, false);
+                        }
+                        let textures = &renderer.canvas.textures;
+                        p.masks
+                            .insert(id, textures.get(&id).map_or(0, |t| t.generation));
+                        let parts = super::MaterialParts {
+                            layout: &pipelines.material_layout,
+                            samplers: &pipelines.samplers,
+                            textures,
+                        };
+                        canvas.upload_material(
+                            &renderer.device,
+                            &renderer.queue,
+                            material,
+                            batch.material,
+                            &parts,
+                        );
+                    }
                 }
             }
         }
@@ -820,13 +912,18 @@ impl Pipelines3D {
     pub(super) fn receiver<'a>(&'a self, canvas: &'a Canvas3D) -> Option<Receiver<'a>> {
         let shadows = canvas.shadows.as_ref().filter(|s| s.active)?;
         let gpu = self.shadows.pipelines.as_ref()?;
-        Some(Receiver { shadows, gpu })
+        Some(Receiver {
+            shadows,
+            gpu,
+            masks: self.shadows.masks.as_ref(),
+        })
     }
 }
 
 pub(super) struct Receiver<'a> {
     shadows: &'a Shadows,
     gpu: &'a Pipelines,
+    masks: Option<&'a Casts>,
 }
 
 /// Test the depth interval of each transformed surface box. Only batches
@@ -904,12 +1001,15 @@ impl Receiver<'_> {
                     };
                     // Both projections have the same Y direction. Only a mirror
                     // changes the winding, just as for the camera.
-                    let mode = scene
-                        .world
-                        .materials
-                        .get(&batch.material)
-                        .map(|(_, m)| m.cull_mode)
-                        .unwrap_or_default();
+                    let material = scene.world.materials.get(&batch.material).map(|(_, m)| m);
+                    let mode = material.map(|m| m.cull_mode).unwrap_or_default();
+                    let casts =
+                        if material.is_some_and(|m| m.transparency == Transparency::AlphaScissor) {
+                            pass.set_bind_group(1, canvas.material(batch.material).unwrap(), &[]);
+                            self.masks.unwrap()
+                        } else {
+                            &self.gpu.casts
+                        };
                     let culled = Look::culled(mode, batch.mirrored);
                     let pipeline = match (batch.double_sided, culled) {
                         (true, _) | (_, None) => 0,
@@ -917,7 +1017,7 @@ impl Receiver<'_> {
                         (_, Some(wgpu::Face::Front)) => 2,
                     };
                     let crossing = i == 0 && crosses_near(&scene.world, &s.batches, batch, near);
-                    pass.set_pipeline(&self.gpu.casts[usize::from(crossing)][pipeline]);
+                    pass.set_pipeline(&casts[usize::from(crossing)][pipeline]);
                     pass.set_vertex_buffer(0, surface.vertices.slice(..));
                     pass.set_index_buffer(surface.indices.slice(..), wgpu::IndexFormat::Uint32);
                     let start = s.first + batch.first;

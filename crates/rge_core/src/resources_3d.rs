@@ -4,6 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+#[cfg(feature = "gltf")]
+use crate::lists::Tag;
+#[cfg(any(feature = "scene", feature = "gltf"))]
+use crate::{Mesh, NodeId, ResourceKind3D};
 use crate::{NodeKind, SceneTree};
 
 /// A number that was never given before in this program. All that tells states
@@ -132,7 +136,52 @@ impl SceneTree {
         let removed = removed + self.materials_3d.all.remove_unused(&materials);
         #[cfg(feature = "scene")]
         self.forget_removed_resources();
+        #[cfg(feature = "gltf")]
+        self.forget_removed_gltf_resources();
         removed
+    }
+
+    /// `None` if the mesh or material was removed.
+    #[cfg(any(feature = "scene", feature = "gltf"))]
+    pub(crate) fn resource_version(&self, (of, id): (ResourceKind3D, u32)) -> Option<u64> {
+        match of {
+            ResourceKind3D::Mesh => self.meshes.all.get(id).map(|e| e.version),
+            ResourceKind3D::Material => self.materials_3d.all.get(id).map(|e| e.version),
+        }
+    }
+
+    /// Whether a node has this mesh or material and is not queued for free.
+    #[cfg(any(feature = "scene", feature = "gltf"))]
+    pub(crate) fn is_shown_by(&self, node: NodeId, id: (ResourceKind3D, u32)) -> bool {
+        let node = self.node(node).filter(|n| !n.queued_for_free);
+        node.is_some_and(|n| self.has_resource(&n.kind, id))
+    }
+
+    /// Whether any live (not queued for free) node in the tree shows this mesh
+    /// or material.
+    #[cfg(feature = "gltf")]
+    pub(crate) fn is_resource_shown(&self, id: (ResourceKind3D, u32)) -> bool {
+        self.nodes_of(Tag::MeshInstance3D)
+            .iter()
+            .copied()
+            .any(|n| self.is_shown_by(n, id))
+    }
+
+    /// Whether a node of this kind shows a mesh, or has a material as its own or
+    /// in its mesh.
+    #[cfg(any(feature = "scene", feature = "gltf"))]
+    pub(crate) fn has_resource(&self, kind: &NodeKind, (of, id): (ResourceKind3D, u32)) -> bool {
+        let NodeKind::MeshInstance3D(m) = kind else {
+            return false;
+        };
+        match of {
+            ResourceKind3D::Mesh => m.mesh.0 == id,
+            ResourceKind3D::Material => {
+                let mesh = self.meshes.get(m.mesh).into_iter();
+                let mut inside = mesh.flat_map(Mesh::materials);
+                m.material_override.0 == id || inside.any(|m| m.0 == id)
+            }
+        }
     }
 }
 

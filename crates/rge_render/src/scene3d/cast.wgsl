@@ -17,8 +17,7 @@ fn project(v: Vertex) -> vec4<f32> {
     return view.matrix * vec4(dot(v.x, p), dot(v.y, p), dot(v.z, p), 1.0);
 }
 
-@vertex
-fn vs_cast(v: Vertex) -> @builtin(position) vec4<f32> {
+fn cast_position(v: Vertex) -> vec4<f32> {
     var clip = project(v);
     // Each sun caster here lies entirely on one side of the near plane.
     if view.depth.x == 0.0 {
@@ -27,6 +26,11 @@ fn vs_cast(v: Vertex) -> @builtin(position) vec4<f32> {
         clip.z = view.depth.x * clip.w + view.depth.y;
     }
     return clip;
+}
+
+@vertex
+fn vs_cast(v: Vertex) -> @builtin(position) vec4<f32> {
+    return cast_position(v);
 }
 
 struct Crossing {

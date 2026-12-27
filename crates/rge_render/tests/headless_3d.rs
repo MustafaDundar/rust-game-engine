@@ -37,6 +37,13 @@ macro_rules! both_ways {
 thread_local!(static IS_FLOAT: Cell<bool> = const { Cell::new(true) });
 
 both_ways! {
+    material_channels,
+    material_surfaces,
+    material_mipmaps,
+    material_emission,
+    emission_mipmaps,
+    material_scissor,
+    material_shadows,
     normal_map_directions,
     normal_map_scale_and_sides,
     normal_map_filters,
@@ -4007,5 +4014,358 @@ fn normal_map_horizon() {
     for (z, value) in [(-0.0001, 0.0), (0.0001, 0.0004), (0.05, 0.2), (0.6, 0.96)] {
         shine(&mut tree, light, vec3((1.0_f32 - z * z).sqrt(), 0.0, z));
         assert_near(middle(&mut renderer, &mut tree), [byte(value); 3], "sunset");
+    }
+}
+
+fn material_channels() {
+    use rge_core::TextureChannel::*;
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    add(&mut tree, sun(0.18));
+    let node = square(&mut tree, Default::default());
+    let id = add(&mut tree, node);
+    let material = tree.active_material_3d(id, 0);
+    let data = vec![138, 185, 224, 156];
+    let color = tree.textures.create_rgba(1, 1, data.clone(), false);
+    let linear = tree.textures.create_linear(1, 1, data, false);
+    for (channel, value) in [
+        (Red, 138.),
+        (Green, 185.),
+        (Blue, 224.),
+        (Alpha, 156.),
+        (Grayscale, (138. + 185. + 224.) / 3.),
+    ] {
+        for (metal, rough) in [
+            (color, linear),
+            (linear, color),
+            (color, color),
+            (TextureId(900), TextureId(901)),
+        ] {
+            let m = tree.materials_3d.get_mut(material).unwrap();
+            m.metallic_texture = metal;
+            m.metallic_texture_channel = channel;
+            m.roughness_texture = rough;
+            m.roughness_texture_channel = if metal == rough { Green } else { channel };
+            m.metallic = 0.7;
+            m.roughness = 0.9;
+            m.albedo_color = Color::hex(0xe09050);
+            let actual = middle(&mut renderer, &mut tree);
+            let m = tree.materials_3d.get_mut(material).unwrap();
+            m.metallic_texture = TextureId::WHITE;
+            m.roughness_texture = TextureId::WHITE;
+            if metal != TextureId(900) {
+                m.metallic *= value / 255.;
+                m.roughness *= if metal == rough { 185. } else { value } / 255.;
+            }
+            let expected = middle(&mut renderer, &mut tree);
+            assert_near(
+                actual,
+                expected,
+                &format!("{channel:?} {metal:?} {rough:?}"),
+            );
+        }
+    }
+}
+
+fn material_mipmaps() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let light = add(&mut tree, sun(1.0));
+    tree.directional_light_3d_mut(light).unwrap().light_specular = 0.0;
+    // Only white contributes to the albedo. The metal channel averages both texels.
+    let map = tree
+        .textures
+        .create_rgba(2, 1, vec![0, 0, 0, 0, 255, 255, 255, 255], false);
+    let node = square(
+        &mut tree,
+        StandardMaterial3D {
+            albedo_texture: map,
+            metallic_texture: map,
+            metallic_texture_channel: rge_core::TextureChannel::Blue,
+            metallic: 1.0,
+            uv1_scale: Vec3::splat(100.0),
+            transparency: Transparency::AlphaScissor,
+            ..Default::default()
+        },
+    );
+    let id = add(&mut tree, node);
+    let material = tree.active_material_3d(id, 0);
+    assert_near(
+        middle(&mut renderer, &mut tree),
+        [187; 3],
+        "half coverage survives",
+    );
+    tree.materials_3d
+        .get_mut(material)
+        .unwrap()
+        .alpha_scissor_threshold = 0.51;
+    assert_eq!(middle(&mut renderer, &mut tree), [0; 3]);
+}
+
+fn emission_mipmaps() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    add(&mut tree, sun(1.0));
+    let node = square(
+        &mut tree,
+        StandardMaterial3D {
+            metallic_specular: 0.0,
+            emission: Color::WHITE,
+            emission_operator: rge_core::EmissionOperator::Multiply,
+            uv1_scale: Vec3::splat(100.0),
+            ..Default::default()
+        },
+    );
+    let id = add(&mut tree, node);
+    let material = tree.active_material_3d(id, 0);
+    // Only emission sees the transparent red. Try both orders of first use.
+    for emission_first in [true, false] {
+        let map = tree
+            .textures
+            .create_rgba(2, 1, vec![255, 0, 0, 0, 0, 0, 0, 255], false);
+        let m = tree.materials_3d.get_mut(material).unwrap();
+        m.emission_enabled = emission_first;
+        m.emission_texture = map;
+        m.albedo_color = if emission_first {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        };
+        m.albedo_texture = if emission_first {
+            TextureId::WHITE
+        } else {
+            map
+        };
+        let expected = if emission_first { [188, 0, 0] } else { [0; 3] };
+        assert_near(middle(&mut renderer, &mut tree), expected, "one use");
+        let m = tree.materials_3d.get_mut(material).unwrap();
+        m.albedo_color = Color::WHITE;
+        m.albedo_texture = map;
+        m.emission_enabled = true;
+        assert_near(middle(&mut renderer, &mut tree), [188, 0, 0], "shared");
+        tree.textures
+            .update_rgba(map, 2, 1, vec![0, 255, 0, 0, 0, 0, 0, 255], false);
+        assert_near(middle(&mut renderer, &mut tree), [0, 188, 0], "updated");
+    }
+}
+
+fn material_emission() {
+    use rge_core::EmissionOperator::*;
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let picture = tree.textures.create_rgba(1, 1, vec![128, 0, 255, 0], false);
+    let node = square(
+        &mut tree,
+        StandardMaterial3D {
+            emission: Color::rgb(1.0, 0.5, 0.0),
+            emission_energy_multiplier: 0.5,
+            ..Default::default()
+        },
+    );
+    let id = add(&mut tree, node);
+    let material = tree.active_material_3d(id, 0);
+    for (operator, texture, enabled, expected) in [
+        (Add, picture, false, [0; 3]),
+        (Add, picture, true, [205, 92, 188]),
+        (Multiply, picture, true, [92, 0, 0]),
+        (Add, TextureId::WHITE, true, [188, 92, 0]),
+        (Multiply, TextureId::WHITE, true, [188, 92, 0]),
+        (Add, TextureId(100), true, [188, 92, 0]),
+        (Multiply, TextureId(100), true, [188, 92, 0]),
+    ] {
+        let m = tree.materials_3d.get_mut(material).unwrap();
+        m.emission_enabled = enabled;
+        m.emission_texture = texture;
+        m.emission_operator = operator;
+        assert_near(
+            middle(&mut renderer, &mut tree),
+            expected,
+            &format!("{operator:?} {texture:?}"),
+        );
+    }
+}
+
+fn material_scissor() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let map = tree
+        .textures
+        .create_rgba(1, 1, vec![255, 255, 255, 128], false);
+    let material = tree.materials_3d.add(StandardMaterial3D {
+        albedo_texture: map,
+        transparency: Transparency::AlphaScissor,
+        ..unshaded(RED.with_alpha(0.5))
+    });
+    let mesh = tree.meshes.add(ArrayMesh::new(vec![MeshSurface {
+        vertices: vec![vec3(-1., -1., 1.), vec3(0., 1., 1.), vec3(1., -1., 1.)],
+        colors: vec![Color::WHITE.with_alpha(0.5); 3],
+        material,
+        ..Default::default()
+    }]));
+    add(
+        &mut tree,
+        Node::mesh_instance_3d("Cutout", mesh).with_scale_3d(vec3(-1., 1., 1.)),
+    );
+    let behind = square(&mut tree, unshaded(BLUE));
+    add(&mut tree, behind);
+    for msaa in [Msaa::Disabled, Msaa::X4] {
+        tree.msaa_3d = msaa;
+        for (by_vertex, threshold, visible) in [
+            (false, 0.25, true),
+            (true, 0.25, false),
+            (true, 0.125, true),
+            (true, 0.127, false),
+            (true, 0., true),
+        ] {
+            let m = tree.materials_3d.get_mut(material).unwrap();
+            m.vertex_color_use_as_albedo = by_vertex;
+            m.alpha_scissor_threshold = threshold;
+            assert_eq!(
+                middle(&mut renderer, &mut tree),
+                if visible { [255, 0, 0] } else { [0, 0, 255] }
+            );
+        }
+        let m = tree.materials_3d.get_mut(material).unwrap();
+        m.albedo_texture = TextureId(100);
+        m.vertex_color_use_as_albedo = false;
+        m.alpha_scissor_threshold = 0.5;
+        assert_eq!(middle(&mut renderer, &mut tree), [255, 0, 0], "equal");
+        tree.materials_3d.get_mut(material).unwrap().albedo_texture = map;
+    }
+}
+
+fn material_shadows() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for source in [Source::Sun, Source::Spot, Source::Omni(Vec3::NEG_Z)] {
+        let caster = StandardMaterial3D {
+            transparency: Transparency::AlphaScissor,
+            albedo_texture: TextureId(1),
+            texture_filter: TextureFilter3D::NearestWithMipmaps,
+            ..Default::default()
+        };
+        let mut tree = shadow_scene(source, Default::default(), caster, true);
+        let room = tree.get_node("Room").unwrap();
+        let plane = tree.node(room).unwrap().children()[2];
+        tree.transform_3d_mut(plane).unwrap().scale.x *= -1.0;
+        tree.mesh_instance_3d_mut(plane).unwrap().cast_shadow = ShadowCasting::ShadowsOnly;
+        let x = if matches!(source, Source::Sun) {
+            70
+        } else {
+            80
+        };
+        let mask = |a, b| vec![255, 255, 255, a, 255, 255, 255, b];
+        let id = tree.textures.create_rgba(2, 1, mask(255, 0), false);
+        assert_eq!(id, TextureId(1));
+        let (mut list, uploads) = frame(&mut tree);
+        shadow_views(&mut list);
+        for crossing in [false, true] {
+            if crossing {
+                if !matches!(source, Source::Sun) {
+                    break;
+                }
+                for view in &mut list.scene_3d.as_mut().unwrap().shadow_views {
+                    view.projection = glam::camera::rh::proj::directx::orthographic(
+                        -1.5, 1.5, -1.5, 1.5, 2.43, 6.0,
+                    );
+                }
+            }
+            let image = renderer.render_to_image(&list, uploads.clone()).unwrap();
+            assert_eq!(pixel(&image, x + 3, 50), [0; 3]);
+            assert!(pixel(&image, x - 3, 50)[0] > 150);
+            shadow_image(&mut renderer, &list);
+            assert_eq!(renderer.shadow_passes_3d(), 0);
+            tree.textures.update_rgba(id, 2, 1, mask(0, 255), false);
+            let image = renderer
+                .render_to_image(&list, tree.textures.take_pending())
+                .unwrap();
+            assert_eq!(renderer.shadow_passes_3d(), 1);
+            assert_eq!(pixel(&image, x - 3, 50), [0; 3]);
+            assert!(pixel(&image, x + 3, 50)[0] > 150);
+        }
+    }
+}
+
+/// Two materials per mesh, one draw per surface even after a new texture arrives.
+fn material_surfaces() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let sun = add(&mut tree, sun(1.0));
+    tree.directional_light_3d_mut(sun).unwrap().light_specular = 0.0;
+    let packed = tree
+        .textures
+        .create_rgba(2, 2, [204, 128, 128, 255].repeat(4), false);
+    let left = tree.materials_3d.add(StandardMaterial3D {
+        albedo_color: RED,
+        transparency: Transparency::AlphaScissor,
+        normal_enabled: true,
+        normal_texture: packed,
+        metallic: 1.0,
+        metallic_texture: packed,
+        metallic_texture_channel: rge_core::TextureChannel::Blue,
+        roughness_texture: packed,
+        roughness_texture_channel: rge_core::TextureChannel::Green,
+        emission_enabled: true,
+        emission_texture: TextureId(2),
+        ..Default::default()
+    });
+    let right = tree.materials_3d.add(unshaded(BLUE));
+    let half = |x, material| MeshSurface {
+        vertices: vec![
+            vec3(x, 0.5, 0.),
+            vec3(x + 0.5, 0.5, 0.),
+            vec3(x + 0.5, -0.5, 0.),
+            vec3(x, -0.5, 0.),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        uvs: vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y],
+        material,
+        ..Default::default()
+    };
+    let mesh = tree
+        .meshes
+        .add(ArrayMesh::new(vec![half(-0.5, left), half(0., right)]));
+    for x in [-0.5, 0.5] {
+        add(
+            &mut tree,
+            Node::mesh_instance_3d("Pair", mesh).with_position_3d(Vec3::X * x),
+        );
+    }
+    for (green, shadows) in [(0, false), (164, false), (164, true)] {
+        if shadows {
+            tree.directional_shadow_size = 256;
+            tree.directional_light_3d_mut(sun).unwrap().shadow_enabled = true;
+            draw(&mut renderer, &mut tree);
+            assert_eq!(renderer.shadow_passes_3d(), 1);
+        } else if green > 0 {
+            let id = tree
+                .textures
+                .create_rgba(1, 1, vec![0, green, 0, 255], false);
+            assert_eq!(id, TextureId(2));
+        }
+        let image = draw(&mut renderer, &mut tree);
+        assert_eq!((renderer.draw_calls(), renderer.meshes_drawn()), (2, 2));
+        for x in [12, 62] {
+            // Red 204 tilts the normal: N.L = 0.8. Blue 128 leaves 127/255 diffuse.
+            assert_near(
+                pixel(&image, x, 50),
+                [byte(0.8 * 127. / 255.), green, 0],
+                "packed",
+            );
+            assert_eq!(pixel(&image, x + 25, 50), [0, 0, 255]);
+        }
     }
 }

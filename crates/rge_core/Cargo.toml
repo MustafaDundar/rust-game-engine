@@ -20,11 +20,13 @@ i_overlay = "9.2.1"
 i_triangle = "0.51.0"
 
 [features]
-default = ["image", "scene"]
+default = ["image", "scene", "gltf"]
 # PNG/JPEG loading via the `image` crate.
 image = ["dep:image"]
 # Loading and saving scene files (RON) with `PackedScene`.
 scene = ["dep:serde", "dep:ron"]
+# 3D models from glTF files, with their pictures.
+gltf = ["image"]
 
 [dev-dependencies]
 image.workspace = true

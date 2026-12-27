@@ -121,6 +121,10 @@ fn meshes_are_drawn_together() {
     let (drawn, third) = draw(&mut tree);
     assert_eq!((drawn, third), ((4, 10_000), second));
 
+    let mut tree = scenes::material_maps_3d(10_000);
+    assert_eq!(draw(&mut tree).0, (4, 10_000));
+    assert_eq!(draw(&mut tree).0, (4, 10_000));
+
     let mut tree = scenes::meshes_3d_around(10_000);
     for _ in 0..3 {
         let ((draw_calls, meshes), _) = draw(&mut tree);

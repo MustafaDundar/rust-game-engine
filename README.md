@@ -1391,6 +1391,30 @@ points down, and bumps look like holes. A height map (white is high) becomes a n
 `Image::bump_map_to_normal_map`. The outline of the mesh stays flat, and bumps throw no shadows.
 Make a ground of a kilometer or more from several planes: on a single huge one, bumps look grainy up close.
 
+**Models**: Blender and most other 3D programs save glTF files (`.glb`, `.gltf`). They bring their nodes, meshes,
+materials and pictures along:
+
+```rust
+let house = ctx.tree.load_gltf(ctx.id, "assets/house.glb")?;
+
+// Many of one model: read the file once.
+let pine = Gltf::load("assets/pine.glb")?;
+for x in 0..10 {
+    let node = pine.instantiate(ctx.tree).with_position_3d(vec3(x as f32 * 3.0, 0.0, 0.0));
+    ctx.tree.add_child(ctx.id, node);
+}
+```
+
+In a scene file or the editor, a model is the `instance` of a node, like another scene:
+`(name: "House", instance: "house.glb", properties: {"position": (0, 0, -5)})`. All copies share their meshes,
+materials and pictures. `cargo run --example model_viewer -- house.glb` shows a file. Not read yet: animations,
+skeletons, morph targets, cameras and lights of a file, and compressed ones (Draco, meshopt, KTX2, WebP): export
+without compression.
+
+The materials of such models use pictures for more than color, and your own can too: `metallic_texture`,
+`roughness_texture` (each from one channel of a picture) and `emission_texture`. `Transparency::AlphaScissor` cuts
+holes where a picture is transparent, for leaves and fences: unlike `Alpha` it throws shadows and needs no sorting.
+
 **Meshes and materials are shared.** A node has only an id, so what you change with `get_mut` changes on every
 node with that id. The instances of one scene file share theirs too, as in Godot. For one that changes alone, make
 a copy:
@@ -1492,8 +1516,9 @@ or once in the `resources` of the root, under a name that `"#name"` refers to:
 
 A scene with meshes, materials, a 3D light or a `WorldEnvironment` starts with `format: 3`, one with only `Node3D`
 and `Camera3D` with `format: 2`. Lamps, metal, roughness, emission and `light_specular` need `format: 4`, shadows
-`format: 5`, normal maps `format: 6`. Saving and the editor add it. Older versions of RGE cannot read such files; scenes without 3D nodes are
-saved as before. An `ArrayMesh` made in code cannot be saved, and the log names each node that loses one. To create
+`format: 5`, normal maps `format: 6`, 3D models and the textures for metal, roughness and emission `format: 7`. Saving and the editor add it. Older versions of RGE cannot read such files; scenes without 3D nodes are
+saved as before. An `ArrayMesh` made in code cannot be saved, nor can the meshes of a model when a running tree is
+saved with `PackedScene::pack`: have the model as an `instance` in the scene file. The log names each node that loses one. To create
 many instances of one scene, keep its `PackedScene` instead of loading the file each time.
 
 2D and 3D nodes can be in one tree, and take no place from each other. So a health bar is a 2D node, put
@@ -1653,8 +1678,8 @@ handler never runs while another script is mutably borrowed.
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [x] A scene editor
-- [x] 3D: meshes, metal, roughness and glow, a sun, lamps and ambient light, shadows, mipmaps, many meshes with one draw call, normal maps, smooth edges, tonemapping
-- [ ] More 3D: reflections, glTF files, physics
+- [x] 3D: meshes, metal, roughness and glow, a sun, lamps and ambient light, shadows, mipmaps, many meshes with one draw call, normal maps, glTF models, smooth edges, tonemapping
+- [ ] More 3D: reflections, animated models (skeletons), physics
 - [ ] Tile map, animation and script editing in the editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -1689,6 +1714,7 @@ Desteklenenler:
   - Işık yoksa ağlar (mesh) siyah görünür: bir güneş, lamba ya da ortam ışığı ekleyin
   - `metallic: 1.0` metal yapar, `roughness` küçüldükçe parlama küçülür ve keskinleşir. Metal yalnızca ışıkları ve ortam rengini yansıtır, çevresindeki eşyaları henüz yansıtmaz. `emission` yüzeyi parlatır ama çevresini aydınlatmaz, yanına bir lamba da koyun
   - Kabartma dokusu (`normal_enabled: true` ve `normal_texture`) düz yüzeyi ışıkta tuğla, ahşap ya da taş gibi girintili gösterir; UV'si olan her ağda çalışır. Resmin yeşil kanalı Godot'daki gibi yukarıyı göstermelidir, DirectX için yapılanlarda çıkıntılar çukur görünür
+  - Blender gibi programlardan **hazır model** yüklenir (glTF: `.glb`, `.gltf`): kodda `tree.load_gltf(parent, "ev.glb")`, sahne dosyasında ve editörde `instance: "ev.glb"`. Parçaları, malzemeleri ve resimleri birlikte gelir; kopyalar bunları paylaşır. Animasyon ve iskelet henüz okunmaz; dışa aktarırken sıkıştırmayı (Draco) kapatın. Bir dosyaya bakmak için: `cargo run --example model_viewer -- ev.glb`
   - Bir resimde en çok 32 lamba sayılır; kameranın ışığını göremediği lambalar hesaba girmez
   - Kodla yapılan üçgenlerin ön yüzü, köşeleri **saat yönünde** görünen yüzdür (Godot'daki gibi, glTF'in tersi)
   - Ağlar ve materyaller **paylaşılır**: aynı sahne dosyasının kopyaları da aynı materyali kullanır, birinde yapılan değişiklik hepsinde görünür. Tek bir düğüm için `duplicate` ile kopya alın; bölüm değişince kullanılmayanları `remove_unused_resources_3d()` siler

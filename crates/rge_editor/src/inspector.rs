@@ -17,7 +17,7 @@ use rge::rge_core::{TextEvent, node_type_3d, node_types};
 use rge::{Ctx, HAlign, Key, MouseButton, Node, NodeId, NodeKind, Rect2, SceneTree};
 use rge::{Variant, Vec2};
 
-use crate::dialogs::{Kind, Purpose, Typed};
+use crate::dialogs::{Kind, Purpose, SCENES, Typed};
 use crate::document::{Edit, FieldChange, PROPERTIES};
 use crate::editor::{Command, Editor};
 use crate::layout::HEADER;
@@ -572,7 +572,7 @@ fn specs(scene: &SceneText, node: &NodeText, instances: &Instances) -> Vec<Spec>
     if explicit {
         let file = PropertyInfo {
             name: "instance",
-            kind: PropertyKind::File(&["ron"]),
+            kind: PropertyKind::File(SCENES),
             default: None,
         };
         out.push(row("Instance", &file));

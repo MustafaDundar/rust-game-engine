@@ -4,8 +4,8 @@
 //!
 //! Two drivers have to agree on them, so textures have soft contrast (where a
 //! hard edge falls is decided by the last bits), and what the nearest sampler
-//! scales up has a whole number as its scale. Mipmaps have a scene of their own;
-//! the others ask for none.
+//! scales up has a whole number as its scale. The globe in material_maps
+//! uses mipmaps to soften the pattern at its rim.
 
 use rge::AppConfig;
 use rge::prelude::*;
@@ -23,7 +23,7 @@ pub struct Scene3D {
 }
 
 /// All of them. `tools/web_golden.mjs` finds their names here.
-pub const SCENES: [Scene3D; 9] = [
+pub const SCENES: [Scene3D; 10] = [
     Scene3D {
         name: "solids_3d",
         config: plain,
@@ -76,6 +76,12 @@ pub const SCENES: [Scene3D; 9] = [
         name: "normal_maps_3d",
         config: plain,
         setup: normal_maps,
+        size: (480, 320),
+    },
+    Scene3D {
+        name: "material_maps_3d",
+        config: plain,
+        setup: material_maps,
         size: (480, 320),
     },
 ];
@@ -848,4 +854,126 @@ fn normal_maps(tree: &mut SceneTree) {
     ] {
         tree.add_child(tree.root(), node);
     }
+}
+
+/// A banded globe between two pierced metal screens. The one on the right
+/// is a mirror image. The wall behind catches light through the holes.
+fn material_maps(tree: &mut SceneTree) {
+    use rge::{EmissionOperator, TextureChannel};
+    let root = tree.root();
+    tree.directional_shadow_size = 1024;
+    let camera = Camera3D {
+        projection: Projection::Orthogonal,
+        size: 5.0,
+        far: 16.0,
+        ..Default::default()
+    };
+    tree.add_child(
+        root,
+        Node::camera_3d("Camera", camera).with_position_3d(Vec3::Z * 6.0),
+    );
+    tree.add_child(root, environment(0x344759, 0x838fa4));
+    // A panel texel spans four shadow texels along each axis. The sun
+    // offsets adjacent columns by one, keeping cuts clear of texel centers.
+    let light = DirectionalLight3D {
+        shadow_enabled: true,
+        light_energy: 0.63,
+        shadow_blur: 2.4,
+        shadow_opacity: 0.75,
+        directional_shadow_mode: DirectionalShadowMode::Orthogonal,
+        directional_shadow_max_distance: 10.763,
+        ..Default::default()
+    };
+    tree.add_child(
+        root,
+        Node::directional_light_3d("Sun", light)
+            .with_rotation_degrees_3d(vec3(-28.02, -28.02, 0.0)),
+    );
+    let wall = tree.meshes.add(PlaneMesh {
+        orientation: PlaneOrientation::FaceZ,
+        size: Vec2::splat(10.0),
+        material: tree.materials_3d.add(colored(0x748899)),
+        ..Default::default()
+    });
+    tree.add_child(
+        root,
+        Node::mesh_instance_3d("Wall", wall).with_position_3d(-Vec3::Z),
+    );
+
+    let mut packed = Vec::new();
+    let mut light = Vec::new();
+    let mut screen = Vec::new();
+    for y in 0i32..32 {
+        for x in 0i32..32 {
+            let d = (x - 15).abs() + (y - 15).abs();
+            let rim = !(11..=14).contains(&d);
+            let glow = if (11..=13).contains(&d) { 255 } else { 0 };
+            packed.extend(if rim {
+                [0, 232, 35, 255]
+            } else {
+                [0, 150, 235, 255]
+            });
+            light.extend([glow, glow, glow, 255]);
+            let cut = d < 10 || (x < 7 && (y - 15).abs() > 8);
+            screen.extend([255, 255, 255, if cut { 96 } else { 255 }]);
+        }
+    }
+    let packed = tree.textures.create_rgba(32, 32, packed, false);
+    let light = tree.textures.create_rgba(32, 32, light, false);
+    let screen = tree.textures.create_rgba(32, 32, screen, false);
+    let maps = StandardMaterial3D {
+        metallic: 0.95,
+        metallic_texture: packed,
+        metallic_texture_channel: TextureChannel::Blue,
+        roughness_texture: packed,
+        roughness_texture_channel: TextureChannel::Green,
+        emission_enabled: true,
+        emission_texture: light,
+        emission_operator: EmissionOperator::Multiply,
+        emission: Color::hex(0xffad4c),
+        emission_energy_multiplier: 0.58,
+        ..colored(0xb47640)
+    };
+    // One texel covers exactly four by four pixels.
+    let panel = tree.meshes.add(PlaneMesh {
+        orientation: PlaneOrientation::FaceZ,
+        size: vec2(2.0, 4.0),
+        material: tree.materials_3d.add(StandardMaterial3D {
+            albedo_texture: screen,
+            transparency: Transparency::AlphaScissor,
+            alpha_scissor_threshold: 0.62,
+            texture_filter: TextureFilter3D::Nearest,
+            uv1_scale: vec3(1.0, 2.0, 1.0),
+            ..maps.clone()
+        }),
+        ..Default::default()
+    });
+    for side in [-1.0, 1.0] {
+        tree.add_child(
+            root,
+            Node::mesh_instance_3d("Panel", panel)
+                .with_position_3d(vec3(2.5 * side, 0.0, 0.0))
+                .with_scale_3d(vec3(-side, 1.0, 1.0)),
+        );
+    }
+    let globe = tree.meshes.add(SphereMesh {
+        radius: 1.34,
+        height: 2.68,
+        material: tree.materials_3d.add(StandardMaterial3D {
+            texture_filter: TextureFilter3D::LinearWithMipmaps,
+            albedo_color: Color::hex(0x198f94),
+            emission_operator: EmissionOperator::Add,
+            emission: Color::hex(0x006771),
+            emission_energy_multiplier: 0.32,
+            uv1_scale: vec3(10.0, 5.0, 1.0),
+            ..maps
+        }),
+        ..Default::default()
+    });
+    tree.add_child(
+        root,
+        Node::mesh_instance_3d("Globe", globe)
+            .with_position_3d(Vec3::Z * 0.55)
+            .with_rotation_degrees_3d(vec3(12.0, 4.0, -18.0)),
+    );
 }

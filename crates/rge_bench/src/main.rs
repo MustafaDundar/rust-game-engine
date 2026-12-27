@@ -102,6 +102,9 @@ fn main() {
         renderer.as_mut(),
         || scenes::normal_maps_3d(10_000),
     );
+    bench.drawn_scene("3D material maps", "10,000", 300, renderer.as_mut(), || {
+        scenes::material_maps_3d(10_000)
+    });
     bench.drawn_scene(
         "3D meshes, camera turns",
         "10,000",

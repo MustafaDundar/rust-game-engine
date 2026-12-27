@@ -520,7 +520,7 @@ impl RenderWorld3D {
                 };
                 let material = self.materials.get(&material).map(|(_, m)| m);
                 match material.map_or(Transparency::Disabled, |m| m.transparency) {
-                    Transparency::Disabled => {
+                    Transparency::Disabled | Transparency::AlphaScissor => {
                         let cull_mode = material.map(|m| m.cull_mode).unwrap_or_default();
                         let mut key = u128::from(batch.double_sided);
                         key = key << 2 | (cull_mode as u128);
@@ -1246,7 +1246,12 @@ fn within(value: f32, default: f32, min: f32, max: f32) -> f32 {
 
 /// Whether a material gives light of its own.
 fn is_emissive(m: &StandardMaterial3D) -> bool {
-    m.emission_enabled && light(m.emission, m.emission_energy_multiplier) != Vec3::ZERO
+    m.emission_enabled
+        && (light(m.emission, m.emission_energy_multiplier) != Vec3::ZERO
+            || (m.emission_operator == crate::EmissionOperator::Add
+                && m.emission_texture != crate::TextureId::WHITE
+                && m.emission_energy_multiplier.is_finite()
+                && m.emission_energy_multiplier > 0.0))
 }
 
 /// A sphere around all that a lamp can light: its middle and radius. That of a

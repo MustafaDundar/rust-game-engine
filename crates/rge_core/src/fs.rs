@@ -399,6 +399,76 @@ pub fn is_embedded(path: impl AsRef<Path>) -> bool {
         .contains_key(&normalize(path))
 }
 
+/// Cheap identity of a file's current contents for cache validation.
+#[cfg(feature = "gltf")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FileStamp {
+    /// Embedded `&'static [u8]` slice (pointer and length).
+    Embedded { ptr: usize, len: usize },
+    /// Disk file modification time and byte length.
+    #[cfg(not(target_arch = "wasm32"))]
+    Disk {
+        modified: std::time::SystemTime,
+        len: u64,
+    },
+    /// Disk file did not exist when checked.
+    #[cfg(not(target_arch = "wasm32"))]
+    Missing,
+}
+
+#[cfg(feature = "gltf")]
+impl FileStamp {
+    /// Whether this stamp is safe to keep across calls. Files written within
+    /// the last two seconds may be overwritten again with the same timestamp.
+    pub(crate) fn is_cacheable(&self) -> bool {
+        match self {
+            Self::Embedded { .. } => true,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Missing => true,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Disk { modified, .. } => modified
+                .elapsed()
+                .is_ok_and(|t| t > std::time::Duration::from_secs(2)),
+        }
+    }
+}
+
+/// Returns a cheap stamp for `path`, or `None` if changes cannot be detected
+/// cheaply and safely (such as `user://` files).
+#[cfg(feature = "gltf")]
+pub(crate) fn file_stamp(path: &Path) -> Option<FileStamp> {
+    if user_name(path).is_some() {
+        return None;
+    }
+    if let Some(bytes) = EMBEDDED
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&normalize(path))
+    {
+        return Some(FileStamp::Embedded {
+            ptr: bytes.as_ptr() as usize,
+            len: bytes.len(),
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    match std::fs::metadata(path) {
+        Ok(m) => Some(FileStamp::Disk {
+            modified: m.modified().ok()?,
+            len: m.len(),
+        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(FileStamp::Missing),
+        Err(_) => None,
+    }
+    #[cfg(target_arch = "wasm32")]
+    None
+}
+
+/// Whether `path` points into `user://` storage.
+#[cfg(all(feature = "gltf", not(target_arch = "wasm32")))]
+pub(crate) fn is_user_path(path: &Path) -> bool {
+    user_name(path).is_some()
+}
+
 /// Reads a file: `user://` from the save storage, otherwise embedded data
 /// first, then the filesystem.
 pub fn read(path: impl AsRef<Path>) -> io::Result<Cow<'static, [u8]>> {

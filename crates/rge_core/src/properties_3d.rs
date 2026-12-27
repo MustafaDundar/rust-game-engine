@@ -7,10 +7,10 @@ use glam::{Quat, Vec2, Vec3};
 use crate::transforms_3d::Local3D;
 use crate::{
     AmbientLightSource, BackgroundMode, Camera3D, Color, CullMode3D, DirectionalLight3D,
-    DirectionalShadowMode, Environment, KeepAspect, Material3DId, Mesh, MeshId, MeshInstance3D,
-    NodeId, NodeKind, OmniLight3D, PlaneOrientation, Projection, SceneTree, ShadingMode,
-    ShadowCasting, SpotLight3D, StandardMaterial3D, TextureFilter3D, TextureId, ToneMapper,
-    Transparency, Variant,
+    DirectionalShadowMode, EmissionOperator, Environment, KeepAspect, Material3DId, Mesh, MeshId,
+    MeshInstance3D, NodeId, NodeKind, OmniLight3D, PlaneOrientation, Projection, SceneTree,
+    ShadingMode, ShadowCasting, SpotLight3D, StandardMaterial3D, TextureChannel, TextureFilter3D,
+    TextureId, ToneMapper, Transparency, Variant,
 };
 #[cfg(feature = "scene")]
 use crate::{Node, transforms_3d::turn};
@@ -394,6 +394,10 @@ macro_rules! names {
 }
 
 names! {
+    TextureChannel TEXTURE_CHANNEL {
+        Red "red" Green "green" Blue "blue" Alpha "alpha" Grayscale "grayscale"
+    }
+    EmissionOperator EMISSION_OPERATOR { Add "add" Multiply "multiply" }
     BackgroundMode BACKGROUND_MODE { ClearColor "clear_color" Color "color" }
     AmbientLightSource AMBIENT_LIGHT_SOURCE {
         Background "background" Disabled "disabled" Color "color"
@@ -403,7 +407,7 @@ names! {
     }
     PlaneOrientation ORIENTATION { FaceX "face_x" FaceY "face_y" FaceZ "face_z" }
     ShadingMode SHADING_MODE { Unshaded "unshaded" PerPixel "per_pixel" }
-    Transparency TRANSPARENCY { Disabled "disabled" Alpha "alpha" }
+    Transparency TRANSPARENCY { Disabled "disabled" Alpha "alpha" AlphaScissor "alpha_scissor" }
     CullMode3D CULL_MODE { Back "back" Front "front" Disabled "disabled" }
     TextureFilter3D TEXTURE_FILTER {
         Nearest "nearest"
@@ -563,15 +567,22 @@ const RESOURCES: &[ResourceType3D] = &[
             field!(Material "Albedo", albedo_texture, Property3DKind::Texture, ""),
             field!(since 4, Material "Metallic", metallic, UNIT, "0"),
             field!(since 4, Material "Metallic", metallic_specular, UNIT, "0.5"),
+            field!(since 7, Material "Metallic", metallic_texture, Property3DKind::Texture, ""),
+            field!(since 7, Material "Metallic", metallic_texture_channel, TEXTURE_CHANNEL, "\"red\""),
             field!(since 4, Material "Roughness", roughness, UNIT, "1"),
+            field!(since 7, Material "Roughness", roughness_texture, Property3DKind::Texture, ""),
+            field!(since 7, Material "Roughness", roughness_texture_channel, TEXTURE_CHANNEL, "\"red\""),
             field!(since 4, Material "Emission", emission_enabled, Property3DKind::Bool, "false"),
             field!(since 4, Material "Emission", emission, Property3DKind::Color, "\"#000000\""),
             field!(since 4, Material "Emission", emission_energy_multiplier, ENERGY, "1"),
+            field!(since 7, Material "Emission", emission_operator, EMISSION_OPERATOR, "\"add\""),
+            field!(since 7, Material "Emission", emission_texture, Property3DKind::Texture, ""),
             field!(since 6, Material "Normal Map", normal_enabled, Property3DKind::Bool, "false"),
             field!(since 6, Material "Normal Map", normal_scale, NORMAL_SCALE, "1"),
             field!(since 6, Material "Normal Map", normal_texture, Property3DKind::Texture, ""),
             field!(Material "Shading", shading_mode, SHADING_MODE, "\"per_pixel\""),
             field!(Material "Transparency", transparency, TRANSPARENCY, "\"disabled\""),
+            field!(since 7, Material "Transparency", alpha_scissor_threshold, UNIT, "0.5"),
             field!(Material "Transparency", cull_mode, CULL_MODE, "\"back\""),
             field!(Material "Sampling", texture_filter, TEXTURE_FILTER, "\"linear_with_mipmaps\""),
             field!(Material "UV1", uv1_scale, VEC3, "(1, 1, 1)"),

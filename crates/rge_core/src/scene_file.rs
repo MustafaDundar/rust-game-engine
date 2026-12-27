@@ -75,9 +75,13 @@
 //! [`Materials3D::duplicate`](crate::Materials3D::duplicate)). What was changed
 //! stays so for new instances as long as a node shows it. After a change of
 //! level, [`SceneTree::remove_unused_resources_3d`] frees what is left over.
-//! Meshes that code made ([`ArrayMesh`](crate::ArrayMesh)) cannot be saved.
+//! Meshes that code made ([`ArrayMesh`](crate::ArrayMesh)) and the meshes of 3D
+//! models cannot be saved by [`PackedScene::pack`]; add models to a scene file
+//! as an `instance`.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "gltf")]
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use glam::{Quat, Vec2, Vec3};
@@ -1155,7 +1159,7 @@ pub struct NodeDesc {
     /// Node type such as `"Node2D"`, `"Sprite2D"`, `"CharacterBody2D"`. Defaults to `Node2D`.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub type_name: Option<String>,
-    /// Another scene file to instance here. Fields set on this node override it.
+    /// Another scene file, or a 3D model (`.glb`, `.gltf`), to instance here. Fields set on this node override it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
     /// Name of a script registered in `SceneTree::scripts`.
@@ -1799,10 +1803,15 @@ impl NodeDesc {
         });
         let resources = self.resources.values().map(resource_format);
         let below = self.children.iter().filter_map(Self::needed_format);
+        let model = self
+            .instance
+            .iter()
+            .filter(|file| is_model(Path::new(file)));
         own.chain(properties)
             .chain(inline)
             .chain(animated)
             .chain(resources)
+            .chain(model.map(|_| 7))
             .chain(below)
             .max()
     }
@@ -1820,6 +1829,12 @@ fn resource_format(desc: &BTreeMap<String, PropertyValue>) -> u32 {
         PropertyValue::Map(m) => Some(resource_format(m)),
         _ => None,
     });
+    // A newer value of an older property.
+    let scissor = |v: &PropertyValue| matches!(v, PropertyValue::Str(s) if s == "alpha_scissor");
+    let own = match desc.get("transparency").is_some_and(scissor) {
+        true => own.max(7),
+        false => own,
+    };
     inner.fold(own, u32::max)
 }
 
@@ -1894,6 +1909,14 @@ impl PackedScene {
     /// Reads and parses a scene file (or an embedded one, see [`crate::fs`]).
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SceneError> {
         let path = path.as_ref();
+        if is_model(path) {
+            return Err(SceneError::Asset {
+                path: path.to_path_buf(),
+                message: "a 3D model is no scene file: use it as the 'instance' of a node, \
+                          or call `load_gltf`"
+                    .into(),
+            });
+        }
         let text = crate::fs::read_to_string(path).map_err(|source| SceneError::Io {
             path: path.to_path_buf(),
             source,
@@ -2015,7 +2038,10 @@ impl PackedScene {
                 let file = crate::fs::normalize(&path);
                 if !scenes.contains(&file) {
                     scenes.push(file);
-                    if depth < MAX_INSTANCE_DEPTH
+                    if is_model(&path) {
+                        #[cfg(feature = "gltf")]
+                        out.extend(crate::gltf::file_dependencies(&path));
+                    } else if depth < MAX_INSTANCE_DEPTH
                         && let Ok(sub) = PackedScene::load(&path)
                     {
                         walk(&sub.root, &sub.base_dir, out, scenes, depth + 1);
@@ -2146,6 +2172,9 @@ pub(crate) struct Building {
     has_3d_tracks: bool,
     /// The paths of nodes that stand in for others, as in [`SceneProblem`].
     stand_ins: Vec<Vec<usize>>,
+    /// 3D models already loaded during this instantiate, by normalized path.
+    #[cfg(feature = "gltf")]
+    models: HashMap<PathBuf, crate::Gltf>,
 }
 
 impl Building {
@@ -2562,6 +2591,46 @@ fn check_tracks(desc: &NodeDesc, root: &Node, state: &mut Building) -> Result<()
 /// Scenes inside of scenes go no deeper than this.
 const MAX_INSTANCE_DEPTH: usize = 48;
 
+/// Whether the name of a file is that of a 3D model, which a node can have as
+/// its `instance` too.
+#[doc(hidden)]
+pub fn is_model(path: &Path) -> bool {
+    let ending = path.extension().and_then(|e| e.to_str());
+    ending.is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"))
+}
+
+/// The nodes of a 3D model.
+fn model(
+    path: PathBuf,
+    normalized: PathBuf,
+    tree: &mut SceneTree,
+    state: &mut Building,
+) -> Result<Node, SceneError> {
+    #[cfg(feature = "gltf")]
+    {
+        if let Some(loaded) = state.models.get(&normalized) {
+            return Ok(loaded.instantiate(tree));
+        }
+        let loaded = tree
+            .load_gltf_cached(&path, &normalized)
+            .map_err(|e| SceneError::Asset {
+                path: e.path,
+                message: e.message,
+            })?;
+        let node = loaded.instantiate(tree);
+        state.models.insert(normalized, loaded);
+        Ok(node)
+    }
+    #[cfg(not(feature = "gltf"))]
+    {
+        let _ = (normalized, tree, state);
+        Err(SceneError::Asset {
+            path,
+            message: "3D models need the feature `gltf` of rge_core".into(),
+        })
+    }
+}
+
 /// Builds the root of an instanced scene file.
 fn instance(path: PathBuf, tree: &mut SceneTree, state: &mut Building) -> Result<Node, SceneError> {
     // `../b/b.ron` and `../a/a.ron` make the path longer each time around, and
@@ -2569,6 +2638,9 @@ fn instance(path: PathBuf, tree: &mut SceneTree, state: &mut Building) -> Result
     let file = crate::fs::normalize(&path);
     if state.files.contains(&file) || state.files.len() >= MAX_INSTANCE_DEPTH {
         return Err(SceneError::Recursive(path));
+    }
+    if is_model(&path) {
+        return model(path, file, tree, state);
     }
     let sub = PackedScene::load(&path)?;
     state.files.push(file);

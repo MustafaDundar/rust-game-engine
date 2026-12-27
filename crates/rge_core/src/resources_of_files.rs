@@ -336,14 +336,6 @@ impl SceneTree {
         }
     }
 
-    /// `None` if it was removed.
-    fn resource_version(&self, (of, id): ResourceId) -> Option<u64> {
-        match of {
-            ResourceKind3D::Mesh => self.meshes.all.get(id).map(|e| e.version),
-            ResourceKind3D::Material => self.materials_3d.all.get(id).map(|e| e.version),
-        }
-    }
-
     /// The name that it had in its file. Empty without one.
     fn resource_name(&self, (of, id): ResourceId) -> Option<&str> {
         match of {
@@ -385,28 +377,6 @@ impl SceneTree {
             self.resources_of_files.get_mut(key)?.user = Some(user);
         }
         Some(id)
-    }
-
-    /// Whether a node has it that is not about to be freed.
-    fn is_shown_by(&self, node: NodeId, id: ResourceId) -> bool {
-        let node = self.node(node).filter(|n| !n.queued_for_free);
-        node.is_some_and(|n| self.has_resource(&n.kind, id))
-    }
-
-    /// Whether a node of this kind shows a mesh, or has a material as its own or
-    /// in its mesh.
-    fn has_resource(&self, kind: &NodeKind, (of, id): ResourceId) -> bool {
-        let NodeKind::MeshInstance3D(m) = kind else {
-            return false;
-        };
-        match of {
-            ResourceKind3D::Mesh => m.mesh.0 == id,
-            ResourceKind3D::Material => {
-                let mesh = self.meshes.get(m.mesh).into_iter();
-                let mut inside = mesh.flat_map(Mesh::materials);
-                m.material_override.0 == id || inside.any(|m| m.0 == id)
-            }
-        }
     }
 
     /// Forgets the files of what is not there any more.
@@ -457,10 +427,20 @@ impl<'a> Writer<'a> {
             let is_new = meet((ResourceKind3D::Mesh, m.mesh.0));
             match tree.meshes.get(m.mesh) {
                 // Each node loses it, so each one is told.
-                Some(Mesh::Array(_)) => log::warn!(
-                    "pack: the mesh of '{}' was made by code and will not be saved",
-                    node.name
-                ),
+                Some(Mesh::Array(_)) => {
+                    if tree.meshes.all.get(m.mesh.0).is_some_and(|e| e.from_file) {
+                        log::warn!(
+                            "pack: the mesh of '{}' is from a 3D model and will not be saved; \
+                             add the model as an `instance` in the scene instead",
+                            node.name
+                        );
+                    } else {
+                        log::warn!(
+                            "pack: the mesh of '{}' was made by code and will not be saved",
+                            node.name
+                        );
+                    }
+                }
                 Some(mesh) if is_new => mesh.materials().for_each(|m| {
                     meet((ResourceKind3D::Material, m.0));
                 }),

@@ -1,16 +1,18 @@
 //! Mipmaps: smaller copies of a texture for where it is far away. Only textures
 //! of 3D materials that ask for them have any, so 2D does not pay for them.
 
-use rge_core::{Batches3D, RenderWorld3D, StandardMaterial3D, TextureFilter3D, TextureId};
+use rge_core::{
+    Batches3D, RenderWorld3D, ShadingMode, StandardMaterial3D, TextureFilter3D, TextureId,
+};
 
 use super::in_order;
 use crate::{GpuTexture, PipelineParts, Renderer};
 
 pub(super) const MIPS_WGSL: &str = include_str!("mips.wgsl");
 
-/// The pipelines that draw a level from the one before, by the format of the
-/// texture. Made when they are first needed. `None`: the GPU refuses it.
-pub(super) type MipPipelines = Vec<(wgpu::TextureFormat, Option<wgpu::RenderPipeline>)>;
+/// The pipelines that draw a level from the one before, by texture format
+/// and whether alpha counts. Made when they are first needed. `None`: the GPU refuses it.
+pub(super) type MipPipelines = Vec<(wgpu::TextureFormat, bool, Option<wgpu::RenderPipeline>)>;
 
 /// The samplers of 3D materials. As in Godot textures repeat, and there is a
 /// smooth step from one level to the next.
@@ -60,17 +62,6 @@ pub(super) fn has_mipmaps(filter: TextureFilter3D) -> bool {
     )
 }
 
-impl GpuTexture {
-    /// Whether it could have mipmaps and has none. Those that other scenes are
-    /// drawn into cannot: they change with each frame.
-    fn lacks_mipmaps(&self) -> bool {
-        let t = &self.texture;
-        t.usage().contains(wgpu::TextureUsages::COPY_SRC)
-            && t.mip_level_count() == 1
-            && t.width().max(t.height()) > 1
-    }
-}
-
 impl Renderer {
     /// Gives mipmaps to the textures whose materials in `batches` want some.
     pub(super) fn ensure_mipmaps(
@@ -83,26 +74,50 @@ impl Renderer {
         for batch in in_order(batches) {
             let material = world.materials.get(&batch.material);
             let material = material.map_or(&default, |(_, m)| m);
-            let id = material.albedo_texture;
-            let texture = self.canvas.textures.get(&id);
-            if has_mipmaps(material.texture_filter) && texture.is_some_and(|t| t.lacks_mipmaps()) {
-                self.make_mipmaps(pipelines, id);
+            if has_mipmaps(material.texture_filter) {
+                self.ensure_levels(pipelines, material.albedo_texture, false);
+                if material.shading_mode != ShadingMode::Unshaded
+                    && material.emission_enabled
+                    && material.emission_texture != TextureId::WHITE
+                {
+                    self.ensure_levels(pipelines, material.emission_texture, true);
+                }
             }
         }
     }
 
-    /// Puts a texture with all levels in the place of one with only the first.
-    fn make_mipmaps(&mut self, pipelines: &mut MipPipelines, id: TextureId) {
-        let old = &self.canvas.textures[&id];
+    pub(super) fn ensure_levels(
+        &mut self,
+        pipelines: &mut MipPipelines,
+        id: TextureId,
+        emission: bool,
+    ) {
+        let Some(old) = self.canvas.textures.get(&id) else {
+            return;
+        };
+        let t = &old.texture;
+        // Textures of other scenes change with each frame and cannot be copied.
+        if !t.usage().contains(wgpu::TextureUsages::COPY_SRC) || t.width().max(t.height()) <= 1 {
+            return;
+        }
+        let shared = t.mip_level_count() > 1;
+        if shared
+            && (old.emission_only == emission || self.canvas.emission_levels.contains_key(&id))
+        {
+            return;
+        }
         let (old, pixelated) = (old.texture.clone(), old.pixelated);
         let (size, format) = (old.size(), old.format());
-        let known = pipelines.iter().position(|(f, _)| *f == format);
+        let known = pipelines
+            .iter()
+            .position(|(f, e, _)| *f == format && *e == emission);
         let at = known.unwrap_or_else(|| {
-            let made = self.make_mip_pipeline(format, MIPS_WGSL);
-            pipelines.push((format, made));
+            let entry = if emission { "fs_emission" } else { "fs_level" };
+            let made = self.make_mip_pipeline(format, MIPS_WGSL, entry);
+            pipelines.push((format, emission, made));
             pipelines.len() - 1
         });
-        let Some(pipeline) = &pipelines[at].1 else {
+        let Some(pipeline) = &pipelines[at].2 else {
             return;
         };
 
@@ -116,6 +131,7 @@ impl Renderer {
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -150,9 +166,18 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
 
+        // Keep albedo in the main texture whenever both uses need levels.
+        if shared {
+            if emission {
+                self.canvas.emission_levels.insert(id, texture);
+                return;
+            }
+            self.canvas.emission_levels.insert(id, old);
+        }
         // In 2D there is only the first one.
         let bind_group = self.texture_group("rge texture", &first, pixelated);
         let texture = GpuTexture {
+            emission_only: emission,
             texture,
             generation: self.next_generation(),
             pixelated,
@@ -167,6 +192,7 @@ impl Renderer {
         &mut self,
         format: wgpu::TextureFormat,
         source: &str,
+        entry: &str,
     ) -> Option<wgpu::RenderPipeline> {
         let (made, error) = self.catching(|device| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -177,7 +203,7 @@ impl Renderer {
                 label: "rge mipmap pipeline",
                 layout: None,
                 module: &module,
-                entries: ["vs_level", "fs_level"],
+                entries: ["vs_level", entry],
                 buffers: &[],
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,

@@ -28,22 +28,7 @@ struct Frame {
     lamps: array<Lamp, 32>,
 };
 
-struct Material {
-    albedo: vec4<f32>,
-    // uv1_scale (xy) and uv1_offset (zw).
-    uv_scale_offset: vec4<f32>,
-    // x: bit 0: unshaded; bit 1: vertex colors count; bit 2: alpha counts;
-    // bit 3: crisp pixels.
-    flags: vec4<u32>,
-    // Metallic, reflectance of a non-metal seen head on, roughness, normal scale.
-    surface: vec4<f32>,
-    emission: vec4<f32>,
-};
-
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(1) @binding(0) var<uniform> material: Material;
-@group(1) @binding(1) var albedo_tex: texture_2d<f32>;
-@group(1) @binding(2) var albedo_samp: sampler;
 
 struct Vertex {
     @location(0) position: vec3<f32>,
@@ -220,6 +205,7 @@ fn fs_mesh(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     }
     let alpha = select(1.0, albedo.a, (flags & 4u) != 0u);
     if (flags & 1u) != 0u || frame.params.y > 0.5 {
+        scissor(albedo.a);
         return finish(albedo.rgb, alpha);
     }
     // The back of a triangle, seen where it is not culled, faces the other way.
@@ -230,17 +216,20 @@ fn fs_mesh(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let normal = normal_at(in, uv, geometric);
     let world = vec3(in.inside.zw, in.normal_z.w);
     let eye = unit(frame.camera.xyz - world * frame.camera.w);
-    let metal = material.surface.x;
+    let values = factors(uv);
+    let glow = emission(uv);
+    scissor(albedo.a);
+    let metal = values.x;
     let f0 = mix(vec3(material.surface.y), albedo.rgb, metal);
     let s = Surface(geometric, normal, eye, saturate(dot(normal, eye)), albedo.rgb * (1.0 - metal),
-        f0, saturate(50.0 * f0.g), material.surface.z);
+        f0, saturate(50.0 * f0.g), values.y);
     var light = frame.ambient.rgb * (s.diffuse + reflection(s, metal));
     light += direct(s, frame.sun_toward.xyz, frame.sun_light, world, 0u);
     for (var i = 0u; i < u32(frame.params.z); i++) {
         light += from_lamp(s, world, frame.lamps[i], i + 1u);
     }
     // Glass blends the whole result, including highlights and emission.
-    return finish(light + material.emission.rgb, alpha);
+    return finish(light + glow, alpha);
 }
 
 // One triangle that covers everything, as far away as can be.

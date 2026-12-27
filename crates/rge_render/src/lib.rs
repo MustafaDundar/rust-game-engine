@@ -251,6 +251,8 @@ struct Offscreen {
 }
 
 struct GpuTexture {
+    /// Whether the smaller levels ignore alpha.
+    emission_only: bool,
     texture: wgpu::Texture,
     /// Another number for each texture that was ever made: what is bound to one
     /// can tell when there is another behind the same id.
@@ -396,6 +398,8 @@ struct Canvas {
     /// Viewport stretch mode: the game is drawn here, then scaled to the window.
     offscreen: Option<Offscreen>,
     textures: HashMap<TextureId, GpuTexture>,
+    /// A second set of levels only for pictures used as both albedo and emission.
+    emission_levels: HashMap<TextureId, wgpu::Texture>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
     instances: Vec<Instance>,
@@ -404,6 +408,12 @@ struct Canvas {
 }
 
 impl Canvas {
+    fn replace_texture(&mut self, id: TextureId, texture: GpuTexture) {
+        if self.textures.insert(id, texture).is_some() {
+            self.emission_levels.remove(&id);
+        }
+    }
+
     fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, source: u64) -> Self {
         let make_globals =
             |label: &str| uniform_block(device, layout, label, size_of::<Globals>() as u64);
@@ -419,6 +429,7 @@ impl Canvas {
             blit_globals: make_globals("rge blit globals"),
             offscreen: None,
             textures: HashMap::new(),
+            emission_levels: HashMap::new(),
             instance_buffer: Renderer::create_instance_buffer(device, instance_capacity),
             instance_capacity,
             instances: Vec::new(),
@@ -883,7 +894,7 @@ impl Renderer {
         self.capture = capture;
         std::mem::swap(&mut self.canvas, &mut view.canvas);
         if let Some(scene) = &mut self.canvas.scene_3d {
-            scene.normals.changed(v.texture);
+            scene.changed(v.texture);
         }
         self.views.insert(v.texture, view);
     }
@@ -892,9 +903,10 @@ impl Renderer {
         let target = self.create_target((width, height), "rge scene texture");
         let texture = target.view.texture().clone();
         let generation = self.next_generation();
-        self.canvas.textures.insert(
+        self.canvas.replace_texture(
             id,
             GpuTexture {
+                emission_only: false,
                 texture: texture.clone(),
                 generation,
                 pixelated: true,
@@ -1495,9 +1507,10 @@ impl Renderer {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = self.texture_group("rge texture", &view, upload.pixelated);
         let generation = self.next_generation();
-        self.canvas.textures.insert(
+        self.canvas.replace_texture(
             upload.id,
             GpuTexture {
+                emission_only: false,
                 texture,
                 generation,
                 pixelated: upload.pixelated,
