@@ -30,6 +30,8 @@ mod body;
 mod boxes;
 mod camera;
 mod camera_3d;
+mod character_3d;
+mod collide_3d;
 mod config;
 mod connections;
 mod counters;
@@ -71,12 +73,16 @@ mod resources_3d;
 mod resources_of_files;
 mod rich_text;
 pub mod rigid;
+mod rigid_3d;
 mod scene;
 #[cfg(feature = "scene")]
 pub mod scene_file;
 mod script;
+mod shapes_3d;
 mod space2d;
+mod space_3d;
 mod stretch;
+mod sweep_3d;
 mod text;
 mod text_edit;
 mod texture;
@@ -124,6 +130,7 @@ pub use audio::{
 pub use body::{CharacterBody, MotionMode, PlatformOnLeave, SlideCollision};
 pub use camera::{Camera, CameraState};
 pub use camera_3d::{Camera3D, CameraView3D, KeepAspect, Projection};
+pub use character_3d::{CharacterBody3D, SlideCollision3D};
 pub use config::{ConfigError, ConfigFile};
 pub use counters::Counters;
 pub use curve::{Curve2D, CurvePoint, PathFollow};
@@ -189,10 +196,12 @@ pub use render_list::{
 };
 pub use rich_text::{RichText, RichTextLabel, TextFx, TextStyle};
 pub use rigid::{PhysicsSettings, RigidBody};
+pub use rigid_3d::{PhysicsSettings3D, RigidBody3D, StaticBody3D};
 pub use scene::{NodeId, SceneTree};
 #[cfg(feature = "scene")]
 pub use scene_file::{PackedScene, SceneError, SceneProblem};
 pub use script::{Ctx, Script, ScriptRegistry};
+pub use shapes_3d::{Shape3D, ShapeKind3D};
 pub use stretch::{ContentScale, ScaleMode, Stretch, StretchAspect, StretchMode};
 pub use text::{FontId, Fonts, HAlign, PlacedGlyph};
 pub use text_edit::{LineWrappingMode, TextEdit};
@@ -218,17 +227,18 @@ pub mod prelude {
     pub use crate::{
         Affine3, AmbientLightSource, Animation, AnimationNode, AnimationPlayer, AnimationTree,
         ArrayMesh, BackgroundMode, BlendSpace1D, BlendSpace2D, BlendTree, BoxMesh, Camera,
-        Camera3D, CameraView3D, CapsuleMesh, Color, ConfigFile, ContentScale, Ctx, CullMode,
-        CullMode3D, Curve2D, CylinderMesh, DirectionalLight3D, DirectionalShadowMode, Ease,
-        EmissionOperator, Environment, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign, IVec2,
-        Input, KeepAspect, Key, LineCap, LineJoint, LoopMode, Mat4, Material3DId, Mesh, MeshId,
-        MeshInstance3D, MeshSurface, MouseButton, Msaa, Node, NodeId, NodeKind, OmniLight3D,
-        OneShot, OneShotRequest, PlaneMesh, PlaneOrientation, Projection, Quat, RayHit, RayQuery,
-        Rect2, ScaleMode, SceneTree, Script, ShadingMode, ShadowCasting, Shape2D, SoundId,
-        SphereMesh, SpotLight3D, StandardMaterial3D, StateMachine, StateMachineTransition,
-        StretchAspect, StretchMode, TextureChannel, TextureFilter3D, TextureId, ToneMapper,
-        TouchPhase, TouchVisibility, Trans, Transform2D, Transform3D, Transparency, Variant, Vec2,
-        Vec3, Vec4, ivec2, synth, vec2, vec3, vec4,
+        Camera3D, CameraView3D, CapsuleMesh, CharacterBody3D, Color, ConfigFile, ContentScale, Ctx,
+        CullMode, CullMode3D, Curve2D, CylinderMesh, DirectionalLight3D, DirectionalShadowMode,
+        Ease, EmissionOperator, Environment, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign,
+        IVec2, Input, KeepAspect, Key, LineCap, LineJoint, LoopMode, Mat4, Material3DId, Mesh,
+        MeshId, MeshInstance3D, MeshSurface, MouseButton, Msaa, Node, NodeId, NodeKind,
+        OmniLight3D, OneShot, OneShotRequest, PlaneMesh, PlaneOrientation, Projection, Quat,
+        RayHit, RayQuery, Rect2, RigidBody3D, ScaleMode, SceneTree, Script, ShadingMode,
+        ShadowCasting, Shape2D, Shape3D, ShapeKind3D, SoundId, SphereMesh, SpotLight3D,
+        StandardMaterial3D, StateMachine, StateMachineTransition, StaticBody3D, StretchAspect,
+        StretchMode, TextureChannel, TextureFilter3D, TextureId, ToneMapper, TouchPhase,
+        TouchVisibility, Trans, Transform2D, Transform3D, Transparency, Variant, Vec2, Vec3, Vec4,
+        ivec2, synth, vec2, vec3, vec4,
     };
     #[cfg(feature = "gltf")]
     pub use crate::{Gltf, GltfError};

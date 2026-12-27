@@ -484,27 +484,27 @@ fn what_is_unknown_may_be_newer() {
 
 #[test]
 fn newer_files_are_refused() {
-    let says = "this scene has format 8; this version of RGE reads up to 7";
+    let says = "this scene has format 9; this version of RGE reads up to 8";
     for text in [
-        "(format: 8, name: \"A\")",
-        "(format: 8, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
-        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(8))",
+        "(format: 9, name: \"A\")",
+        "(format: 9, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
+        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(9))",
     ] {
         let message = error(text);
         assert!(message.contains(says), "{message}");
     }
     // Known fields with new values.
-    assert!(error("(format: 8, name: \"A\", position: (1, 2, 3))").contains(says));
+    assert!(error("(format: 9, name: \"A\", position: (1, 2, 3))").contains(says));
     // In the root alone. What else is wrong is said of files that are not newer.
-    let child = parse("(name: \"A\", children: [(name: \"B\", format: 8)])");
+    let child = parse("(name: \"A\", children: [(name: \"B\", format: 9)])");
     load(&child);
-    for text in ["(format: 7, gravity: 3)", "(gravity: 3)", "(format: 2"] {
+    for text in ["(format: 8, gravity: 3)", "(gravity: 3)", "(format: 2"] {
         assert!(!error(text).contains("this scene has"), "{text}");
     }
 
     let dir = std::env::temp_dir().join(format!("rge_newer_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("new.ron"), "(format: 8, name: \"N\", odd: 1)").unwrap();
+    std::fs::write(dir.join("new.ron"), "(format: 9, name: \"N\", odd: 1)").unwrap();
     let scene = PackedScene::parse(
         "(name: \"A\", children: [(name: \"B\", instance: \"new.ron\")])",
         &dir,
@@ -1250,12 +1250,15 @@ fn scenes_with_lamps_or_shiny_materials_need_format_4() {
 }
 
 #[test]
-fn every_property_of_a_lamp_is_saved() {
+fn every_property_of_a_node_is_saved() {
     for type_name in [
         "DirectionalLight3D",
         "OmniLight3D",
         "SpotLight3D",
         "MeshInstance3D",
+        "StaticBody3D",
+        "RigidBody3D",
+        "CharacterBody3D",
     ] {
         let t = node_type_3d(type_name).unwrap();
         let plain = load(&parse(&format!("(type: \"{type_name}\")")));
@@ -1278,6 +1281,8 @@ fn every_property_of_a_lamp_is_saved() {
                     .filter(|quoted| quoted != p.default)
                     .collect(),
                 Property3DKind::Resource(_) => continue,
+                Property3DKind::Int { min, max } => vec![min.to_string(), max.to_string()],
+                Property3DKind::Vec3 { .. } => vec!["(0.25, -2, 3)".into()],
                 other => panic!("{other:?} is not tested"),
             };
             for value in other.iter().map(|v| &**v).chain([p.default]) {
@@ -2111,4 +2116,27 @@ fn material_textures_round_trip() {
 fn a_model_is_not_read_as_a_scene_file() {
     let error = PackedScene::load("models/house.glb").unwrap_err();
     assert!(error.to_string().contains("load_gltf"), "{error}");
+}
+
+#[test]
+fn bodies_need_format_8() {
+    let text = r#"(name: "World", type: "Node3D", children: [
+        (name: "Floor", type: "StaticBody3D", properties: {"shape": "world_boundary"}),
+        (name: "Crate", type: "RigidBody3D", properties: {
+            "shape_size": (1, 2, 3), "mass": 5, "position": (0, 4, 0),
+        }),
+        (name: "Player", type: "CharacterBody3D", properties: {"collision_mask": 3}),
+    ])"#;
+    let folder = Folder::new("bodies");
+    let (tree, id) = load(&folder.parse(text));
+    let saved = PackedScene::pack(&tree, id, &folder.0).unwrap();
+    let saved = saved.to_ron().unwrap();
+    assert!(saved.starts_with("(\n    format: 8,\n"), "{saved}");
+    // What is as in a new body is left out.
+    assert!(!saved.contains("shape_radius") && !saved.contains("friction"));
+    let (again, id) = load(&folder.parse(&saved));
+    let body = again.rigid_body_3d(again.get_node_from(id, "Crate").unwrap());
+    let body = body.unwrap();
+    assert_eq!(body.shape, Shape3D::new_box(vec3(1.0, 2.0, 3.0)));
+    assert_eq!(body.mass, 5.0);
 }

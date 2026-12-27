@@ -15,6 +15,8 @@ pub(crate) const PLACE_3D: u8 = 32;
 /// Only during an update in 3D: neither this node nor any above it has
 /// `PLACE_3D`.
 pub(crate) const CLEAR_3D: u8 = 64;
+/// A 3D query needs the latest shape and place, even between transform updates.
+pub(crate) const SPACE_3D: u8 = 128;
 
 /// By slot: those that have the node on their list. All in one place, since
 /// `SceneTree::node_mut` asks each time.

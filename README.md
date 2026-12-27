@@ -8,7 +8,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
 `process` / `physics_process` callbacks, and connect nodes with **signals**.
 
 **Try it in the browser:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
-(18 demos, built and published by CI on every push).
+(19 demos, built and published by CI on every push).
 
 | Tilemap (auto-tiled terrain, painted with the mouse, hot reloaded) | Debug overlay: F3 stats, F4 collision shapes |
 |---|---|
@@ -86,7 +86,7 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   left stick, A and B
 - **Camera2D** works like Godot's: limits, position smoothing (same formula as Godot), drag
   margins and offset. Screen shake is an extra: `tree.shake_camera(strength, seconds)`
-- **Debug overlay**: F3 shows FPS, nodes, quads, bodies, tweens and particles. F4 draws every
+- **Debug overlay**: F3 shows FPS, nodes, quads, bodies, tweens and particles. F4 draws every 2D
   collision shape (bodies, areas, merged tile colliders, one-way edges)
 - **Fixed-step physics loop** (60 Hz by default) with a variable-rate render loop
 - **Character physics**: `CharacterBody2D.move_and_slide()` works like Godot's. It uses swept
@@ -172,6 +172,7 @@ cargo run --example navigation       # a crowd of bots: navigation mesh, paths, 
 cargo run --example positional_audio # walk around a camp: sounds fade with distance and pan
 cargo run --example lights           # normal-mapped bricks under a torch and a low sun with shadows
 cargo run --example star_map         # zoom into a sky full of labels that stay sharp (MSDF fonts)
+cargo run --example physics_3d       # 3D: walk, jump, ride a lift, throw balls at crates
 cargo run --example physics          # RigidBody2D playground: boxes, balls, rocks, a bowl, a wrecking ball on a chain
 cargo run --example coin_collector   # move with arrows/WASD, Esc quits
 cargo run --example showcase         # text, animation, mouse, zoom
@@ -1357,6 +1358,33 @@ smaller number makes them sharper**. What helps when something looks wrong:
 `cast_shadow` of a `MeshInstance3D` is `ShadowCasting::Off` for what should throw none, `DoubleSided` for thin
 things such as a plane, and `ShadowsOnly` for what is seen only by its shadow. Transparent materials throw none.
 
+**Physics**: a `StaticBody3D` is a floor or a wall, a `RigidBody3D` falls, tumbles and is pushed, and a script
+moves a `CharacterBody3D`. Each has one `Shape3D` with the node in its middle: a box, a sphere, a capsule or
+an endless floor (`Shape3D::world_boundary()`). What it looks like is a child:
+
+```rust
+let look = Node::mesh_instance_3d("Look", cube);
+tree.add_child(root, Node::static_body_3d("Floor", Shape3D::world_boundary()));
+tree.add_child(root, Node::rigid_body_3d("Crate", RigidBody3D::new(Shape3D::new_box(Vec3::ONE)))
+    .with_position_3d(vec3(0.0, 5.0, 0.0))
+    .with_child(look));
+
+// In the physics_process of a CharacterBody3D:
+let gravity = ctx.tree.physics_settings_3d().gravity;
+if let Some(body) = ctx.tree.character_body_3d_mut(ctx.id) {
+    let up = if body.is_on_floor() && jump { 5.0 } else { body.velocity.y + gravity.y * delta };
+    body.velocity = vec3(walk.x, up, walk.y);
+}
+ctx.tree.move_and_slide_3d(ctx.id, delta);
+```
+
+Names, defaults and units are Godot's: meters, kilograms, 9.8 m/s². `apply_central_impulse_3d`,
+`apply_force_3d` and their relatives push rigid bodies. As in Godot, characters stop at rigid bodies and do
+not push them: do that with an impulse for each of the body's `slide_collisions()`. A static body that a script
+or an animation moves is a lift. (On a rigid body that goes down, a character follows one step late.) In scene files a body has `shape`, `shape_size`, `shape_radius` and
+`shape_height`. Try the `physics_3d` example. Not yet: areas, rays, joints, several shapes for a body, shapes
+made from meshes, 3D shapes in the F4 overlay, and `continuous_cd`: something small and fast can pass through a thin wall.
+
 **Metal, plastic and glow**: `roughness` goes from 0, which has small bright highlights, to 1, which is dull.
 `metallic: 1.0` is metal: its color is that of its highlights. `emission` is light that a surface gives by
 itself. It lights nothing else, so put a lamp there too:
@@ -1516,7 +1544,8 @@ or once in the `resources` of the root, under a name that `"#name"` refers to:
 
 A scene with meshes, materials, a 3D light or a `WorldEnvironment` starts with `format: 3`, one with only `Node3D`
 and `Camera3D` with `format: 2`. Lamps, metal, roughness, emission and `light_specular` need `format: 4`, shadows
-`format: 5`, normal maps `format: 6`, 3D models and the textures for metal, roughness and emission `format: 7`. Saving and the editor add it. Older versions of RGE cannot read such files; scenes without 3D nodes are
+`format: 5`, normal maps `format: 6`, 3D models and the textures for metal, roughness and emission `format: 7`,
+3D bodies `format: 8`. Saving and the editor add it. Older versions of RGE cannot read such files; scenes without 3D nodes are
 saved as before. An `ArrayMesh` made in code cannot be saved, nor can the meshes of a model when a running tree is
 saved with `PackedScene::pack`: have the model as an `instance` in the scene file. The log names each node that loses one. To create
 many instances of one scene, keep its `PackedScene` instead of loading the file each time.
@@ -1614,7 +1643,7 @@ How a frame runs:
 
 1. Window events update `Input`.
 2. `physics_step` runs at a fixed rate: `physics_process` (where `move_and_slide` runs), then
-   transforms, then area and body overlaps, then signals, then frees.
+   rigid bodies and transforms, then area and body overlaps, then signals, then frees.
 3. `process_step` runs once per frame: timers, animations and buttons, then `process`, then
    tweens, then signals, then frees.
 4. The audio backend plays queued sounds and reports finished players.
@@ -1679,7 +1708,8 @@ handler never runs while another script is mutably borrowed.
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [x] A scene editor
 - [x] 3D: meshes, metal, roughness and glow, a sun, lamps and ambient light, shadows, mipmaps, many meshes with one draw call, normal maps, glTF models, smooth edges, tonemapping
-- [ ] More 3D: reflections, animated models (skeletons), physics
+- [x] 3D physics: `StaticBody3D`, `RigidBody3D` and `CharacterBody3D` with boxes, spheres, capsules and endless floors
+- [ ] More 3D: reflections, animated models (skeletons), areas, rays and joints
 - [ ] Tile map, animation and script editing in the editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -1691,7 +1721,7 @@ düğümlerden (node) oluşan bir sahne ağacıyla kurulur. Düğümlere `ready`
 `physics_process` çağrıları alan script'ler eklenir, düğümler birbiriyle sinyallerle konuşur.
 
 **Tarayıcıda dene:** [mustafadundar.github.io/rust-game-engine](https://mustafadundar.github.io/rust-game-engine/)
-(18 demo; her güncellemede CI tarafından otomatik yayınlanır).
+(19 demo; her güncellemede CI tarafından otomatik yayınlanır).
 
 Desteklenenler:
 
@@ -1734,6 +1764,7 @@ Desteklenenler:
 - Godot'daki gibi `RayCast2D` ve ışın sorguları (`intersect_ray`): duvarı ve uçurum kenarını gören düşmanlar
 - Gerçek fizik (RigidBody2D): kutular, toplar ve çokgen kayalar düşer, üst üste durur, devrilir, yuvarlanır, seker
 - Fizik eklemleri: pim (PinJoint2D, motor ve dönüş sınırı), yay (DampedSpringJoint2D), ray (GrooveJoint2D) — zincirler, sarkaçlar, yıkım topu
+- 3B fizik: `RigidBody3D` düşer, devrilir, yuvarlanır ve üst üste durur; `CharacterBody3D` yürür, zıplar, yokuş çıkar, asansörle taşınır; `StaticBody3D` zemin ve duvardır. Şekiller kutu, küre, kapsül ve sonsuz zemindir (`Shape3D`), her gövdenin bir şekli olur ve düğüm şeklin ortasındadır. Karakter `RigidBody3D` cisimlerini kendiliğinden itmez. Alan, ışın ve eklem 3B'de henüz yok; çok hızlı ve küçük cisimler ince duvarlardan geçebilir — `physics_3d` örneği
 - Yollar (Path2D, PathFollow2D) ve hareketli platformlar: karakter platformla birlikte taşınır, atlayınca platformun hızını alır
 - Çokgen çizimi (Polygon2D), çizgi çizimi (Line2D) ve çokgen çarpışma şekilleri (CollisionPolygon2D): içbükey araziler otomatik olarak dışbükey parçalara bölünür
 - Materyaller ve shader'lar: Godot'daki `ShaderMaterial` gibi özel WGSL shader'lar (vuruş parlaması, dış çizgi, çözülme, dalga...) ve `CanvasItemMaterial` gibi karışım (Add, Sub, Mul) ve ışık modları (Unshaded) — `shaders` örneği

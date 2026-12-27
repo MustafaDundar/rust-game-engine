@@ -127,6 +127,7 @@ fn every_property_can_be_set_and_taken_away() {
                         "7.5"
                     }
                 }
+                Property3DKind::Int { .. } => "5",
                 Property3DKind::Vec3 { .. } => "(1, -2.5, 3)",
                 Property3DKind::Quat => "(0, 0.6, 0, 0.8)",
                 Property3DKind::Enum(names) => &format!("\"{}\"", names[1]),
@@ -506,11 +507,11 @@ fn versions_of_files() {
     assert_eq!(scene.root().desc().format, Some(9));
 
     for text in [
-        "(format: 8, name: \"A\")",
-        "(format: 8, name: \"A\", gravity: 1)",
+        "(format: 9, name: \"A\")",
+        "(format: 9, name: \"A\", gravity: 1)",
     ] {
         let error = from_text(text).err().expect("it is newer");
-        let says = "this scene has format 8; this version of RGE reads up to 7";
+        let says = "this scene has format 9; this version of RGE reads up to 8";
         assert!(error.contains(says), "{error}");
     }
 }

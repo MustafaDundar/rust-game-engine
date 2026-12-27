@@ -1624,6 +1624,27 @@ const TYPES: &[NodeTypeInfo] = &[
     ),
     info(
         "3D",
+        "StaticBody3D",
+        "A floor or a wall that stops other 3D bodies",
+        "",
+        &[VISIBILITY_3D, NODE],
+    ),
+    info(
+        "3D",
+        "RigidBody3D",
+        "A 3D body that falls, rolls and is pushed",
+        "",
+        &[VISIBILITY_3D, NODE],
+    ),
+    info(
+        "3D",
+        "CharacterBody3D",
+        "A 3D body that a script moves: a player, an enemy",
+        "",
+        &[VISIBILITY_3D, NODE],
+    ),
+    info(
+        "3D",
         "WorldEnvironment",
         "The background of the 3D world and the light from all sides",
         "",

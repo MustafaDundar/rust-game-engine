@@ -96,6 +96,7 @@ pub struct SceneTree {
     pub(crate) transforms: Transforms,
     pub(crate) transforms_3d: Transforms3D,
     pub(crate) space: RefCell<Space2D>,
+    pub(crate) space_3d: RefCell<crate::space_3d::Space3D>,
     connections: Connections,
     signal_queue: VecDeque<PendingCall>,
     /// Connections from `Node::with_connection`, resolved at the end of `add_child`.
@@ -200,6 +201,9 @@ pub struct SceneTree {
     modal: Option<NodeId>,
     /// Gravity, damping and solver settings for rigid bodies.
     pub(crate) physics: crate::PhysicsSettings,
+    pub(crate) physics_3d: crate::PhysicsSettings3D,
+    pub(crate) kept_3d: crate::rigid_3d::Kept3D,
+    pub(crate) motions_3d: crate::character_3d::Motions3D,
     /// Contact impulses from the last step, to warm-start the solver.
     #[allow(clippy::type_complexity)]
     pub(crate) rigid_cache: HashMap<((NodeId, u32), (NodeId, u32), u32), (f32, f32)>,
@@ -287,6 +291,7 @@ impl SceneTree {
             transforms: Transforms::default(),
             transforms_3d: Transforms3D::default(),
             space: RefCell::default(),
+            space_3d: RefCell::default(),
             connections: Connections::default(),
             signal_queue: VecDeque::new(),
             pending_connections: Vec::new(),
@@ -345,6 +350,9 @@ impl SceneTree {
             focused: None,
             modal: None,
             physics: crate::PhysicsSettings::default(),
+            physics_3d: crate::PhysicsSettings3D::default(),
+            kept_3d: Default::default(),
+            motions_3d: Default::default(),
             rigid_cache: HashMap::new(),
             last_camera: None,
             time: 0.0,
@@ -392,6 +400,7 @@ impl SceneTree {
     pub fn node_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
         self.remember_active(id);
         // The caller may change the kind, the groups, the name or the place.
+        self.note_space_3d(id);
         self.touch(id, LISTS | NAMES | TRANSFORMS | SPACE);
         self.untouched_mut(id)
     }
@@ -597,6 +606,7 @@ impl SceneTree {
             self.make_room();
         }
         self.order.insert(id.index, after.index);
+        self.note_space_3d(id);
         self.touch(id, LISTS | SPACE);
     }
 
@@ -609,6 +619,7 @@ impl SceneTree {
 
     /// Takes a node out of the tree order and the lists.
     fn take_out(&mut self, id: NodeId) {
+        self.note_space_3d(id);
         self.order.remove(id.index);
         self.lists.get_mut().forget(id.index);
         self.names.get_mut().forget(id.index);
@@ -823,6 +834,7 @@ impl SceneTree {
         for n in self.subtree(id) {
             if let Some(d) = self.untouched_mut(n) {
                 d.queued_for_free = true;
+                self.note_space_3d(n);
             }
         }
         self.free_queue.push(id);
@@ -1417,6 +1429,7 @@ impl SceneTree {
         self.flush_ready();
         self.update_transforms();
         self.measure_body_motion(delta);
+        self.measure_body_motion_3d(delta);
         // Touch controls press their actions before the first physics tick of
         // the frame, so `physics_process` sees them without a frame of delay.
         if !self.touch_controls_done {
@@ -1434,6 +1447,7 @@ impl SceneTree {
         self.update_path_follows();
         self.update_transforms();
         self.step_rigid_bodies(delta);
+        self.step_rigid_bodies_3d(delta);
         self.update_transforms();
         self.detect_overlaps();
         self.flush_signals();
