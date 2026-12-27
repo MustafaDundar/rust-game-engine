@@ -39,6 +39,8 @@ mod draw2d;
 mod environment;
 pub mod fs;
 mod geometry;
+#[cfg(feature = "gltf")]
+mod gltf;
 mod input;
 mod item_list;
 mod item_rect;
@@ -136,6 +138,8 @@ pub use glam::{
     Affine2, Affine3, Affine3A, EulerRot, IVec2, Mat4, Quat, Vec2, Vec3, Vec4, ivec2, vec2, vec3,
     vec4,
 };
+#[cfg(feature = "gltf")]
+pub use gltf::{Gltf, GltfError};
 pub use input::{
     AxisDirection, GamepadAxis, GamepadButton, Input, InputEvent, Key, MouseButton, TextEvent,
 };
@@ -147,8 +151,8 @@ pub use material::{
     ShaderUniform, ShaderValue, UniformType,
 };
 pub use material_3d::{
-    CullMode3D, Material3DId, Materials3D, ShadingMode, StandardMaterial3D, TextureFilter3D,
-    Transparency,
+    CullMode3D, EmissionOperator, Material3DId, Materials3D, ShadingMode, StandardMaterial3D,
+    TextureChannel, TextureFilter3D, Transparency,
 };
 pub use math::{Color, Rect2, Transform2D};
 pub use mesh::{
@@ -216,14 +220,16 @@ pub mod prelude {
         ArrayMesh, BackgroundMode, BlendSpace1D, BlendSpace2D, BlendTree, BoxMesh, Camera,
         Camera3D, CameraView3D, CapsuleMesh, Color, ConfigFile, ContentScale, Ctx, CullMode,
         CullMode3D, Curve2D, CylinderMesh, DirectionalLight3D, DirectionalShadowMode, Ease,
-        Environment, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign, IVec2, Input,
-        KeepAspect, Key, LineCap, LineJoint, LoopMode, Mat4, Material3DId, Mesh, MeshId,
+        EmissionOperator, Environment, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign, IVec2,
+        Input, KeepAspect, Key, LineCap, LineJoint, LoopMode, Mat4, Material3DId, Mesh, MeshId,
         MeshInstance3D, MeshSurface, MouseButton, Msaa, Node, NodeId, NodeKind, OmniLight3D,
         OneShot, OneShotRequest, PlaneMesh, PlaneOrientation, Projection, Quat, RayHit, RayQuery,
         Rect2, ScaleMode, SceneTree, Script, ShadingMode, ShadowCasting, Shape2D, SoundId,
         SphereMesh, SpotLight3D, StandardMaterial3D, StateMachine, StateMachineTransition,
-        StretchAspect, StretchMode, TextureFilter3D, TextureId, ToneMapper, TouchPhase,
-        TouchVisibility, Trans, Transform2D, Transform3D, Transparency, Variant, Vec2, Vec3, Vec4,
-        ivec2, synth, vec2, vec3, vec4,
+        StretchAspect, StretchMode, TextureChannel, TextureFilter3D, TextureId, ToneMapper,
+        TouchPhase, TouchVisibility, Trans, Transform2D, Transform3D, Transparency, Variant, Vec2,
+        Vec3, Vec4, ivec2, synth, vec2, vec3, vec4,
     };
+    #[cfg(feature = "gltf")]
+    pub use crate::{Gltf, GltfError};
 }

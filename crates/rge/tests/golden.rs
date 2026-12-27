@@ -269,6 +269,42 @@ const SHADOWS_3D: Golden = still(&scenes_3d::SCENES[7]);
 
 const NORMAL_MAPS_3D: Golden = still(&scenes_3d::SCENES[8]);
 
+const MATERIAL_MAPS_3D: Golden = still(&scenes_3d::SCENES[9]);
+
+#[test]
+fn material_maps_3d() {
+    check(&MATERIAL_MAPS_3D);
+}
+
+/// Small rounding differences at a caster edge should leave room for
+/// other differences between the browser and the software driver.
+#[test]
+fn material_map_shadow_edges() {
+    let (mut list, textures) = play(&MATERIAL_MAPS_3D);
+    let Some((_guard, mut renderer)) = renderer(MATERIAL_MAPS_3D.size) else {
+        return;
+    };
+    let views = list.scene_3d.as_ref().unwrap().shadow_views.clone();
+    assert!(!views.is_empty());
+    let expected = renderer.render_to_image(&list, textures).unwrap();
+    assert!(renderer.shadow_passes_3d() > 0);
+    for (x, y) in [(1., 0.), (0., 1.), (1., 1.), (1., -1.)] {
+        for shift in [-0.0625, 0.0625] {
+            let scene = list.scene_3d.as_mut().unwrap();
+            scene.shadow_views.clone_from(&views);
+            for v in &mut scene.shadow_views {
+                v.view.w_axis += vec3(x, y, 0.).extend(0.) * (v.texel * shift);
+            }
+            let image = renderer.render_to_image(&list, Vec::new()).unwrap();
+            let diff = compare(&image, &expected);
+            assert!(
+                diff.share < 0.001 && diff.in_square < 8,
+                "{x} {y} {shift}: {diff}"
+            );
+        }
+    }
+}
+
 #[test]
 fn normal_maps_3d() {
     check(&NORMAL_MAPS_3D);
@@ -585,7 +621,7 @@ fn small_changes_are_noticed() {
         let scene = list.scene_3d.as_mut().expect("has a Camera3D");
         scene.sun.as_mut().expect("has a sun")
     }
-    let changes: [(&Golden, &str, Change); 39] = [
+    let changes: [(&Golden, &str, Change); 40] = [
         (&UI, "text one pixel to the right", |list| {
             for i in &mut list.items {
                 // Glyphs: textured quads of the font atlas.
@@ -821,6 +857,14 @@ fn small_changes_are_noticed() {
                 for (version, m) in world.materials.values_mut() {
                     *version += 1;
                     m.emission_enabled = false;
+                }
+            });
+        }),
+        (&MATERIAL_MAPS_3D, "no metal map", |list| {
+            world(list, |world, _| {
+                for (version, m) in world.materials.values_mut() {
+                    *version += 1;
+                    m.metallic_texture = rge::TextureId::WHITE;
                 }
             });
         }),

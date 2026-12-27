@@ -52,7 +52,10 @@ impl<T> Pending<T> {
 
 const MESH_WGSL: &str = concat!(
     include_str!("tonemap.wgsl"),
+    include_str!("material.wgsl"),
     include_str!("mesh.wgsl"),
+    include_str!("factors.wgsl"),
+    include_str!("solid.wgsl"),
     include_str!("flat.wgsl"),
     include_str!("plain.wgsl")
 );
@@ -173,6 +176,7 @@ struct Look {
     way: Way3D,
     culled: Option<wgpu::Face>,
     is_transparent: bool,
+    scissor: bool,
 }
 
 impl Look {
@@ -197,6 +201,7 @@ impl Look {
                 material.map(|m| m.cull_mode).unwrap_or_default(),
                 batch.mirrored,
             ),
+            scissor: material.is_some_and(|m| m.transparency == Transparency::AlphaScissor),
             is_transparent: material.is_some_and(|m| m.transparency == Transparency::Alpha),
         }
     }
@@ -205,13 +210,14 @@ impl Look {
 /// The part of the renderer that is the same for all 3D scenes.
 pub(crate) struct Pipelines3D {
     module: wgpu::ShaderModule,
+    scissor: Option<wgpu::ShaderModule>,
     material_layout: wgpu::BindGroupLayout,
     mesh_layout: wgpu::PipelineLayout,
     background_layout: wgpu::PipelineLayout,
     /// Of the group with the light of a scene.
     light_layout: wgpu::BindGroupLayout,
     tonemap_layout: wgpu::PipelineLayout,
-    /// All are made when they are first needed. There are at most six for the
+    /// All are made when they are first needed. There are at most nine for the
     /// meshes of each way.
     tonemap: Option<wgpu::RenderPipeline>,
     backgrounds: Vec<(Way3D, wgpu::RenderPipeline)>,
@@ -304,6 +310,7 @@ impl Pipelines3D {
         );
         Self {
             module,
+            scissor: None,
             material_layout,
             mesh_layout,
             background_layout,
@@ -425,6 +432,13 @@ impl Pipelines3D {
         }
         .make(device)
     }
+}
+
+fn scissor_shader(device: &wgpu::Device, shadows: bool) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rge alpha scissor"),
+        source: wgpu::ShaderSource::Wgsl(normal_shader::shader(shadows, false, false, true).into()),
+    })
 }
 
 /// All that is drawn, the opaque ones first.
@@ -549,14 +563,21 @@ impl Renderer {
             if pipelines.get(look).is_some() {
                 continue;
             }
-            let make = |device: &_| {
+            let make = |device: &wgpu::Device| {
+                let module = if look.scissor {
+                    pipelines
+                        .scissor
+                        .get_or_insert_with(|| scissor_shader(device, false))
+                } else {
+                    &pipelines.module
+                };
                 Pipelines3D::make(
                     device,
                     look,
                     target,
                     samples,
                     &pipelines.mesh_layout,
-                    &pipelines.module,
+                    module,
                 )
             };
             let (made, error) = self.catching(make);
@@ -634,8 +655,8 @@ impl Renderer {
             errors.extend(canvas.write_places(&self.device, &self.queue, world, most));
         }
         self.prepare_shadows(&mut pipelines, &mut canvas, scene, &mut errors);
-        if canvas.has_normals {
-            pipelines.prepare_normals(self, &mut canvas, scene, way);
+        if canvas.has_maps {
+            pipelines.prepare_maps(self, &mut canvas, scene, way);
         }
         let frame = Frame3D::new(scene, time, way);
         // Leave the unused lamps on the GPU alone.
@@ -707,15 +728,13 @@ impl Renderer {
             let new = Some((batch.material, batch.mirrored));
             if look != new {
                 let of = Look::of(&scene.world, batch, made.way);
-                let mapped = canvas
-                    .normals
-                    .get(&scene.world, batch, scene.unshaded)
-                    .and_then(|group| {
-                        pipelines
-                            .normals
-                            .get(of, shadows.is_some())
-                            .map(|p| (p, group))
-                    });
+                let mapped = if canvas.has_maps && !scene.unshaded {
+                    canvas.normals.get(&scene.world, batch, |kind| {
+                        pipelines.normals.get(of, shadows.is_some(), kind)
+                    })
+                } else {
+                    None
+                };
                 let pipeline = mapped
                     .map(|(p, _)| p)
                     .or_else(|| shadows.as_ref().and_then(|r| r.get(of)))
@@ -1292,6 +1311,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_shared_pictures_need_two_sets_of_levels() {
+        let Some((_guard, mut renderer)) = renderer() else {
+            return;
+        };
+        let mut pipelines = Vec::new();
+        let mut tree = SceneTree::new();
+        let id = tree.textures.create_rgba(2, 1, vec![255; 8], false);
+        let upload = tree.textures.take_pending().pop().unwrap();
+        for emission in [true, false] {
+            renderer.upload_texture(&upload);
+            for _ in 0..2 {
+                renderer.ensure_levels(&mut pipelines, id, emission);
+                assert!(renderer.canvas.emission_levels.is_empty());
+                assert_eq!(renderer.canvas.textures[&id].texture.mip_level_count(), 2);
+            }
+            renderer.ensure_levels(&mut pipelines, id, !emission);
+            let extra = &renderer.canvas.emission_levels[&id];
+            assert_ne!(extra, &renderer.canvas.textures[&id].texture);
+            assert_eq!(extra.mip_level_count(), 2);
+        }
+    }
+
     /// Then a texture stays as it is, and 3D goes on.
     #[test]
     fn a_gpu_may_refuse_mipmaps() {
@@ -1300,7 +1342,9 @@ mod tests {
         };
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let mut make = |source: &str| {
-            let made = renderer.make_mip_pipeline(format, source).is_some();
+            let made = renderer
+                .make_mip_pipeline(format, source, "fs_level")
+                .is_some();
             (made, renderer.take_errors())
         };
         assert_eq!(make(mips::MIPS_WGSL), (true, Vec::new()));

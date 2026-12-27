@@ -7,6 +7,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use rge::rge_core::scene_file::is_model;
 use rge::rge_core::{FileWatcher, TextEvent, fs};
 use rge::{Ctx, Key, Node, NodeId, Rect2, SceneTree, Script, Variant, Vec2};
 
@@ -960,6 +961,13 @@ impl Editor {
             Some(d.base_dir().join(node.desc().instance.as_ref()?))
         });
         if let Some(path) = path {
+            if is_model(&path) {
+                let name = file_name(&path);
+                self.fail(format!(
+                    "{name} is a 3D model: change it in the program it is from"
+                ));
+                return;
+            }
             self.open_file(ctx, &fs::normalize(path));
         }
     }

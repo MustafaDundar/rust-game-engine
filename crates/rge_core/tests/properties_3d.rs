@@ -441,3 +441,29 @@ fn normal_map_properties_have_godot_defaults_and_range() {
     assert_eq!(default.normal_scale, 1.0);
     assert_eq!(default.normal_texture, TextureId::WHITE);
 }
+
+#[test]
+fn material_textures_have_godot_defaults_and_channels() {
+    let material = resource_type_3d("StandardMaterial3D").unwrap();
+    for (name, section, default) in [
+        ("metallic_texture", "Metallic", ""),
+        ("metallic_texture_channel", "Metallic", "\"red\""),
+        ("roughness_texture", "Roughness", ""),
+        ("roughness_texture_channel", "Roughness", "\"red\""),
+        ("emission_operator", "Emission", "\"add\""),
+        ("emission_texture", "Emission", ""),
+        ("alpha_scissor_threshold", "Transparency", "0.5"),
+    ] {
+        let property = material.property(name).unwrap();
+        assert_eq!(
+            (property.section, property.default, property.since),
+            (section, default, 7),
+            "{name}"
+        );
+    }
+    let channel = material.property("roughness_texture_channel").unwrap();
+    assert_eq!(
+        channel.kind,
+        Property3DKind::Enum(&["red", "green", "blue", "alpha", "grayscale"])
+    );
+}

@@ -1106,7 +1106,7 @@ fn scenes_do_not_go_into_each_other() {
     let mut w = Window::open("inside", Some(&path));
     w.button("Add");
     w.answer(1);
-    assert_eq!(w.dialog().unwrap(), "Add a scene as a node");
+    assert_eq!(w.dialog().unwrap(), "Add a scene or 3D model as a node");
     w.type_text("sub/outer.ron");
     w.key(Key::Enter);
     assert_eq!(w.dialog(), None);

@@ -7,8 +7,9 @@ use std::ops::Range;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Vec3};
 use rge_core::{
-    Batch3D, Batches3D, Color, Material3DId, MeshId, RenderInstance3D, RenderWorld3D, ShadingMode,
-    StandardMaterial3D, SurfaceData, TextureFilter3D, TextureId, Transparency,
+    Batch3D, Batches3D, Color, EmissionOperator, Material3DId, MeshId, RenderInstance3D,
+    RenderWorld3D, ShadingMode, StandardMaterial3D, SurfaceData, TextureFilter3D, TextureId,
+    Transparency,
 };
 use wgpu::util::DeviceExt;
 
@@ -119,7 +120,12 @@ impl MaterialBlock {
         let flags = u32::from(is_unshaded)
             | u32::from(m.vertex_color_use_as_albedo) << 1
             | u32::from(is_transparent) << 2
-            | u32::from(is_crisp) << 3;
+            | u32::from(is_crisp) << 3
+            | u32::from(m.metallic_texture != TextureId::WHITE) << 4
+            | u32::from(m.roughness_texture != TextureId::WHITE) << 5
+            | u32::from(m.metallic_texture == m.roughness_texture) << 6
+            | u32::from(m.emission_enabled && m.emission_texture != TextureId::WHITE) << 7
+            | u32::from(m.emission_operator == EmissionOperator::Multiply) << 8;
         // What is multiplied with it stays finite, and so do linear numbers.
         let color = |v: f32| match v.is_finite() {
             true => v.clamp(0.0, 1e4),
@@ -136,7 +142,7 @@ impl MaterialBlock {
             let c = m.emission;
             let [r, g, b, _] = Color::rgb(color(c.r), color(c.g), color(c.b)).to_linear();
             let energy = finite(m.emission_energy_multiplier, 0.0).clamp(0.0, 1e9);
-            (Vec3::new(r, g, b) * energy).extend(0.0).to_array()
+            (Vec3::new(r, g, b) * energy).extend(energy).to_array()
         } else {
             [0.0; 4]
         };
@@ -148,7 +154,12 @@ impl MaterialBlock {
                 finite(offset.x, 0.0),
                 finite(offset.y, 0.0),
             ],
-            flags: [flags, 0, 0, 0],
+            flags: [
+                flags,
+                m.metallic_texture_channel as u32,
+                m.roughness_texture_channel as u32,
+                finite(m.alpha_scissor_threshold, 0.5).to_bits(),
+            ],
             surface: [
                 metallic,
                 0.16 * specular * specular,
@@ -191,7 +202,7 @@ struct GpuMaterial {
     block: wgpu::Buffer,
     /// The texture and the filter that `group` is made of. Whoever puts another
     /// texture behind the same id gives it another generation.
-    look: (u64, TextureFilter3D),
+    look: (u64, TextureFilter3D, bool),
     group: wgpu::BindGroup,
 }
 
@@ -207,8 +218,8 @@ pub(crate) struct MaterialParts<'a> {
 pub(crate) struct Canvas3D {
     /// The uniforms of the frame.
     pub(super) frame: (wgpu::Buffer, wgpu::BindGroup),
-    pub(crate) normals: super::normals::Maps,
-    pub(super) has_normals: bool,
+    pub(super) normals: super::normals::Maps,
+    pub(super) has_maps: bool,
     pub(super) shadows: Option<Box<super::shadows::Shadows>>,
     pub(super) batches: Batches3D,
     meshes: HashMap<MeshId, GpuMesh>,
@@ -236,7 +247,7 @@ impl Canvas3D {
         Self {
             frame: uniform_block(device, globals, "rge 3D frame", size),
             normals: Default::default(),
-            has_normals: false,
+            has_maps: false,
             shadows: None,
             batches: Batches3D::default(),
             meshes: HashMap::new(),
@@ -259,6 +270,13 @@ impl Canvas3D {
         })
     }
 
+    pub(crate) fn changed(&mut self, id: TextureId) {
+        self.normals.changed(id);
+        if let Some(shadows) = &mut self.shadows {
+            shadows.changed(id);
+        }
+    }
+
     /// Drops what the world no longer has.
     pub fn forget(&mut self, world: &RenderWorld3D) {
         self.meshes.retain(|id, _| world.meshes.contains_key(id));
@@ -277,7 +295,7 @@ impl Canvas3D {
     ) -> Vec<String> {
         let mut errors = Vec::new();
         self.normals.forget(world, parts.textures);
-        self.has_normals = false;
+        self.has_maps = false;
         let batches = std::mem::take(&mut self.batches);
         let mut last = None;
         for batch in super::in_order(&batches) {
@@ -287,7 +305,11 @@ impl Canvas3D {
             }
             last = Some((batch.mesh, batch.material));
             self.upload_mesh(device, world, batch.mesh, &mut errors);
-            self.upload_material(device, queue, world, batch.material, parts);
+            let material = world.materials.get(&batch.material);
+            if let Some((_, m)) = material {
+                self.has_maps |= self.normals.see(m, parts.textures);
+            }
+            self.upload_material(device, queue, material, batch.material, parts);
         }
         self.batches = batches;
         errors
@@ -382,26 +404,32 @@ impl Canvas3D {
         self.meshes.insert(id, GpuMesh { version, surfaces });
     }
 
-    fn upload_material(
+    pub(super) fn upload_material(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        world: &RenderWorld3D,
+        source: Option<&(u64, StandardMaterial3D)>,
         id: Material3DId,
         parts: &MaterialParts<'_>,
     ) {
         let default = (0, StandardMaterial3D::default());
-        let (version, material) = world.materials.get(&id).unwrap_or(&default);
-        self.has_normals |= super::normals::wanted(material);
+        let (version, material) = source.unwrap_or(&default);
         let texture = parts.textures.get(&material.albedo_texture);
         // One that is not there yet is white, as in 2D.
         let texture = texture.unwrap_or_else(|| &parts.textures[&TextureId::WHITE]);
-        let look = (texture.generation, material.texture_filter);
+        let missing = material.emission_enabled
+            && material.emission_texture != TextureId::WHITE
+            && !parts.textures.contains_key(&material.emission_texture);
+        let look = (texture.generation, material.texture_filter, missing);
         let known = self.materials.get(&id);
         if known.is_some_and(|m| m.version == *version && m.look == look) {
             return;
         }
-        let contents = MaterialBlock::new(material);
+        let mut contents = MaterialBlock::new(material);
+        if missing {
+            // Even for Add an unknown texture contributes nothing.
+            contents.flags[0] &= !(1 << 7);
+        }
         let block = match self.materials.remove(&id) {
             Some(m) if m.look == look => {
                 queue.write_buffer(&m.block, 0, bytemuck::bytes_of(&contents));
@@ -495,6 +523,46 @@ mod tests {
         let [r, g, b, _] = MaterialBlock::new(&m).emission;
         assert_eq!([r, b], [0.0, 2.0]);
         assert!((g - 0.428082).abs() < 1e-5);
+    }
+
+    #[test]
+    fn map_channels_and_cutoff_reach_the_shader() {
+        use rge_core::TextureChannel::*;
+        let mut m = StandardMaterial3D {
+            metallic_texture: TextureId(7),
+            roughness_texture: TextureId(7),
+            transparency: Transparency::AlphaScissor,
+            alpha_scissor_threshold: 0.37,
+            ..Default::default()
+        };
+        for (i, channel) in [Red, Green, Blue, Alpha, Grayscale].into_iter().enumerate() {
+            m.metallic_texture_channel = channel;
+            m.roughness_texture_channel = Green;
+            let [flags, metal, rough, threshold] = MaterialBlock::new(&m).flags;
+            assert_eq!((metal, rough), (i as u32, 1));
+            assert_eq!(flags & 0x74, 0x70);
+            assert_eq!(f32::from_bits(threshold), 0.37);
+        }
+        m.alpha_scissor_threshold = f32::NAN;
+        assert_eq!(f32::from_bits(MaterialBlock::new(&m).flags[3]), 0.5);
+    }
+
+    #[test]
+    fn emission_maps_need_light_and_a_picture() {
+        let mut m = StandardMaterial3D {
+            emission_texture: TextureId(2),
+            emission_energy_multiplier: 3.0,
+            ..Default::default()
+        };
+        let mode = |m: &StandardMaterial3D| MaterialBlock::new(m).flags[0] & 0x180;
+        assert_eq!(mode(&m), 0);
+        m.emission_enabled = true;
+        assert_eq!(mode(&m), 0x80);
+        assert_eq!(MaterialBlock::new(&m).emission, [0.0, 0.0, 0.0, 3.0]);
+        m.emission_operator = EmissionOperator::Multiply;
+        assert_eq!(mode(&m), 0x180);
+        m.emission_texture = TextureId::WHITE;
+        assert_eq!(mode(&m) & 0x80, 0);
     }
 
     /// As `mesh.wgsl` and the vertex formats have it.

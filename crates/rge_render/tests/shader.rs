@@ -3,7 +3,10 @@
 /// As the renderer puts them together.
 const MESH: &str = concat!(
     include_str!("../src/scene3d/tonemap.wgsl"),
+    include_str!("../src/scene3d/material.wgsl"),
     include_str!("../src/scene3d/mesh.wgsl"),
+    include_str!("../src/scene3d/factors.wgsl"),
+    include_str!("../src/scene3d/solid.wgsl"),
     include_str!("../src/scene3d/flat.wgsl"),
     include_str!("../src/scene3d/shadows.wgsl")
 );
@@ -16,7 +19,10 @@ fn own_shaders_are_valid() {
         include_str!("../src/scene3d/cast.wgsl"),
         concat!(
             include_str!("../src/scene3d/tonemap.wgsl"),
+            include_str!("../src/scene3d/material.wgsl"),
             include_str!("../src/scene3d/mesh.wgsl"),
+            include_str!("../src/scene3d/factors.wgsl"),
+            include_str!("../src/scene3d/solid.wgsl"),
             include_str!("../src/scene3d/flat.wgsl"),
             include_str!("../src/scene3d/plain.wgsl")
         ),
@@ -107,11 +113,32 @@ fn normal_maps_on_webgl2() {
     };
     for source in [
         normal_shader::LEVELS.to_owned(),
-        normal_shader::shader(false),
-        normal_shader::shader(true),
+        concat!(
+            include_str!("../src/scene3d/cast.wgsl"),
+            include_str!("../src/scene3d/material.wgsl"),
+            include_str!("../src/scene3d/scissor.wgsl"),
+            include_str!("../src/scene3d/cast_mask.wgsl")
+        )
+        .to_owned(),
+        normal_shader::shader(false, true, false, false),
+        normal_shader::shader(true, true, false, false),
+        normal_shader::shader(false, false, true, true),
+        normal_shader::shader(true, true, true, true),
+        normal_shader::shader(true, false, false, true),
     ] {
         rge_render::validate_wgsl(&source).unwrap_or_else(|e| panic!("{e}"));
         let module = naga::front::wgsl::parse_str(&source).unwrap();
+        let resources = module
+            .global_variables
+            .iter()
+            .filter(|(_, v)| {
+                matches!(
+                    module.types[v.ty].inner,
+                    naga::TypeInner::Image { .. } | naga::TypeInner::Sampler { .. }
+                )
+            })
+            .count();
+        assert!(resources <= 16, "{resources}");
         let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
             .validate(&module)
             .unwrap();

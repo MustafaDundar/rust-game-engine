@@ -36,6 +36,30 @@ pub enum Transparency {
     /// farthest first: whole surfaces are sorted, by the middle of their box, so
     /// two that go through each other may look wrong.
     Alpha,
+    /// What has less alpha than `alpha_scissor_threshold` is a hole, and the rest
+    /// is solid: for leaves, fences and hair. It needs no sorting and throws
+    /// shadows.
+    AlphaScissor,
+}
+
+/// The part of a picture that has a number, such as how rough a surface is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextureChannel {
+    #[default]
+    Red,
+    Green,
+    Blue,
+    Alpha,
+    /// The mean of red, green and blue.
+    Grayscale,
+}
+
+/// What `emission_texture` does with `emission`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EmissionOperator {
+    #[default]
+    Add,
+    Multiply,
 }
 
 /// Which side of a triangle is not drawn. (`CullMode` is that of 2D shadows.)
@@ -95,15 +119,26 @@ pub struct StandardMaterial3D {
     /// 0 for wood, stone or plastic, 1 for metal: it has no color but that of
     /// what it reflects.
     pub metallic: f32,
+    /// Multiplied with `metallic`, from one channel of the picture. Its bytes are
+    /// plain numbers, also in a picture that was loaded as colors.
+    pub metallic_texture: TextureId,
+    pub metallic_texture_channel: TextureChannel,
     /// How much a surface that is no metal reflects. 0.5 is right for most.
     pub metallic_specular: f32,
     /// 0 is a mirror for lights, 1 is dull.
     pub roughness: f32,
+    /// Multiplied with `roughness`, like `metallic_texture`. Both may be the same
+    /// picture with different channels.
+    pub roughness_texture: TextureId,
+    pub roughness_texture_channel: TextureChannel,
     /// Whether `emission` counts.
     pub emission_enabled: bool,
     /// Light that the surface gives by itself. It lights nothing else.
     pub emission: Color,
     pub emission_energy_multiplier: f32,
+    pub emission_operator: EmissionOperator,
+    /// Which places give light, and in which color. [`TextureId::WHITE`] is none.
+    pub emission_texture: TextureId,
     /// Whether `normal_texture` counts.
     pub normal_enabled: bool,
     /// How strong its bumps are: 0 is flat, and less than 0 turns them inside out.
@@ -115,6 +150,8 @@ pub struct StandardMaterial3D {
     pub normal_texture: TextureId,
     pub shading_mode: ShadingMode,
     pub transparency: Transparency,
+    /// For [`Transparency::AlphaScissor`].
+    pub alpha_scissor_threshold: f32,
     pub cull_mode: CullMode3D,
     /// Only this decides in 3D: whether the texture is `pixelated` counts in 2D.
     pub texture_filter: TextureFilter3D,
@@ -132,16 +169,23 @@ impl Default for StandardMaterial3D {
             albedo_color: Color::WHITE,
             albedo_texture: TextureId::WHITE,
             metallic: 0.0,
+            metallic_texture: TextureId::WHITE,
+            metallic_texture_channel: TextureChannel::Red,
             metallic_specular: 0.5,
             roughness: 1.0,
+            roughness_texture: TextureId::WHITE,
+            roughness_texture_channel: TextureChannel::Red,
             emission_enabled: false,
             emission: Color::BLACK,
             emission_energy_multiplier: 1.0,
+            emission_operator: EmissionOperator::Add,
+            emission_texture: TextureId::WHITE,
             normal_enabled: false,
             normal_scale: 1.0,
             normal_texture: TextureId::WHITE,
             shading_mode: ShadingMode::PerPixel,
             transparency: Transparency::Disabled,
+            alpha_scissor_threshold: 0.5,
             cull_mode: CullMode3D::Back,
             texture_filter: TextureFilter3D::LinearWithMipmaps,
             uv1_scale: Vec3::ONE,

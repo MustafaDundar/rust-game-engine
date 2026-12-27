@@ -143,6 +143,9 @@ pub struct SceneTree {
     /// The meshes and 3D materials that instances of the same file share.
     #[cfg(feature = "scene")]
     pub(crate) resources_of_files: crate::resources_of_files::MadeOfFiles,
+    /// The meshes, materials and textures that instances of the same glTF share.
+    #[cfg(feature = "gltf")]
+    pub(crate) gltf_resources: crate::gltf::GltfCache,
     /// Themes for controls (see [`crate::Theme`]).
     pub themes: crate::Themes,
     /// The navigation map built from `NavigationRegion2D` nodes.
@@ -307,6 +310,8 @@ impl SceneTree {
             drawn_3d: Default::default(),
             #[cfg(feature = "scene")]
             resources_of_files: Default::default(),
+            #[cfg(feature = "gltf")]
+            gltf_resources: Default::default(),
             themes: crate::Themes::default(),
             navigation: crate::NavigationServer::default(),
             default_theme: None,

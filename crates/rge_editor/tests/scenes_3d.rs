@@ -506,11 +506,11 @@ fn versions_of_files() {
     assert_eq!(scene.root().desc().format, Some(9));
 
     for text in [
-        "(format: 7, name: \"A\")",
-        "(format: 7, name: \"A\", gravity: 1)",
+        "(format: 8, name: \"A\")",
+        "(format: 8, name: \"A\", gravity: 1)",
     ] {
         let error = from_text(text).err().expect("it is newer");
-        let says = "this scene has format 7; this version of RGE reads up to 6";
+        let says = "this scene has format 8; this version of RGE reads up to 7";
         assert!(error.contains(says), "{error}");
     }
 }

@@ -104,6 +104,9 @@ pub struct Dialog {
     search: String,
 }
 
+/// The files that a node can instance.
+pub(crate) const SCENES: &[&str] = &["ron", "glb", "gltf"];
+
 /// What a dialog consists of.
 struct Plan {
     title: String,
@@ -133,6 +136,7 @@ impl Purpose {
     fn extensions(&self) -> &'static [&'static str] {
         match self {
             Purpose::Property { extensions, .. } => extensions,
+            Purpose::Instance => SCENES,
             _ => &["ron"],
         }
     }
@@ -539,7 +543,7 @@ impl Editor {
                 let (title, action) = match purpose {
                     Purpose::Open => ("Open a scene", "Open"),
                     Purpose::SaveAs(_) => ("Save the scene as", "Save"),
-                    Purpose::Instance => ("Add a scene as a node", "Add"),
+                    Purpose::Instance => ("Add a scene or 3D model as a node", "Add"),
                     Purpose::Property { .. } => ("Choose a file", "Choose"),
                 };
                 let mut plan = Plan::new(title, "", &[action, "Cancel"]);
