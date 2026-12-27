@@ -35,7 +35,7 @@ struct Material {
     // x: bit 0: unshaded; bit 1: vertex colors count; bit 2: alpha counts;
     // bit 3: crisp pixels.
     flags: vec4<u32>,
-    // Metallic, reflectance of a non-metal seen head on, roughness.
+    // Metallic, reflectance of a non-metal seen head on, roughness, normal scale.
     surface: vec4<f32>,
     emission: vec4<f32>,
 };
@@ -57,20 +57,6 @@ struct Vertex {
     @location(6) row_z: vec4<f32>,
 };
 
-// A pixel with several samples is drawn even where a triangle covers only its
-// corner. In its middle there would be numbers from beyond the triangle, such as
-// colors that no vertex has: `centroid` is a place that is covered.
-struct VsOut {
-    @builtin(position) clip: vec4<f32>,
-    // World position fits beside the normal (z) and the covered UV (xy).
-    // Another location makes meshes of many triangles slower.
-    @location(0) @interpolate(perspective, centroid) normal_z: vec4<f32>,
-    // In the middle of the pixel.
-    @location(1) uv: vec2<f32>,
-    @location(2) @interpolate(perspective, centroid) color: vec4<f32>,
-    @location(3) @interpolate(perspective, centroid) inside: vec4<f32>,
-};
-
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));
 }
@@ -88,6 +74,10 @@ fn finish(light: vec3<f32>, alpha: f32) -> vec4<f32> {
     return vec4(seen, a);
 }
 
+fn largest(v: vec3<f32>) -> f32 {
+    return max(max(abs(v.x), abs(v.y)), abs(v.z));
+}
+
 @vertex
 fn vs_mesh(v: Vertex) -> VsOut {
     let p = vec4(v.position, 1.0);
@@ -95,19 +85,20 @@ fn vs_mesh(v: Vertex) -> VsOut {
     // Normals stay at right angles to their surface also where the scale is not
     // the same in all directions: with the cofactors of the matrix, which need
     // no division, so that a scale of 0 works.
-    let x = vec3(v.row_x.x, v.row_y.x, v.row_z.x);
-    let y = vec3(v.row_x.y, v.row_y.y, v.row_z.y);
-    let z = vec3(v.row_x.z, v.row_y.z, v.row_z.z);
+    var x = vec3(v.row_x.x, v.row_y.x, v.row_z.x);
+    var y = vec3(v.row_x.y, v.row_y.y, v.row_z.y);
+    var z = vec3(v.row_x.z, v.row_y.z, v.row_z.z);
+    if MAPPED {
+        // Keep the cofactors in range even for a very large or tiny mesh.
+        let extent = max(max(largest(x), largest(y)), max(largest(z), 1e-37));
+        x /= extent;
+        y /= extent;
+        z /= extent;
+    }
     let x_y = cross(x, y);
     let normal = cross(y, z) * v.normal.x + cross(z, x) * v.normal.y + x_y * v.normal.z;
 
-    var out: VsOut;
-    out.clip = frame.view_proj * vec4(world, 1.0);
-    out.normal_z = vec4(normal, world.z);
-    out.uv = v.uv * material.uv_scale_offset.xy + material.uv_scale_offset.zw;
-    out.color = vec4(to_linear(v.color.rgb), v.color.a);
-    out.inside = vec4(out.uv, world.xy);
-    return out;
+    return vertex_output(v, world, normal);
 }
 
 // Of length 1. Zero stays zero.
@@ -116,6 +107,7 @@ fn unit(v: vec3<f32>) -> vec3<f32> {
 }
 
 struct Surface {
+    geometric: vec3<f32>,
     normal: vec3<f32>,
     eye: vec3<f32>,
     nv: f32,
@@ -144,7 +136,7 @@ fn reflection(s: Surface, metal: f32) -> vec3<f32> {
 // and the GGX distribution. The color already includes the energy here.
 fn direct(s: Surface, toward: vec3<f32>, light: vec4<f32>, world: vec3<f32>, index: u32) -> vec3<f32> {
     let nl = saturate(dot(s.normal, toward));
-    if nl <= 0.0 {
+    if nl <= 0.0 || (MAPPED && dot(s.geometric, toward) <= 0.0) {
         return vec3(0.0);
     }
     var response = s.diffuse;
@@ -174,7 +166,12 @@ fn direct(s: Surface, toward: vec3<f32>, light: vec4<f32>, world: vec3<f32>, ind
         let fresnel = mix(s.f0, vec3(s.f90), square * square * edge);
         response += fresnel * (factor * light.w);
     }
-    return light.rgb * nl * response * visibility(index, world, s.normal, toward);
+    // As the sun sets, a bump loses its light with the surface below it.
+    var lambert = nl;
+    if MAPPED {
+        lambert = min(nl, 4.0 * dot(s.geometric, toward));
+    }
+    return light.rgb * lambert * response * visibility(index, world, s.geometric, toward);
 }
 
 fn from_lamp(s: Surface, world: vec3<f32>, lamp: Lamp, index: u32) -> vec3<f32> {
@@ -229,12 +226,13 @@ fn fs_mesh(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     // Mirroring flips both the cofactor normal and the winding, so this also
     // lights the visible side of a mirrored instance.
     let n = unit(in.normal_z.xyz);
-    let normal = select(-n, n, is_front);
+    let geometric = select(-n, n, is_front);
+    let normal = normal_at(in, uv, geometric);
     let world = vec3(in.inside.zw, in.normal_z.w);
     let eye = unit(frame.camera.xyz - world * frame.camera.w);
     let metal = material.surface.x;
     let f0 = mix(vec3(material.surface.y), albedo.rgb, metal);
-    let s = Surface(normal, eye, saturate(dot(normal, eye)), albedo.rgb * (1.0 - metal),
+    let s = Surface(geometric, normal, eye, saturate(dot(normal, eye)), albedo.rgb * (1.0 - metal),
         f0, saturate(50.0 * f0.g), material.surface.z);
     var light = frame.ambient.rgb * (s.diffuse + reflection(s, metal));
     light += direct(s, frame.sun_toward.xyz, frame.sun_light, world, 0u);

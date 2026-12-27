@@ -4,6 +4,7 @@
 const MESH: &str = concat!(
     include_str!("../src/scene3d/tonemap.wgsl"),
     include_str!("../src/scene3d/mesh.wgsl"),
+    include_str!("../src/scene3d/flat.wgsl"),
     include_str!("../src/scene3d/shadows.wgsl")
 );
 
@@ -16,6 +17,7 @@ fn own_shaders_are_valid() {
         concat!(
             include_str!("../src/scene3d/tonemap.wgsl"),
             include_str!("../src/scene3d/mesh.wgsl"),
+            include_str!("../src/scene3d/flat.wgsl"),
             include_str!("../src/scene3d/plain.wgsl")
         ),
         concat!(
@@ -87,4 +89,51 @@ fn example_shaders_compile() {
         }
     }
     assert!(count >= 6);
+}
+
+#[path = "../src/scene3d/normal_shader.rs"]
+mod normal_shader;
+
+#[test]
+fn normal_maps_on_webgl2() {
+    use naga::back::glsl;
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+    let options = glsl::Options {
+        version: glsl::Version::Embedded {
+            version: 300,
+            is_webgl: true,
+        },
+        ..Default::default()
+    };
+    for source in [
+        normal_shader::LEVELS.to_owned(),
+        normal_shader::shader(false),
+        normal_shader::shader(true),
+    ] {
+        rge_render::validate_wgsl(&source).unwrap_or_else(|e| panic!("{e}"));
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+            .validate(&module)
+            .unwrap();
+        for entry in &module.entry_points {
+            let pipeline = glsl::PipelineOptions {
+                shader_stage: entry.stage,
+                entry_point: entry.name.clone(),
+                multiview: None,
+            };
+            let mut code = String::new();
+            glsl::Writer::new(
+                &mut code,
+                &module,
+                &info,
+                &options,
+                &pipeline,
+                Default::default(),
+            )
+            .unwrap()
+            .write()
+            .unwrap();
+            assert!(code.starts_with("#version 300 es"));
+        }
+    }
 }

@@ -3314,3 +3314,96 @@ fn shadow_geometry_holds_across_random_scenes() {
         "omni check stayed too far from edge ({min_omni_edge_px} px)"
     );
 }
+
+#[test]
+fn normal_map_changes_reach_render_world() {
+    let mut tree = empty();
+    let mesh = cube(&mut tree);
+    let bump_a = tree
+        .textures
+        .create_linear(1, 1, vec![128, 128, 255, 255], true);
+    let bump_b = tree
+        .textures
+        .create_linear(1, 1, vec![64, 128, 255, 255], true);
+    let mat = tree.materials_3d.add(StandardMaterial3D::default());
+    add(
+        &mut tree,
+        Node::mesh_instance_3d("Mesh", mesh).with_material_override(mat),
+    );
+    let mut last = scene(&mut tree);
+    let mut step = |tree: &mut SceneTree| {
+        let now = scene(tree);
+        let (a, b) = (&last.world, &now.world);
+        let mat_changed = a.materials[&mat].0 != b.materials[&mat].0;
+        let out = (a.revision != b.revision, a.layout != b.layout, mat_changed);
+        let current = b.materials[&mat].1.clone();
+        last = now;
+        (out, current)
+    };
+    assert_eq!(step(&mut tree).0, (false, false, false));
+
+    // Each normal map field bumps revision and material version, not layout.
+    tree.materials_3d.get_mut(mat).unwrap().normal_enabled = true;
+    let (changed, current) = step(&mut tree);
+    assert_eq!(changed, (true, false, true));
+    assert!(current.normal_enabled);
+
+    tree.materials_3d.get_mut(mat).unwrap().normal_scale = -1.5;
+    let (changed, current) = step(&mut tree);
+    assert_eq!(changed, (true, false, true));
+    assert_eq!(current.normal_scale, -1.5);
+
+    tree.materials_3d.get_mut(mat).unwrap().normal_texture = bump_a;
+    let (changed, current) = step(&mut tree);
+    assert_eq!(changed, (true, false, true));
+    assert_eq!(current.normal_texture, bump_a);
+
+    // Odd numbers in normal_scale stay finite-safe in RenderWorld3D and do not
+    // cause spurious revision changes on unchanged frames.
+    for odd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        tree.materials_3d.get_mut(mat).unwrap().normal_scale = odd;
+        assert_eq!(step(&mut tree).0, (true, false, true));
+        assert_eq!(step(&mut tree).0, (false, false, false));
+    }
+    tree.materials_3d.get_mut(mat).unwrap().normal_scale = 1.0;
+    let (changed, base) = step(&mut tree);
+    assert_eq!(changed, (true, false, true));
+
+    // Materials differing only in normal_enabled, normal_scale or normal_texture
+    // are distinct and are not batched together.
+    let other_switch = StandardMaterial3D {
+        normal_enabled: !base.normal_enabled,
+        ..base.clone()
+    };
+    let other_scale = StandardMaterial3D {
+        normal_scale: 2.0,
+        ..base.clone()
+    };
+    let other_tex = StandardMaterial3D {
+        normal_texture: bump_b,
+        ..base.clone()
+    };
+    assert_ne!(base, other_switch);
+    assert_ne!(base, other_scale);
+    assert_ne!(base, other_tex);
+
+    let mut ids = vec![mat];
+    for m in [other_switch, other_scale, other_tex] {
+        let mid = tree.materials_3d.add(m);
+        ids.push(mid);
+        add(
+            &mut tree,
+            Node::mesh_instance_3d("Other", mesh).with_material_override(mid),
+        );
+    }
+    let rendered = scene(&mut tree);
+    let mut batches = Batches3D::default();
+    rendered
+        .world
+        .batches(&rendered.camera.frustum(), &mut batches);
+    assert_eq!(batches.opaque.len(), ids.len());
+    let drawn_mats: Vec<Material3DId> = batches.opaque.iter().map(|b| b.material).collect();
+    for mid in ids {
+        assert!(drawn_mats.contains(&mid), "{drawn_mats:?}");
+    }
+}

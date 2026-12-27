@@ -96,6 +96,13 @@ fn main() {
         scenes::meshes_3d(10_000)
     });
     bench.drawn_scene(
+        "Normal mapped 3D meshes",
+        "10,000",
+        300,
+        renderer.as_mut(),
+        || scenes::normal_maps_3d(10_000),
+    );
+    bench.drawn_scene(
         "3D meshes, camera turns",
         "10,000",
         300,

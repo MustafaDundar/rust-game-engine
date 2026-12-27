@@ -663,3 +663,80 @@ fn materials_keep_their_files() {
     let expected = ROOM.replace("texture\": \"wood.png", "texture\": \"a/wood.png");
     assert_eq!(read(&target), expected);
 }
+
+const NORMAL_ROOM: &str = r##"(
+    format: 6,
+    name: "Room",
+    type: "Node3D",
+    resources: {
+        "wood": {
+            "type": "StandardMaterial3D",
+            "albedo_texture": "wood.png",
+            "normal_enabled": true,
+            "normal_texture": "bump.png",
+        },
+        "same": {
+            "type": "StandardMaterial3D",
+            "albedo_texture": "wood.png",
+            "normal_enabled": true,
+            "normal_texture": "wood.png",
+        },
+        "crate": {"type": "BoxMesh", "material": "#wood"},
+    },
+    children: [
+        (name: "A", type: "MeshInstance3D", properties: {"mesh": "#crate"}),
+        (name: "B", type: "MeshInstance3D", properties: {"material_override": "#same"}),
+        (name: "C", type: "MeshInstance3D", properties: {
+            "material_override": {
+                "type": "StandardMaterial3D",
+                "albedo_texture": "wood.png",
+                "normal_enabled": true,
+                "normal_texture": "wood.png",
+            },
+        }),
+    ],
+)
+"##;
+
+/// Materials with both albedo_texture and normal_texture (distinct or the same
+/// file) keep and rebase both paths on paste and save_as.
+#[test]
+fn materials_keep_both_albedo_and_normal_textures() {
+    let folder = Folder::new("normal_materials");
+    let path = folder.write("a/room.ron", NORMAL_ROOM);
+    let mut a = open(&path).expect("opens");
+    let b = folder.write("b/b.ron", "(name: \"B\", type: \"Node3D\")");
+    let mut b = open(b).expect("opens");
+    for name in ["A", "B", "C"] {
+        let copy = a.copy(&[find(&a, name)]).expect("a text");
+        let (text, notes) = b.pasted(&copy).expect("works");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!text.contains("\"wood.png") && !text.contains("\\\"wood.png"));
+        assert!(!text.contains("\"bump.png") && !text.contains("\\\"bump.png"));
+        let edit = Edit::Add {
+            parent: b.scene().root().uid(),
+            index: 0,
+            text,
+        };
+        b.apply(edit, "Paste", None, 0.0).expect("fits");
+    }
+    let scene = PackedScene::parse(&b.scene().print(), b.base_dir()).expect("loads");
+    let mut files: Vec<_> = scene
+        .dependencies()
+        .into_iter()
+        .map(|p| rge_fs::normalize(&p))
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [folder.0.join("a/bump.png"), folder.0.join("a/wood.png")]
+    );
+
+    let target = folder.0.join("c.ron");
+    let notes = a.save_as(&target).expect("saves");
+    assert!(notes.is_empty(), "{notes:?}");
+    let expected = NORMAL_ROOM
+        .replace("\"wood.png\"", "\"a/wood.png\"")
+        .replace("\"bump.png\"", "\"a/bump.png\"");
+    assert_eq!(read(&target), expected);
+}

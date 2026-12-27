@@ -1683,3 +1683,126 @@ fn shared_ones_go_through_the_clipboard() {
     w.undo();
     assert_eq!(w.text(), "(name: \"Other\", type: \"Node3D\")");
 }
+
+#[test]
+fn inspector_edits_picks_and_reports_missing_normal_maps() {
+    let folder = Folder::new("normal_ui");
+    let png = rge::rge_core::Image {
+        width: 1,
+        height: 1,
+        rgba: vec![128, 128, 255, 255],
+    };
+    png.save_png(folder.0.join("wood.png")).unwrap();
+    png.save_png(folder.0.join("bump.png")).unwrap();
+    let start = r##"(
+    format: 3,
+    name: "Room",
+    type: "Node3D",
+    resources: {
+        "wood": {"type": "StandardMaterial3D", "albedo_texture": "wood.png"},
+        "crate": {"type": "BoxMesh", "material": "#wood"},
+    },
+    children: [
+        (name: "Box", type: "MeshInstance3D", properties: {"mesh": "#crate"}),
+    ],
+)
+"##;
+    let path = folder.file("room.ron", start);
+    let mut w = Window::with_size("normal_ui", Some(&path), vec2(1440.0, 2200.0));
+    w.select_row(&[0]);
+    assert_eq!(w.editor().stage().problems(), []);
+    assert!(w.has_row("resources/wood/normal_enabled"));
+    assert!(w.has_row("resources/wood/normal_scale"));
+    assert!(w.has_row("resources/wood/normal_texture"));
+
+    // Toggle normal_enabled, edit normal_scale, pick normal_texture from file dialog.
+    let check = w.field("resources/wood/normal_enabled", 0);
+    w.click(check);
+    w.enter("resources/wood/normal_scale", 0, "-2.5");
+    let id = w
+        .editor()
+        .inspector()
+        .field("resources/wood/normal_texture")
+        .expect("normal_texture row")[0];
+    let width = w.tree.item_rect(id).unwrap().size.x;
+    let browse = w.center(id) + vec2(width * 0.5 + 18.0, 0.0);
+    w.click(browse);
+    assert_eq!(w.dialog().unwrap(), "Choose a file");
+    w.type_text("bump.png");
+    w.key(Key::Enter);
+    assert_eq!(w.dialog(), None);
+
+    let resources = w.raw(&[], "resources").unwrap();
+    assert!(
+        resources.contains("\"albedo_texture\": \"wood.png\""),
+        "{resources}"
+    );
+    assert!(
+        resources.contains("\"normal_enabled\": true"),
+        "{resources}"
+    );
+    assert!(resources.contains("\"normal_scale\": -2.5"), "{resources}");
+    assert!(
+        resources.contains("\"normal_texture\": \"bump.png\""),
+        "{resources}"
+    );
+    assert!(w.text().contains("format: 6"), "{}", w.text());
+    assert_eq!(w.editor().stage().problems(), []);
+
+    // Undo and redo work across all three edits, restoring format too.
+    w.undo();
+    assert!(!w.raw(&[], "resources").unwrap().contains("normal_texture"));
+    w.undo();
+    assert!(!w.raw(&[], "resources").unwrap().contains("normal_scale"));
+    w.undo();
+    assert!(!w.raw(&[], "resources").unwrap().contains("normal_enabled"));
+    assert!(w.text().contains("format: 3"), "{}", w.text());
+    for _ in 0..3 {
+        w.ctrl(Key::Y, TextEvent::Redo);
+    }
+    let resources = w.raw(&[], "resources").unwrap();
+    assert!(
+        resources.contains("\"normal_texture\": \"bump.png\""),
+        "{resources}"
+    );
+    assert!(w.text().contains("format: 6"), "{}", w.text());
+
+    // Saving keeps both paths.
+    w.save();
+    let saved = read(&path);
+    assert!(
+        saved.contains("\"albedo_texture\": \"wood.png\""),
+        "{saved}"
+    );
+    assert!(
+        saved.contains("\"normal_texture\": \"bump.png\""),
+        "{saved}"
+    );
+
+    // Removing the normal map file on disk is reported like a removed albedo_texture.
+    std::fs::remove_file(folder.0.join("bump.png")).unwrap();
+    w.frames(40);
+    let problems = w.editor().stage().problems().to_vec();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].1.contains("bump.png"), "{problems:?}");
+
+    // Typing a missing normal_texture path is also reported, and setting both
+    // albedo_texture and normal_texture to the same file keeps both on save.
+    w.enter("resources/wood/normal_texture", 0, "missing_n.png");
+    let problems = w.editor().stage().problems().to_vec();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].1.contains("missing_n.png"), "{problems:?}");
+
+    w.enter("resources/wood/normal_texture", 0, "wood.png");
+    assert_eq!(w.editor().stage().problems(), []);
+    w.save();
+    let saved = read(&path);
+    assert!(
+        saved.contains("\"albedo_texture\": \"wood.png\""),
+        "{saved}"
+    );
+    assert!(
+        saved.contains("\"normal_texture\": \"wood.png\""),
+        "{saved}"
+    );
+}

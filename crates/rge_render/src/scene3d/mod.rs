@@ -9,10 +9,13 @@ use rge_core::{
     Batch3D, Batches3D, BlendMode, CullMode3D, MAX_LIGHTS_3D, RenderLight3D, RenderScene3D,
     RenderWorld3D, ToneMapper, Transparency, Vec3,
 };
+use std::{pin::Pin, sync::Mutex};
 
-use crate::{PipelineParts, Renderer};
+use crate::{PipelineParts, Renderer, ready};
 
 mod mips;
+mod normal_shader;
+mod normals;
 mod resources;
 mod shadows;
 mod ways;
@@ -25,9 +28,32 @@ use ways::Shape;
 pub use ways::Way3D;
 pub(crate) use ways::{Abilities, LaterError, Ways3D};
 
+/// A WebGPU error can arrive several frames after creation. Only confirmed
+/// resources may be used by the encoder that draws the scene.
+struct Pending<T> {
+    made: T,
+    answer: Mutex<Pin<Box<dyn LaterError>>>,
+}
+
+impl<T> Pending<T> {
+    fn answer(&mut self) -> Option<Option<wgpu::Error>> {
+        let answer = self.answer.get_mut().unwrap_or_else(|e| e.into_inner());
+        ready(answer.as_mut())
+    }
+
+    fn poll(slot: &mut Option<Self>) -> Result<Option<T>, wgpu::Error> {
+        let Some(error) = slot.as_mut().and_then(Self::answer) else {
+            return Ok(None);
+        };
+        let made = slot.take().unwrap().made;
+        error.map_or(Ok(Some(made)), Err)
+    }
+}
+
 const MESH_WGSL: &str = concat!(
     include_str!("tonemap.wgsl"),
     include_str!("mesh.wgsl"),
+    include_str!("flat.wgsl"),
     include_str!("plain.wgsl")
 );
 
@@ -193,6 +219,7 @@ pub(crate) struct Pipelines3D {
     samplers: Samplers3D,
     mips: MipPipelines,
     shadows: shadows::Support,
+    normals: normals::Support,
 }
 
 /// Whether 3D can be drawn.
@@ -288,6 +315,7 @@ impl Pipelines3D {
             samplers: Samplers3D::new(device),
             mips: Vec::new(),
             shadows: shadows::Support::default(),
+            normals: normals::Support::default(),
         }
     }
 
@@ -606,6 +634,9 @@ impl Renderer {
             errors.extend(canvas.write_places(&self.device, &self.queue, world, most));
         }
         self.prepare_shadows(&mut pipelines, &mut canvas, scene, &mut errors);
+        if canvas.has_normals {
+            pipelines.prepare_normals(self, &mut canvas, scene, way);
+        }
         let frame = Frame3D::new(scene, time, way);
         // Leave the unused lamps on the GPU alone.
         let used = scene.lights.len().min(MAX_LIGHTS_3D);
@@ -676,14 +707,26 @@ impl Renderer {
             let new = Some((batch.material, batch.mirrored));
             if look != new {
                 let of = Look::of(&scene.world, batch, made.way);
-                let pipeline = shadows
-                    .as_ref()
-                    .and_then(|r| r.get(of))
+                let mapped = canvas
+                    .normals
+                    .get(&scene.world, batch, scene.unshaded)
+                    .and_then(|group| {
+                        pipelines
+                            .normals
+                            .get(of, shadows.is_some())
+                            .map(|p| (p, group))
+                    });
+                let pipeline = mapped
+                    .map(|(p, _)| p)
+                    .or_else(|| shadows.as_ref().and_then(|r| r.get(of)))
                     .or_else(|| pipelines.get(of));
                 let Some(pipeline) = pipeline else {
                     continue;
                 };
                 pass.set_pipeline(pipeline);
+                if let Some((_, group)) = mapped {
+                    pass.set_bind_group(if shadows.is_some() { 3 } else { 2 }, group, &[]);
+                }
                 look = new;
             }
             if material != Some(batch.material) {
@@ -738,7 +781,7 @@ mod tests {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     /// Keep the guard until the renderer is dropped.
-    fn renderer() -> Option<(MutexGuard<'static, ()>, Renderer)> {
+    pub(super) fn renderer() -> Option<(MutexGuard<'static, ()>, Renderer)> {
         let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let renderer = pollster::block_on(Renderer::new_headless(20, 10, true));
         let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false");
@@ -784,7 +827,7 @@ mod tests {
     }
 
     /// How many warnings about 3D this thread logged since the last call.
-    fn warnings() -> usize {
+    pub(super) fn warnings() -> usize {
         thread_local!(static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
         struct Counter;
         impl log::Log for Counter {
@@ -829,7 +872,7 @@ mod tests {
         tree
     }
 
-    fn picture(renderer: &mut Renderer, tree: &mut SceneTree) -> Vec<u8> {
+    pub(super) fn picture(renderer: &mut Renderer, tree: &mut SceneTree) -> Vec<u8> {
         tree.refresh();
         let image = renderer.render_to_image(&tree.draw_list(), tree.textures.take_pending());
         image.expect("a frame").rgba

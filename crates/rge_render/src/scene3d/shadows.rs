@@ -10,15 +10,17 @@ use rge_core::{
     RenderShadowView3D,
 };
 
+use super::Pending;
 use super::{
     Canvas3D, DEPTH_FORMAT, LaterError, Look, Pipelines3D, Place, Renderer, Vertex, depth,
     ways::KEPT_FRAMES,
 };
-use crate::{ready, uniform_block};
+use crate::uniform_block;
 
 const SHADED: &str = concat!(
     include_str!("tonemap.wgsl"),
     include_str!("mesh.wgsl"),
+    include_str!("flat.wgsl"),
     include_str!("shadows.wgsl")
 );
 
@@ -293,25 +295,6 @@ impl Shadows {
     }
 }
 
-/// A WebGPU error can arrive several frames after creation. Only confirmed
-/// resources may be used by the encoder that draws the scene.
-struct Pending<T> {
-    made: T,
-    answer: Mutex<Pin<Box<dyn LaterError>>>,
-}
-
-impl<T> Pending<T> {
-    fn poll(slot: &mut Option<Self>) -> Result<Option<T>, wgpu::Error> {
-        let Some(pending) = slot else { return Ok(None) };
-        let answer = pending.answer.get_mut().unwrap_or_else(|e| e.into_inner());
-        let Some(error) = ready(answer.as_mut()) else {
-            return Ok(None);
-        };
-        let made = slot.take().unwrap().made;
-        error.map_or(Ok(Some(made)), Err)
-    }
-}
-
 #[derive(Default)]
 struct Update {
     sizes: [u32; 2],
@@ -321,6 +304,17 @@ struct Update {
 }
 
 impl Support {
+    /// A receiver can prepare its pipeline while the shadow maps are being made.
+    pub(super) fn layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.gpu().map(|gpu| &gpu.layout)
+    }
+
+    fn gpu(&self) -> Option<&Pipelines> {
+        self.pipelines
+            .as_ref()
+            .or_else(|| self.pending.as_ref().map(|p| &p.made))
+    }
+
     fn poll(&mut self) {
         match Pending::poll(&mut self.pending) {
             Ok(Some(pipelines)) => self.pipelines = Some(pipelines),
@@ -399,7 +393,7 @@ impl Renderer {
         self.delay_shadows = delay;
     }
 
-    fn shadow_answer(&self, real: Pin<Box<dyn LaterError>>) -> Pin<Box<dyn LaterError>> {
+    pub(super) fn shadow_answer(&self, real: Pin<Box<dyn LaterError>>) -> Pin<Box<dyn LaterError>> {
         if !self.delay_shadows {
             return real;
         }
@@ -475,11 +469,7 @@ impl Renderer {
         }
         pipelines.ensure_shadow_pipelines(self);
         let support = &pipelines.shadows;
-        let Some(gpu) = support
-            .pipelines
-            .as_ref()
-            .or_else(|| support.pending.as_ref().map(|p| &p.made))
-        else {
+        let Some(gpu) = support.gpu() else {
             return;
         };
         let mut shadows = canvas.shadows.take().unwrap_or_default();

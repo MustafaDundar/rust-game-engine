@@ -26,4 +26,5 @@ naga = { version = "31.0.1", features = ["wgsl-in"] }
 wgpu = { workspace = true, features = ["webgl"] }
 
 [dev-dependencies]
+naga = { version = "31.0.1", features = ["glsl-out"] }
 pollster.workspace = true

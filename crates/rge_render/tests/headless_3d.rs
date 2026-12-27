@@ -37,6 +37,15 @@ macro_rules! both_ways {
 thread_local!(static IS_FLOAT: Cell<bool> = const { Cell::new(true) });
 
 both_ways! {
+    normal_map_directions,
+    normal_map_scale_and_sides,
+    normal_map_filters,
+    normal_map_edges,
+    normal_map_horizon,
+    normal_map_uvs,
+    normal_map_reflections,
+    normal_map_shadows,
+    normal_map_shared_picture,
     regression_sun_roof,
     regression_world_spot,
     regression_far_box,
@@ -3572,4 +3581,431 @@ fn regression_far_box() {
     let image = shadow_image(&mut renderer, &list);
     assert_eq!(pixel(&image, 50, 50), [0; 3]);
     assert!(pixel(&image, 95, 50)[0] > 200);
+}
+
+fn bumped(texture: TextureId) -> StandardMaterial3D {
+    StandardMaterial3D {
+        normal_enabled: true,
+        normal_texture: texture,
+        metallic_specular: 0.0,
+        ..Default::default()
+    }
+}
+
+fn shine(tree: &mut SceneTree, sun: NodeId, toward: Vec3) {
+    tree.transform_3d_mut(sun).unwrap().rotation =
+        Quat::from_rotation_arc(Vec3::Z, toward.normalize());
+}
+
+/// 204 and 51 give +0.6 and -0.6, leaving 0.8 along the face. From a
+/// light at (±0.8, 0.6) that gets 0.96 on one side and zero on the other.
+fn normal_map_directions() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for linear in [false, true] {
+        for shape in ["floor", "wall", "box"] {
+            let mut tree = scene();
+            let texture = if linear {
+                tree.textures.create_linear(1, 1, vec![0; 4], false)
+            } else {
+                tree.textures.create_rgba(1, 1, vec![0; 4], false)
+            };
+            let m = bumped(texture);
+            let turn = Quat::from_rotation_y(0.5);
+            let (mesh, right, up, face) = match shape {
+                "floor" => {
+                    let camera = tree.get_node("Camera").unwrap();
+                    let t = tree.transform_3d_mut(camera).unwrap();
+                    t.position = Vec3::Y * 5.0;
+                    t.rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+                    let material = tree.materials_3d.add(m);
+                    let mesh = tree.meshes.add(PlaneMesh {
+                        material,
+                        ..Default::default()
+                    });
+                    (
+                        Node::mesh_instance_3d("Floor", mesh),
+                        Vec3::X,
+                        -Vec3::Z,
+                        Vec3::Y,
+                    )
+                }
+                "box" => (
+                    cube(&mut tree, m).with_rotation_3d(turn),
+                    turn * Vec3::X,
+                    Vec3::Y,
+                    turn * Vec3::Z,
+                ),
+                _ => (square(&mut tree, m), Vec3::X, Vec3::Y, Vec3::Z),
+            };
+            add(&mut tree, mesh);
+            let light = add(&mut tree, sun(1.0));
+            for (x, y, direction) in [
+                (204, 128, right),
+                (51, 128, -right),
+                (128, 204, up),
+                (128, 51, -up),
+            ] {
+                tree.textures
+                    .update_rgba(texture, 1, 1, vec![x, y, 0, 0], false);
+                for (side, value) in [(0.8, 0.96), (-0.8, 0.0)] {
+                    shine(&mut tree, light, face * 0.6 + direction * side);
+                    let what = format!("{shape}, linear {linear}, ({x},{y}), side {side}");
+                    assert_near(middle(&mut renderer, &mut tree), [byte(value); 3], &what);
+                }
+            }
+        }
+    }
+}
+
+fn normal_map_scale_and_sides() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let id = tree
+        .textures
+        .create_rgba(1, 1, vec![204, 128, 255, 255], false);
+    let material = tree.materials_3d.add(StandardMaterial3D {
+        cull_mode: CullMode3D::Disabled,
+        ..bumped(id)
+    });
+    let plane = square(&mut tree, Default::default()).with_material_override(material);
+    let plane = add(&mut tree, plane);
+    let light = add(&mut tree, sun(1.0));
+    shine(&mut tree, light, vec3(0.8, 0.0, 0.6));
+    // The tilted direction before normalization is (0.6s, 0, 1 - 0.2s).
+    for scale in [0.0, -1.0, 0.5, 1.0, 3.0, 1e30] {
+        tree.materials_3d.get_mut(material).unwrap().normal_scale = scale;
+        let x = f64::from(scale) * 0.6;
+        let z = 1.0 - f64::from(scale) * 0.2;
+        let c = byte((0.8 * x + 0.6 * z) / x.hypot(z));
+        assert_near(
+            middle(&mut renderer, &mut tree),
+            [c; 3],
+            &format!("scale {scale}"),
+        );
+    }
+    tree.materials_3d.get_mut(material).unwrap().normal_scale = 1.0;
+    for (u, v, expected) in [
+        (1e-30, 1e30, 0.96),
+        (1e30, 1e-30, 0.96),
+        (-1.0, 1.0, 0.0),
+        (1.0, -1.0, 0.96),
+        (0.0, 1.0, 0.6),
+    ] {
+        tree.materials_3d.get_mut(material).unwrap().uv1_scale = vec3(u, v, 1.0);
+        assert_near(
+            middle(&mut renderer, &mut tree),
+            [byte(expected); 3],
+            "UV scale",
+        );
+    }
+    tree.materials_3d.get_mut(material).unwrap().uv1_scale = Vec3::ONE;
+    tree.transform_3d_mut(plane).unwrap().scale.x = -1.0;
+    assert_near(
+        middle(&mut renderer, &mut tree),
+        [0; 3],
+        "mirrored instance",
+    );
+    // Turn the plane over about X. +U is still to the right.
+    tree.transform_3d_mut(plane).unwrap().scale.x = 1.0;
+    tree.transform_3d_mut(plane).unwrap().rotation = Quat::from_rotation_x(std::f32::consts::PI);
+    assert_near(middle(&mut renderer, &mut tree), [byte(0.96); 3], "back");
+    shine(&mut tree, light, vec3(0.96, 0.0, -0.28));
+    assert_eq!(
+        middle(&mut renderer, &mut tree),
+        [0; 3],
+        "sun behind the plane"
+    );
+    shine(&mut tree, light, vec3(0.8, 0.0, 0.6));
+    tree.materials_3d.get_mut(material).unwrap().normal_enabled = false;
+    let flat = draw(&mut renderer, &mut tree);
+    tree.materials_3d.get_mut(material).unwrap().normal_enabled = true;
+    tree.textures
+        .update_rgba(id, 1, 1, vec![128, 128, 0, 255], false);
+    for texture in [id, TextureId::WHITE, TextureId(900)] {
+        tree.materials_3d.get_mut(material).unwrap().normal_texture = texture;
+        assert_eq!(
+            draw(&mut renderer, &mut tree).rgba,
+            flat.rgba,
+            "{texture:?}"
+        );
+    }
+}
+
+fn normal_map_filters() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let pair = [255, 128, 0, 0, 128, 128, 255, 255];
+    let texture = tree.textures.create_rgba(2, 1, pair.to_vec(), false);
+    let material = tree.materials_3d.add(bumped(texture));
+    let plane = square(&mut tree, Default::default()).with_material_override(material);
+    add(&mut tree, plane);
+    add(&mut tree, sun(1.0));
+    use TextureFilter3D::*;
+    for (filter, crisp) in [
+        (Nearest, true),
+        (NearestWithMipmaps, true),
+        (Linear, false),
+        (LinearWithMipmaps, false),
+    ] {
+        tree.materials_3d.get_mut(material).unwrap().texture_filter = filter;
+        let image = draw(&mut renderer, &mut tree);
+        // The two pixels straddle u = 0.5, sampling 52% and 48% of +X.
+        for (x, weight, nearest) in [(49, 0.52_f64, 0.0), (50, 0.48, 1.0)] {
+            let z = if crisp {
+                nearest
+            } else {
+                (1.0 - weight * weight).sqrt()
+            };
+            assert_near(pixel(&image, x, 50), [byte(z); 3], &format!("{filter:?}"));
+        }
+    }
+    // Four texels per pixel. The mean of +X and +Z is at 45 degrees.
+    // A mean of red alone gives 0.866 instead, and of colors by alpha, 1.
+    tree.textures
+        .update_rgba(texture, 200, 200, pair.repeat(20000), false);
+    for filter in [NearestWithMipmaps, LinearWithMipmaps] {
+        tree.materials_3d.get_mut(material).unwrap().texture_filter = filter;
+        let image = draw(&mut renderer, &mut tree);
+        for x in 25..75 {
+            assert_near(
+                pixel(&image, x, 50),
+                [byte(std::f64::consts::FRAC_1_SQRT_2); 3],
+                "mean direction",
+            );
+        }
+    }
+}
+
+fn normal_map_edges() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    tree.msaa_3d = Msaa::X4;
+    let texture = tree.textures.create_rgba(1, 1, vec![204, 128, 0, 0], false);
+    let material = tree.materials_3d.add(bumped(texture));
+    let mesh = tree.meshes.add(PlaneMesh {
+        orientation: rge_core::PlaneOrientation::FaceZ,
+        material,
+        subdivide_width: 28,
+        subdivide_depth: 24,
+        ..Default::default()
+    });
+    let angle = 0.37;
+    let rotation = Quat::from_rotation_z(angle);
+    add(
+        &mut tree,
+        Node::mesh_instance_3d("Wall", mesh).with_rotation_3d(rotation),
+    );
+    let light = add(&mut tree, sun(1.0));
+    shine(&mut tree, light, rotation * vec3(0.8, 0.0, 0.6));
+    let image = draw(&mut renderer, &mut tree);
+    for y in 15..85 {
+        for x in 15..85 {
+            assert_near(
+                pixel(&image, x, y),
+                [byte(0.96); 3],
+                "MSAA on a shared edge",
+            );
+        }
+    }
+}
+
+fn normal_map_shadows() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for source in [Source::Sun, Source::Spot, Source::Omni(Vec3::NEG_Z)] {
+        let mut tree = shadow_scene(source, bumped(TextureId(1)), Default::default(), false);
+        let id = tree
+            .textures
+            .create_rgba(1, 1, vec![51, 128, 0, 255], false);
+        assert_eq!(id, TextureId(1));
+        let (list, textures) = frame(&mut tree);
+        for upload in textures {
+            renderer.upload_texture(&upload);
+        }
+        let x = if matches!(source, Source::Sun) {
+            70
+        } else {
+            80
+        };
+        for msaa in [Msaa::Disabled, Msaa::X4] {
+            let mut list = list.clone();
+            list.scene_3d.as_mut().unwrap().msaa = msaa;
+            let clear = shadow_image(&mut renderer, &list);
+            shadow_views(&mut list);
+            let image = shadow_image(&mut renderer, &list);
+            assert_eq!(pixel(&image, x, 50), [0; 3]);
+            assert_near(
+                pixel(&image, x, 30),
+                pixel(&clear, x, 30),
+                "outside the shadow",
+            );
+            if matches!(source, Source::Sun) {
+                // Toward the sun (-3,0,5) and the bump (-0.6,0,0.8).
+                assert_near(
+                    pixel(&image, x, 30),
+                    [byte(5.8 / 34_f64.sqrt()); 3],
+                    "bump with shadow",
+                );
+            }
+        }
+    }
+}
+
+fn normal_map_shared_picture() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let id = tree
+        .textures
+        .create_rgba(4, 4, [204, 128, 255, 255].repeat(16), false);
+    let material = tree.materials_3d.add(bumped(id));
+    let plane = square(&mut tree, Default::default()).with_material_override(material);
+    add(&mut tree, plane);
+    add(&mut tree, sun(1.0));
+    assert_near(
+        middle(&mut renderer, &mut tree),
+        [byte(0.8); 3],
+        "normal first",
+    );
+    tree.materials_3d.get_mut(material).unwrap().albedo_texture = id;
+    let expected =
+        [0.8, 128.0 / 255.0, 1.0].map(|c: f64| byte(((c + 0.055) / 1.055).powf(2.4) * 0.8));
+    assert_near(middle(&mut renderer, &mut tree), expected, "also albedo");
+    tree.materials_3d.get_mut(material).unwrap().shading_mode = ShadingMode::Unshaded;
+    assert_near(
+        middle(&mut renderer, &mut tree),
+        [204, 128, 255],
+        "unshaded",
+    );
+    tree.materials_3d.get_mut(material).unwrap().shading_mode = ShadingMode::PerPixel;
+    assert_near(middle(&mut renderer, &mut tree), expected, "albedo first");
+    tree.materials_3d.get_mut(material).unwrap().albedo_texture = TextureId::WHITE;
+    let mut other = SceneTree::new();
+    let view = CanvasView {
+        size: Vec2::splat(4.0),
+        scale: 1.0,
+        center: Vec2::splat(2.0),
+        zoom: 1.0,
+    };
+    for (color, z) in [(0xcc8000, 0.8), (0x808000, 1.0), (0xcc8000, 0.8)] {
+        other.clear_color = Color::hex(color);
+        other.refresh();
+        tree.draw_scene(id, &mut other, view);
+        assert_near(middle(&mut renderer, &mut tree), [byte(z); 3], "draw_scene");
+    }
+}
+
+/// With no UV area a normal map has no directions. With U running
+/// from right to left, red must point left even on an ArrayMesh.
+fn normal_map_uvs() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for (uvs, value) in [
+        (vec![], 0.6),
+        (vec![Vec2::ZERO, Vec2::ONE, Vec2::splat(0.5)], 0.6),
+        (vec![Vec2::X, Vec2::ZERO, vec2(0.5, 1.0)], 0.96),
+        (
+            vec![vec2(1e-27, 0.0), Vec2::ZERO, vec2(0.5e-27, 1e27)],
+            0.96,
+        ),
+    ] {
+        let mut tree = scene();
+        let texture = tree
+            .textures
+            .create_linear(1, 1, vec![204, 128, 0, 0], false);
+        let material = tree.materials_3d.add(bumped(texture));
+        let mesh = tree.meshes.add(ArrayMesh {
+            surfaces: vec![MeshSurface {
+                vertices: vec![
+                    vec3(-1.0, 1.0, 0.0),
+                    vec3(1.0, 1.0, 0.0),
+                    vec3(0.0, -1.0, 0.0),
+                ],
+                uvs,
+                material,
+                ..Default::default()
+            }],
+        });
+        add(&mut tree, Node::mesh_instance_3d("Triangle", mesh));
+        let light = add(&mut tree, sun(1.0));
+        shine(&mut tree, light, vec3(-0.8, 0.0, 0.6));
+        assert_near(
+            middle(&mut renderer, &mut tree),
+            [byte(value); 3],
+            "triangle",
+        );
+    }
+}
+
+fn normal_map_reflections() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let texture = tree
+        .textures
+        .create_linear(1, 1, vec![204, 128, 0, 0], false);
+    let material = tree.materials_3d.add(StandardMaterial3D {
+        albedo_color: Color::BLACK,
+        metallic_specular: 0.5,
+        roughness: 0.5,
+        ..bumped(texture)
+    });
+    let wall = square(&mut tree, Default::default()).with_material_override(material);
+    add(&mut tree, wall);
+    let light = add(&mut tree, sun(1.0));
+    // The half vector is (0.6, 0, 0.8), exactly the mapped normal.
+    // N.L = N.V = 0.8, pi*D = 16, L.H = 0.8.
+    shine(&mut tree, light, vec3(0.96, 0.0, 0.28));
+    let fresnel = 0.04 + 0.96 * 0.2_f64.powi(5);
+    let peak = fresnel * 16.0 * 0.8 * 0.5 / (0.75 * 2.0 * 0.8 * 0.8 + 0.25 * 1.6);
+    assert_near(
+        middle(&mut renderer, &mut tree),
+        [byte(peak); 3],
+        "peak on a bump",
+    );
+    tree.node_mut(light).unwrap().visible = false;
+    add(&mut tree, ambient(Color::WHITE, 1.0));
+    // At strength 6 the normal faces away from the eye. The sky still
+    // reflects at grazing incidence, with N.V clamped to zero.
+    let m = tree.materials_3d.get_mut(material).unwrap();
+    m.metallic = 1.0;
+    m.albedo_color = RED;
+    m.normal_scale = 6.0;
+    let bias = 1.04 * (0.5 * 0.25 + 0.02875);
+    assert_near(
+        middle(&mut renderer, &mut tree),
+        [byte(0.725), byte(bias - 0.029), byte(bias - 0.029)],
+        "grazing metal",
+    );
+}
+
+/// A bump faces the setting sun. Near the horizon its light falls to
+/// four times the height of the sun on the unit sphere.
+fn normal_map_horizon() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = scene();
+    let id = tree
+        .textures
+        .create_linear(1, 1, vec![204, 128, 0, 255], false);
+    let wall = square(&mut tree, bumped(id));
+    add(&mut tree, wall);
+    let light = add(&mut tree, sun(1.0));
+    for (z, value) in [(-0.0001, 0.0), (0.0001, 0.0004), (0.05, 0.2), (0.6, 0.96)] {
+        shine(&mut tree, light, vec3((1.0_f32 - z * z).sqrt(), 0.0, z));
+        assert_near(middle(&mut renderer, &mut tree), [byte(value); 3], "sunset");
+    }
 }

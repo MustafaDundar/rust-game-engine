@@ -882,6 +882,9 @@ impl Renderer {
         self.draw_frame(&v.list, &texture, Some(v.texture));
         self.capture = capture;
         std::mem::swap(&mut self.canvas, &mut view.canvas);
+        if let Some(scene) = &mut self.canvas.scene_3d {
+            scene.normals.changed(v.texture);
+        }
         self.views.insert(v.texture, view);
     }
 

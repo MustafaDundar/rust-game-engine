@@ -470,6 +470,7 @@ const SPOT_ANGLE: Property3DKind = float(0.1, 180.0, 0.1);
 const SPOT_ANGLE_ATTENUATION: Property3DKind = float(0.001, 1000.0, 0.01);
 const SHADOW_BIAS: Property3DKind = float(0.0, 10.0, 0.001);
 const SHADOW_SPLIT: Property3DKind = float(0.0, 1.0, 0.001);
+const NORMAL_SCALE: Property3DKind = float(-16.0, 16.0, 0.01);
 const MESH: Property3DKind = Property3DKind::Resource(ResourceKind3D::Mesh);
 const MATERIAL: Property3DKind = Property3DKind::Resource(ResourceKind3D::Material);
 
@@ -566,6 +567,9 @@ const RESOURCES: &[ResourceType3D] = &[
             field!(since 4, Material "Emission", emission_enabled, Property3DKind::Bool, "false"),
             field!(since 4, Material "Emission", emission, Property3DKind::Color, "\"#000000\""),
             field!(since 4, Material "Emission", emission_energy_multiplier, ENERGY, "1"),
+            field!(since 6, Material "Normal Map", normal_enabled, Property3DKind::Bool, "false"),
+            field!(since 6, Material "Normal Map", normal_scale, NORMAL_SCALE, "1"),
+            field!(since 6, Material "Normal Map", normal_texture, Property3DKind::Texture, ""),
             field!(Material "Shading", shading_mode, SHADING_MODE, "\"per_pixel\""),
             field!(Material "Transparency", transparency, TRANSPARENCY, "\"disabled\""),
             field!(Material "Transparency", cull_mode, CULL_MODE, "\"back\""),

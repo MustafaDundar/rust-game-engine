@@ -104,6 +104,15 @@ pub struct StandardMaterial3D {
     /// Light that the surface gives by itself. It lights nothing else.
     pub emission: Color,
     pub emission_energy_multiplier: f32,
+    /// Whether `normal_texture` counts.
+    pub normal_enabled: bool,
+    /// How strong its bumps are: 0 is flat, and less than 0 turns them inside out.
+    pub normal_scale: f32,
+    /// A normal map: bumps that only the light sees. Red is to the right, green
+    /// up (as for OpenGL and Godot; one for DirectX has them upside down), and
+    /// blue does not count. It uses the UV of the mesh, like `albedo_texture`, and
+    /// [`TextureId::WHITE`] is none.
+    pub normal_texture: TextureId,
     pub shading_mode: ShadingMode,
     pub transparency: Transparency,
     pub cull_mode: CullMode3D,
@@ -128,6 +137,9 @@ impl Default for StandardMaterial3D {
             emission_enabled: false,
             emission: Color::BLACK,
             emission_energy_multiplier: 1.0,
+            normal_enabled: false,
+            normal_scale: 1.0,
+            normal_texture: TextureId::WHITE,
             shading_mode: ShadingMode::PerPixel,
             transparency: Transparency::Disabled,
             cull_mode: CullMode3D::Back,

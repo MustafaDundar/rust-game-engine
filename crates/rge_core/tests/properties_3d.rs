@@ -270,6 +270,7 @@ fn lamps_and_materials_have_godot_sections_and_script_access() {
             "Metallic",
             "Roughness",
             "Emission",
+            "Normal Map",
             "Shading",
             "Transparency",
             "Sampling",
@@ -404,4 +405,39 @@ fn shadow_properties_and_cast_shadow_work() {
     }
     assert!(!tree.set_property_3d(mesh, "cast_shadow", "none"));
     assert!(!tree.set_property_3d(sun, "directional_shadow_mode", "invalid"));
+}
+
+#[test]
+fn normal_map_properties_have_godot_defaults_and_range() {
+    let material = resource_type_3d("StandardMaterial3D").unwrap();
+    let enabled = material.property("normal_enabled").unwrap();
+    let scale = material.property("normal_scale").unwrap();
+    let texture = material.property("normal_texture").unwrap();
+
+    assert_eq!(enabled.section, "Normal Map");
+    assert_eq!(enabled.kind, Property3DKind::Bool);
+    assert_eq!(enabled.default, "false");
+    assert_eq!(enabled.since, 6);
+
+    assert_eq!(scale.section, "Normal Map");
+    assert_eq!(
+        scale.kind,
+        Property3DKind::Float {
+            min: -16.0,
+            max: 16.0,
+            step: 0.01,
+        }
+    );
+    assert_eq!(scale.default, "1");
+    assert_eq!(scale.since, 6);
+
+    assert_eq!(texture.section, "Normal Map");
+    assert_eq!(texture.kind, Property3DKind::Texture);
+    assert_eq!(texture.default, "");
+    assert_eq!(texture.since, 6);
+
+    let default = StandardMaterial3D::default();
+    assert!(!default.normal_enabled);
+    assert_eq!(default.normal_scale, 1.0);
+    assert_eq!(default.normal_texture, TextureId::WHITE);
 }

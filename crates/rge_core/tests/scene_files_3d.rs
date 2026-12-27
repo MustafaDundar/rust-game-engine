@@ -484,27 +484,27 @@ fn what_is_unknown_may_be_newer() {
 
 #[test]
 fn newer_files_are_refused() {
-    let says = "this scene has format 6; this version of RGE reads up to 5";
+    let says = "this scene has format 7; this version of RGE reads up to 6";
     for text in [
-        "(format: 6, name: \"A\")",
-        "(format: 6, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
-        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(6))",
+        "(format: 7, name: \"A\")",
+        "(format: 7, name: \"A\", gravity: 3, children: [(shape: Round((1, 2)), b: {\"x\": [1]})])",
+        "/* new */ NodeDesc(name: \"A\", what: Some(\"a\"), format: Some(7))",
     ] {
         let message = error(text);
         assert!(message.contains(says), "{message}");
     }
     // Known fields with new values.
-    assert!(error("(format: 6, name: \"A\", position: (1, 2, 3))").contains(says));
+    assert!(error("(format: 7, name: \"A\", position: (1, 2, 3))").contains(says));
     // In the root alone. What else is wrong is said of files that are not newer.
-    let child = parse("(name: \"A\", children: [(name: \"B\", format: 6)])");
+    let child = parse("(name: \"A\", children: [(name: \"B\", format: 7)])");
     load(&child);
-    for text in ["(format: 5, gravity: 3)", "(gravity: 3)", "(format: 2"] {
+    for text in ["(format: 6, gravity: 3)", "(gravity: 3)", "(format: 2"] {
         assert!(!error(text).contains("this scene has"), "{text}");
     }
 
     let dir = std::env::temp_dir().join(format!("rge_newer_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("new.ron"), "(format: 6, name: \"N\", odd: 1)").unwrap();
+    std::fs::write(dir.join("new.ron"), "(format: 7, name: \"N\", odd: 1)").unwrap();
     let scene = PackedScene::parse(
         "(name: \"A\", children: [(name: \"B\", instance: \"new.ron\")])",
         &dir,
@@ -642,10 +642,12 @@ fn material_text(tree: &SceneTree, id: Material3DId) -> String {
     let Some(material) = tree.materials_3d.get(id) else {
         return "none".to_owned();
     };
-    let picture = tree.textures.path_of(material.albedo_texture);
+    let albedo = tree.textures.path_of(material.albedo_texture);
+    let normal = tree.textures.path_of(material.normal_texture);
     let mut material = material.clone();
     material.albedo_texture = TextureId::WHITE;
-    format!("{material:?} {picture:?}")
+    material.normal_texture = TextureId::WHITE;
+    format!("{material:?} {albedo:?} {normal:?}")
 }
 
 /// What every node below `id` is and shows, by path. The ids of meshes and
@@ -1846,4 +1848,218 @@ fn pictures_are_shared_with_2d() {
         of_picture.into_iter().map(|u| (u.pixelated, u.rgba)).next()
     });
     assert_eq!(uploads[0], uploads[1]);
+}
+
+#[test]
+fn scenes_with_normal_maps_need_format_6_and_others_stay_as_before() {
+    let format = |text: &str| parse(&parse(text).to_ron().unwrap()).root.format;
+    for (text, expected) in [
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"normal_enabled\": true}})",
+            Some(6),
+        ),
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"normal_scale\": -2.5}})",
+            Some(6),
+        ),
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"normal_texture\": \"n.png\"}})",
+            Some(6),
+        ),
+        (
+            "(type: \"MeshInstance3D\", properties: {\"material_override\": \
+             {\"type\": \"StandardMaterial3D\", \"normal_enabled\": true}})",
+            Some(6),
+        ),
+        (
+            "(type: \"MeshInstance3D\", properties: {\"mesh\": {\"type\": \"BoxMesh\", \
+             \"material\": {\"type\": \"StandardMaterial3D\", \"normal_scale\": 0.5}}})",
+            Some(6),
+        ),
+        (
+            "(instance: \"crate.ron\", properties: {\"material_override\": \
+             {\"type\": \"StandardMaterial3D\", \"normal_texture\": \"n.png\"}})",
+            Some(6),
+        ),
+        // Without normal map fields, lower formats stay unchanged.
+        (
+            "(type: \"DirectionalLight3D\", properties: {\"shadow_enabled\": true})",
+            Some(5),
+        ),
+        (
+            "(children: [(name: \"Sun\", type: \"DirectionalLight3D\"), (type: \"AnimationPlayer\", \
+             library: {\"a\": (length: 1, tracks: [(path: \"Sun:shadow_opacity\", \
+             keys: [(0, 1), (1, 0)])])})])",
+            Some(5),
+        ),
+        (
+            "(resources: {\"m\": {\"type\": \"StandardMaterial3D\", \"metallic\": 0.5}})",
+            Some(4),
+        ),
+        (
+            "(instance: \"crate.ron\", properties: {\"material_override\": \
+             {\"type\": \"StandardMaterial3D\", \"albedo_color\": \"#aa8866\"}})",
+            Some(3),
+        ),
+        (
+            "(type: \"MeshInstance3D\", properties: {\"material_override\": \
+             {\"type\": \"StandardMaterial3D\", \"albedo_texture\": \"wood.png\"}})",
+            Some(3),
+        ),
+        ("(name: \"Flat\", type: \"Node2D\")", None),
+    ] {
+        assert_eq!(format(text), expected, "{text}");
+    }
+
+    // Packing a format-5 scene with default normal fields keeps format 5 byte for byte.
+    let shadow_scene = parse(
+        "(format: 5, name: \"Root\", children: [\
+         (name: \"Sun\", type: \"DirectionalLight3D\", properties: {\"shadow_enabled\": true}), \
+         (name: \"Box\", type: \"MeshInstance3D\", properties: {\
+             \"mesh\": {\"type\": \"BoxMesh\", \"material\": {\"type\": \"StandardMaterial3D\", \
+             \"albedo_color\": \"#aa8866\"}}\
+         })\
+         ])",
+    );
+    let (tree, id) = load(&shadow_scene);
+    let saved = PackedScene::pack(&tree, id, "").unwrap().to_ron().unwrap();
+    assert!(saved.starts_with("(\n    format: 5,\n"), "{saved}");
+    assert!(!saved.contains("normal_"), "{saved}");
+    assert_eq!(parse(&saved).to_ron().unwrap(), saved);
+}
+
+#[test]
+fn normal_textures_round_trip_list_dependencies_and_report_missing() {
+    let folder = Folder::new("normal_maps");
+    folder.picture("bump.png");
+    let text = r##"(
+        name: "Room", type: "Node3D",
+        resources: {
+            "brick": {
+                "type": "StandardMaterial3D",
+                "albedo_texture": "wood.png",
+                "normal_enabled": true,
+                "normal_scale": -2.5,
+                "normal_texture": "bump.png",
+            },
+            "same": {
+                "type": "StandardMaterial3D",
+                "albedo_texture": "wood.png",
+                "normal_enabled": true,
+                "normal_texture": "wood.png",
+            },
+            "flat": {
+                "type": "StandardMaterial3D",
+                "albedo_texture": "wood.png",
+                "normal_enabled": false,
+                "normal_texture": "wood.png",
+            },
+        },
+        children: [
+            (name: "A", type: "MeshInstance3D", properties: {"material_override": "#brick"}),
+            (name: "B", type: "MeshInstance3D", properties: {"material_override": "#same"}),
+            (name: "C", type: "MeshInstance3D", properties: {"material_override": "#flat"}),
+            (name: "D", type: "MeshInstance3D", properties: {
+                "mesh": {"type": "BoxMesh", "material": {
+                    "type": "StandardMaterial3D", "normal_enabled": true, "normal_texture": "bump.png"
+                }},
+            }),
+            (name: "E", instance: "other.ron", properties: {
+                "material_override": {"type": "StandardMaterial3D", "normal_texture": "extra.png"},
+            }),
+        ],
+    )"##;
+    let scene = folder.parse(text);
+    assert_eq!(
+        scene.dependencies(),
+        ["bump.png", "extra.png", "other.ron", "wood.png"].map(|f| folder.0.join(f))
+    );
+
+    // Load, verify fields, sharing, and pack round-trip (without missing other.ron/extra.png).
+    let live_text = r##"(
+        name: "Room", type: "Node3D",
+        resources: {
+            "brick": {
+                "type": "StandardMaterial3D",
+                "albedo_texture": "wood.png",
+                "normal_enabled": true,
+                "normal_scale": -2.5,
+                "normal_texture": "bump.png",
+            },
+            "same": {
+                "type": "StandardMaterial3D",
+                "albedo_texture": "wood.png",
+                "normal_enabled": true,
+                "normal_texture": "wood.png",
+            },
+            "flat": {
+                "type": "StandardMaterial3D",
+                "albedo_texture": "wood.png",
+                "normal_enabled": false,
+                "normal_texture": "wood.png",
+            },
+        },
+        children: [
+            (name: "A", type: "MeshInstance3D", properties: {"material_override": "#brick"}),
+            (name: "B", type: "MeshInstance3D", properties: {"material_override": "#same"}),
+            (name: "C", type: "MeshInstance3D", properties: {"material_override": "#flat"}),
+        ],
+    )"##;
+    let (tree, id) = load(&folder.parse(live_text));
+    let [a, b, c] = ["Room/A", "Room/B", "Room/C"].map(|p| override_of(&tree, p));
+    assert_ne!(
+        b, c,
+        "materials differing only in normal_enabled stay distinct"
+    );
+    let brick = tree.materials_3d.get(a).unwrap();
+    assert!(brick.normal_enabled);
+    assert_eq!(brick.normal_scale, -2.5);
+    assert_ne!(brick.albedo_texture, TextureId::WHITE);
+    assert_ne!(brick.normal_texture, TextureId::WHITE);
+    assert_ne!(brick.albedo_texture, brick.normal_texture);
+    let same = tree.materials_3d.get(b).unwrap();
+    assert_eq!(same.albedo_texture, same.normal_texture);
+
+    let packed = PackedScene::pack(&tree, id, &folder.0).unwrap();
+    let ron = packed.to_ron().unwrap();
+    assert!(ron.starts_with("(\n    format: 6,\n"), "{ron}");
+    // Packing a material that uses the same file for both keeps both paths.
+    let same_desc = &packed.root.resources["same"];
+    assert_eq!(
+        same_desc.get("albedo_texture"),
+        Some(&PropertyValue::Str("wood.png".into()))
+    );
+    assert_eq!(
+        same_desc.get("normal_texture"),
+        Some(&PropertyValue::Str("wood.png".into()))
+    );
+    let (again, id_again) = load(&folder.parse(&ron));
+    assert_eq!(shown(&tree, id), shown(&again, id_again));
+
+    // A missing normal_texture fails strict load and is reported by lenient load.
+    let missing = folder.parse(
+        "(name: \"M\", type: \"MeshInstance3D\", properties: {\"material_override\": \
+         {\"type\": \"StandardMaterial3D\", \"normal_enabled\": true, \"normal_texture\": \"gone.png\"}})",
+    );
+    assert!(matches!(
+        missing.instantiate(&mut SceneTree::new()),
+        Err(SceneError::Asset { .. })
+    ));
+    let mut lenient_tree = SceneTree::new();
+    let (node, problems) = missing.instantiate_lenient(&mut lenient_tree);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].error.to_string().contains("gone.png"));
+    let root = lenient_tree.root();
+    let node_id = lenient_tree.add_child(root, node);
+    let mat = lenient_tree
+        .materials_3d
+        .get(
+            lenient_tree
+                .mesh_instance_3d(node_id)
+                .unwrap()
+                .material_override,
+        )
+        .unwrap();
+    assert!(mat.normal_enabled);
+    assert_eq!(mat.normal_texture, TextureId::WHITE);
 }

@@ -5,7 +5,7 @@
 //! Run with: `cargo run --example meshes_3d`
 //! Controls: drag or arrows: look from another side · wheel, W/S or a pinch:
 //! distance · Q/E: turn the sun · U: without light · O: orthogonal · M: smooth
-//! edges on and off · H: shadows · Esc: quit
+//! edges on and off · H: shadows · N: tile relief · Esc: quit
 
 use std::f32::consts::{PI, TAU};
 
@@ -46,6 +46,7 @@ const START: Orbit = Orbit {
 
 /// Moves the camera, the sun and the labels.
 struct Stage {
+    floor: Material3DId,
     /// Where the camera is going; it follows smoothly.
     to: Orbit,
     now: Orbit,
@@ -64,9 +65,10 @@ struct Stage {
     passed: (f32, u32),
 }
 
-impl Default for Stage {
-    fn default() -> Self {
+impl Stage {
+    fn new(floor: Material3DId) -> Self {
         Self {
+            floor,
             to: START,
             now: START,
             sun_to: 0.95,
@@ -223,6 +225,14 @@ impl Stage {
                     };
                 }
             }
+            "normals" => {
+                let tiles = ctx
+                    .tree
+                    .materials_3d
+                    .get_mut(self.floor)
+                    .expect("stone floor");
+                tiles.normal_enabled = !tiles.normal_enabled;
+            }
             "shadows" => {
                 let sun = ctx.get_node("Sun").unwrap();
                 let lamp = ctx.get_node("Crane/Lamp").unwrap();
@@ -266,7 +276,14 @@ impl Stage {
 
 impl Script for Stage {
     fn ready(&mut self, ctx: &mut Ctx) {
-        for method in ["move_sun", "unshaded", "orthogonal", "msaa", "shadows"] {
+        for method in [
+            "move_sun",
+            "unshaded",
+            "orthogonal",
+            "msaa",
+            "shadows",
+            "normals",
+        ] {
             let button = ctx.get_node(&format!("Hud/{method}")).expect("a button");
             ctx.connect(button, "pressed", method);
         }
@@ -279,7 +296,7 @@ impl Script for Stage {
     }
 
     fn process(&mut self, ctx: &mut Ctx, delta: f32) {
-        for method in ["unshaded", "orthogonal", "msaa", "shadows"] {
+        for method in ["unshaded", "orthogonal", "msaa", "shadows", "normals"] {
             if ctx.input().is_action_just_pressed(method) {
                 self.act(ctx, method);
             }
@@ -389,15 +406,32 @@ fn around(turns: f32, radius: f32) -> Vec3 {
 }
 
 /// All that is 3D and does not turn, except for the lights.
-fn stage(tree: &mut SceneTree) -> Node {
+fn stage(tree: &mut SceneTree) -> (Node, Material3DId) {
     let mut stage = Node::node3d("Stage");
 
     // The floor, and a wider step below it.
     let texture = picture(tree, 64, tiles);
+    // A shallow groove follows each joint between tiles.
+    let mut relief = rge::rge_core::Image {
+        width: 64,
+        height: 64,
+        rgba: Vec::new(),
+    };
+    let edge = |x: u32| (x % 32).min(32 - x % 32);
+    for y in 0..64 {
+        for x in 0..64 {
+            let h = [0, 96, 192, 240, 255][edge(x).min(edge(y)).min(4) as usize];
+            relief.rgba.extend([h, h, h, 255]);
+        }
+    }
+    relief.bump_map_to_normal_map(1.9);
+    let normal_texture = tree.textures.create_linear(64, 64, relief.rgba, false);
     // The round end of a cylinder has a circle of the picture with a radius of
     // a quarter: so many times two tiles across.
     let floor = tree.materials_3d.add(StandardMaterial3D {
         albedo_texture: texture,
+        normal_enabled: true,
+        normal_texture,
         uv1_scale: vec3(FLOOR_RADIUS * 2.0, FLOOR_RADIUS * 2.0, 1.0),
         ..Default::default()
     });
@@ -570,7 +604,7 @@ fn stage(tree: &mut SceneTree) -> Node {
             ]);
         stage = stage.with_child(tree);
     }
-    stage
+    (stage, floor)
 }
 
 /// A post with a lamp, around which a crate turns, and another one that hangs
@@ -677,7 +711,7 @@ fn label(name: &str) -> Node {
 
 fn hud() -> Node {
     let button = |name: &str, text: &str, x: f32| {
-        Node::button(name, text, vec2(148.0, 40.0))
+        Node::button(name, text, vec2(128.0, 40.0))
             .with_anchor(vec2(0.5, 1.0))
             .with_position(vec2(x, -BAR + 12.0))
     };
@@ -696,11 +730,12 @@ fn hud() -> Node {
         Node::label("Calls", "", 15.0, dim)
             .with_anchor(vec2(0.0, 1.0))
             .with_position(vec2(20.0, -BAR + 35.0)),
-        button("move_sun", "Sun (Q/E)", -394.0),
-        button("unshaded", "Unshaded (U)", -234.0),
-        button("orthogonal", "Orthogonal (O)", -74.0),
-        button("msaa", "MSAA 4x (M)", 86.0),
-        button("shadows", "Shadows (H)", 246.0),
+        button("move_sun", "Sun (Q/E)", -404.0),
+        button("unshaded", "Unshaded (U)", -268.0),
+        button("orthogonal", "Ortho (O)", -132.0),
+        button("msaa", "MSAA 4x (M)", 4.0),
+        button("shadows", "Shadows (H)", 140.0),
+        button("normals", "Relief (N)", 276.0),
         Node::label("Help", "drag or arrows: look around", 15.0, dim)
             .with_align(HAlign::Right)
             .with_anchor(vec2(1.0, 1.0))
@@ -732,6 +767,7 @@ fn setup(tree: &mut SceneTree) {
         ("orthogonal", &[Key::O]),
         ("msaa", &[Key::M]),
         ("shadows", &[Key::H]),
+        ("normals", &[Key::N]),
     ] {
         tree.input.add_action(action, keys.iter().copied());
     }
@@ -748,7 +784,8 @@ fn setup(tree: &mut SceneTree) {
         ambient_light_source: AmbientLightSource::Color,
         ..Default::default()
     };
-    let (stage, crane) = (stage(tree), crane(tree));
+    let (stage, floor) = stage(tree);
+    let crane = crane(tree);
     let labels = [
         "BoxMesh",
         "SphereMesh",
@@ -763,7 +800,7 @@ fn setup(tree: &mut SceneTree) {
     tree.add_child(
         root,
         Node::node("Meshes")
-            .with_script(Stage::default())
+            .with_script(Stage::new(floor))
             .with_children([
                 Node::camera_3d("Camera", camera),
                 Node::directional_light_3d(
