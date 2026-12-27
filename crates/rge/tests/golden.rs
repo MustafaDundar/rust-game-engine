@@ -324,6 +324,12 @@ fn bright_3d_without_a_float_target() {
     check_as(&BRIGHT_3D, "bright_3d.simple", Way3D::Simple4);
 }
 
+/// The same for the tops of the cubes under the lamps.
+#[test]
+fn shadows_3d_without_a_float_target() {
+    check_as(&SHADOWS_3D, "shadows_3d.simple", Way3D::Simple4);
+}
+
 /// With a float target and without one: the same but for the edges, and there
 /// not much else.
 #[test]

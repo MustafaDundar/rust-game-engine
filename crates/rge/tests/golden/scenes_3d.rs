@@ -702,8 +702,10 @@ fn shadows(tree: &mut SceneTree) {
     camera(tree, 38.0, vec3(0.0, 6.3, 7.8), vec3(0.0, 0.35, 0.0));
     let root = tree.root();
     tree.add_child(root, environment(0x2c3344, 0x656e82));
+    // Its edges are out of view: one that falls between two rows of pixels
+    // looks different with every driver.
     let floor = tree.meshes.add(PlaneMesh {
-        size: vec2(20.0, 20.0),
+        size: vec2(40.0, 40.0),
         material: tree.materials_3d.add(colored(0xaaa6a2)),
         ..Default::default()
     });
