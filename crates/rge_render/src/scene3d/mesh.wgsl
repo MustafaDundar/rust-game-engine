@@ -142,7 +142,7 @@ fn reflection(s: Surface, metal: f32) -> vec3<f32> {
 
 // Godot scales light energy by pi, cancelling the 1/pi of both Lambert
 // and the GGX distribution. The color already includes the energy here.
-fn direct(s: Surface, toward: vec3<f32>, light: vec4<f32>) -> vec3<f32> {
+fn direct(s: Surface, toward: vec3<f32>, light: vec4<f32>, world: vec3<f32>, index: u32) -> vec3<f32> {
     let nl = saturate(dot(s.normal, toward));
     if nl <= 0.0 {
         return vec3(0.0);
@@ -174,10 +174,10 @@ fn direct(s: Surface, toward: vec3<f32>, light: vec4<f32>) -> vec3<f32> {
         let fresnel = mix(s.f0, vec3(s.f90), square * square * edge);
         response += fresnel * (factor * light.w);
     }
-    return light.rgb * nl * response;
+    return light.rgb * nl * response * visibility(index, world, s.normal, toward);
 }
 
-fn from_lamp(s: Surface, world: vec3<f32>, lamp: Lamp) -> vec3<f32> {
+fn from_lamp(s: Surface, world: vec3<f32>, lamp: Lamp, index: u32) -> vec3<f32> {
     let delta = lamp.position_range.xyz - world;
     let range = lamp.position_range.w;
     // Reject distant lights before squaring large coordinates.
@@ -207,7 +207,7 @@ fn from_lamp(s: Surface, world: vec3<f32>, lamp: Lamp) -> vec3<f32> {
     let exponent = -lamp.decay.x * log2(max(d, 0.0001));
     weight *= exp2(clamp(exponent, -126.0, 94.0));
     let light = min(lamp.light_specular.rgb * weight, vec3(1e9));
-    return direct(s, toward, vec4(light, lamp.light_specular.w));
+    return direct(s, toward, vec4(light, lamp.light_specular.w), world, index);
 }
 
 @fragment
@@ -237,9 +237,9 @@ fn fs_mesh(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let s = Surface(normal, eye, saturate(dot(normal, eye)), albedo.rgb * (1.0 - metal),
         f0, saturate(50.0 * f0.g), material.surface.z);
     var light = frame.ambient.rgb * (s.diffuse + reflection(s, metal));
-    light += direct(s, frame.sun_toward.xyz, frame.sun_light);
+    light += direct(s, frame.sun_toward.xyz, frame.sun_light, world, 0u);
     for (var i = 0u; i < u32(frame.params.z); i++) {
-        light += from_lamp(s, world, frame.lamps[i]);
+        light += from_lamp(s, world, frame.lamps[i], i + 1u);
     }
     // Glass blends the whole result, including highlights and emission.
     return finish(light + material.emission.rgb, alpha);

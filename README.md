@@ -39,8 +39,8 @@ feel familiar: you build a **scene tree** of **nodes**, attach **scripts** with 
   `NavigationAgent2D`, `NavigationObstacle2D`
 - **First 3D**: `MeshInstance3D` with Godot's primitive meshes or your own, `StandardMaterial3D` with
   metal, roughness and glow, a sun (`DirectionalLight3D`), lamps (`OmniLight3D`, `SpotLight3D`), a
-  `WorldEnvironment` with ambient light, and `Camera3D`, with 2D drawn in front. In code, scene files, tweens, animations and the editor. No shadows yet. See
-  [3D](#3d)
+  `WorldEnvironment` with ambient light, shadows of all three kinds of light, and `Camera3D`, with 2D drawn in
+  front. In code, scene files, tweens, animations and the editor. See [3D](#3d)
 - **Scene files**: the engine's version of Godot's `.tscn` and `PackedScene`. You describe a tree
   in a readable RON file and load it with `tree.load_scene(parent, "level.ron")`. Scenes can be
   instanced inside other scenes, and a live tree can be saved back with `PackedScene::pack`.
@@ -1331,6 +1331,32 @@ Every pixel looks at every lamp of the picture, so a few cost little and many co
 camera cannot see are left out. Of the others at most 32 are used: the brightest ones, with the longest range, that
 are nearest to the camera.
 
+**Shadows** are off until a light has `shadow_enabled`:
+
+```rust
+let sun = DirectionalLight3D { shadow_enabled: true, directional_shadow_max_distance: 40.0, ..Default::default() };
+tree.add_child(root, Node::directional_light_3d("Sun", sun).with_rotation_degrees_3d(vec3(-50.0, 30.0, 0.0)));
+```
+
+A spot with shadows draws the things around it once more, an `OmniLight3D` (or a spot wider than 89 degrees) six
+times, and the sun once for each of its parts: four, unless `directional_shadow_mode` says otherwise. That is done
+again only when something in the scene or a light moves, and for the sun also when the camera does. All lamps
+together have room for 64 such pictures (ten omni lights, for example): the ones that matter least get no shadows
+then, and the log says so once.
+
+The sun has shadows up to `directional_shadow_max_distance` meters from the camera (100 if you say nothing): **a
+smaller number makes them sharper**. What helps when something looks wrong:
+
+- Stripes on lit surfaces: raise `shadow_bias` or `shadow_normal_bias` a bit.
+- Shadows that do not touch the thing that throws them: lower them.
+- Edges with steps: raise `shadow_blur`, lower the distance, or raise `tree.directional_shadow_size` (the sun) and
+  `tree.positional_shadow_size` (all lamps together). They are 4096, and 2048 on phones and in browsers;
+  what is not a power of two is rounded down to one.
+- Too slow: `DirectionalShadowMode::Orthogonal` or `Parallel2Splits` for the sun, and smaller sizes.
+
+`cast_shadow` of a `MeshInstance3D` is `ShadowCasting::Off` for what should throw none, `DoubleSided` for thin
+things such as a plane, and `ShadowsOnly` for what is seen only by its shadow. Transparent materials throw none.
+
 **Metal, plastic and glow**: `roughness` goes from 0, which has small bright highlights, to 1, which is dull.
 `metallic: 1.0` is metal: its color is that of its highlights. `emission` is light that a surface gives by
 itself. It lights nothing else, so put a lamp there too:
@@ -1448,9 +1474,10 @@ or once in the `resources` of the root, under a name that `"#name"` refers to:
 ```
 
 A scene with meshes, materials, a 3D light or a `WorldEnvironment` starts with `format: 3`, one with only `Node3D`
-and `Camera3D` with `format: 2`. Lamps, metal, roughness, emission and `light_specular` need `format: 4`. Saving and the editor add it. Older versions of RGE cannot read such files;
-scenes without 3D nodes are saved as before. An `ArrayMesh` made in code cannot be saved, and the log names
-each node that loses one. To create many instances of one scene, keep its `PackedScene` instead of loading the file each time.
+and `Camera3D` with `format: 2`. Lamps, metal, roughness, emission and `light_specular` need `format: 4`, shadows
+`format: 5`. Saving and the editor add it. Older versions of RGE cannot read such files; scenes without 3D nodes are
+saved as before. An `ArrayMesh` made in code cannot be saved, and the log names each node that loses one. To create
+many instances of one scene, keep its `PackedScene` instead of loading the file each time.
 
 2D and 3D nodes can be in one tree, and take no place from each other. So a health bar is a 2D node, put
 where the camera sees the head. Here its layer has `follow_safe_area`; without that, leave the
@@ -1483,7 +1510,7 @@ What differs from Godot:
   themselves, without an import setting. The picture of another scene (`draw_scene`) has none.
 - The `colors` of an `ArrayMesh` are sRGB, like every `Color`. In Godot they are linear unless the material has
   `vertex_color_is_srgb`, so the same numbers look darker here.
-- One `DirectionalLight3D` gives light, the first visible one. There are no shadows, no reflections, and no
+- One `DirectionalLight3D` gives light, the first visible one. There are no reflections, and no
   textures for metal, roughness, emission or normals yet.
 - All lamps count for all meshes, up to 32 in one picture. In Godot's Compatibility renderer it is 8 of each
   type for each mesh.
@@ -1608,8 +1635,8 @@ handler never runs while another script is mutably borrowed.
 - [x] Stretch modes (`canvas_items` / `viewport`, aspect, integer scaling) with sharp text
 - [x] Touch input: multitouch, mouse emulation, `TouchScreenButton`, virtual joystick
 - [x] A scene editor
-- [x] 3D: meshes, metal, roughness and glow, a sun, lamps and ambient light, mipmaps, many meshes with one draw call, smooth edges, tonemapping
-- [ ] More 3D: shadows, normal maps, reflections, glTF files, physics
+- [x] 3D: meshes, metal, roughness and glow, a sun, lamps and ambient light, shadows, mipmaps, many meshes with one draw call, smooth edges, tonemapping
+- [ ] More 3D: normal maps, reflections, glTF files, physics
 - [ ] Tile map, animation and script editing in the editor
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).

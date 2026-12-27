@@ -156,6 +156,7 @@ impl World {
         NodeKind::MeshInstance3D(MeshInstance3D {
             mesh: self.mesh(),
             material_override: self.material(),
+            ..Default::default()
         })
     }
 

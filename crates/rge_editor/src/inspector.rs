@@ -1724,15 +1724,22 @@ mod tests {
         };
         assert_eq!(
             sections("DirectionalLight3D"),
-            ["Transform", "Light", "Visibility", "Node"]
+            [
+                "Transform",
+                "Light",
+                "Shadow",
+                "Directional Shadow",
+                "Visibility",
+                "Node"
+            ]
         );
         assert_eq!(
             sections("OmniLight3D"),
-            ["Transform", "Light", "Omni", "Visibility", "Node"]
+            ["Transform", "Light", "Shadow", "Omni", "Visibility", "Node"]
         );
         assert_eq!(
             sections("SpotLight3D"),
-            ["Transform", "Light", "Spot", "Visibility", "Node"]
+            ["Transform", "Light", "Shadow", "Spot", "Visibility", "Node"]
         );
     }
 }

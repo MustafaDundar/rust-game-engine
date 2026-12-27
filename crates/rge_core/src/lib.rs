@@ -128,8 +128,8 @@ pub use curve::{Curve2D, CurvePoint, PathFollow};
 pub use debug::DebugOverlay;
 pub use draw2d::{Line2D, LineCap, LineJoint, Polygon2D};
 pub use environment::{
-    AmbientLightSource, BackgroundMode, DirectionalLight3D, Environment, OmniLight3D, SpotLight3D,
-    ToneMapper,
+    AmbientLightSource, BackgroundMode, DirectionalLight3D, DirectionalShadowMode, Environment,
+    OmniLight3D, SpotLight3D, ToneMapper,
 };
 pub use geometry::{area_centroid_inertia, convex_decompose, is_convex, signed_area2, triangulate};
 pub use glam::{
@@ -153,7 +153,7 @@ pub use material_3d::{
 pub use math::{Color, Rect2, Transform2D};
 pub use mesh::{
     Aabb, ArrayMesh, BoxMesh, CapsuleMesh, CylinderMesh, Mesh, MeshData, MeshId, MeshInstance3D,
-    MeshSurface, Meshes, PlaneMesh, PlaneOrientation, SphereMesh, SurfaceData,
+    MeshSurface, Meshes, PlaneMesh, PlaneOrientation, ShadowCasting, SphereMesh, SurfaceData,
 };
 pub use msdf::{MSDF_PIXEL_RANGE, MSDF_SIZE};
 pub use navigation::{
@@ -176,8 +176,9 @@ pub use properties_3d::{
 };
 pub use raycast::{RayCast, RayHit, RayQuery};
 pub use render_3d::{
-    Batch3D, Batches3D, Frustum3D, MAX_LIGHTS_3D, Msaa, RenderCone3D, RenderInstance3D,
-    RenderLight3D, RenderMesh3D, RenderScene3D, RenderSun3D, RenderTonemap, RenderWorld3D,
+    Batch3D, Batches3D, Frustum3D, MAX_LIGHTS_3D, MAX_SHADOW_VIEWS_3D, Msaa, RenderCone3D,
+    RenderInstance3D, RenderLight3D, RenderMesh3D, RenderScene3D, RenderShadow3D,
+    RenderShadowView3D, RenderSun3D, RenderTonemap, RenderWorld3D,
 };
 pub use render_list::{
     CanvasView, DrawItem, DrawList, DrawShape, LightNormal, LightShadow, Lighting, SceneTexture,
@@ -214,14 +215,15 @@ pub mod prelude {
         Affine3, AmbientLightSource, Animation, AnimationNode, AnimationPlayer, AnimationTree,
         ArrayMesh, BackgroundMode, BlendSpace1D, BlendSpace2D, BlendTree, BoxMesh, Camera,
         Camera3D, CameraView3D, CapsuleMesh, Color, ConfigFile, ContentScale, Ctx, CullMode,
-        CullMode3D, Curve2D, CylinderMesh, DirectionalLight3D, Ease, Environment, EulerRot, FontId,
-        GamepadAxis, GamepadButton, HAlign, IVec2, Input, KeepAspect, Key, LineCap, LineJoint,
-        LoopMode, Mat4, Material3DId, Mesh, MeshId, MeshInstance3D, MeshSurface, MouseButton, Msaa,
-        Node, NodeId, NodeKind, OmniLight3D, OneShot, OneShotRequest, PlaneMesh, PlaneOrientation,
-        Projection, Quat, RayHit, RayQuery, Rect2, ScaleMode, SceneTree, Script, ShadingMode,
-        Shape2D, SoundId, SphereMesh, SpotLight3D, StandardMaterial3D, StateMachine,
-        StateMachineTransition, StretchAspect, StretchMode, TextureFilter3D, TextureId, ToneMapper,
-        TouchPhase, TouchVisibility, Trans, Transform2D, Transform3D, Transparency, Variant, Vec2,
-        Vec3, Vec4, ivec2, synth, vec2, vec3, vec4,
+        CullMode3D, Curve2D, CylinderMesh, DirectionalLight3D, DirectionalShadowMode, Ease,
+        Environment, EulerRot, FontId, GamepadAxis, GamepadButton, HAlign, IVec2, Input,
+        KeepAspect, Key, LineCap, LineJoint, LoopMode, Mat4, Material3DId, Mesh, MeshId,
+        MeshInstance3D, MeshSurface, MouseButton, Msaa, Node, NodeId, NodeKind, OmniLight3D,
+        OneShot, OneShotRequest, PlaneMesh, PlaneOrientation, Projection, Quat, RayHit, RayQuery,
+        Rect2, ScaleMode, SceneTree, Script, ShadingMode, ShadowCasting, Shape2D, SoundId,
+        SphereMesh, SpotLight3D, StandardMaterial3D, StateMachine, StateMachineTransition,
+        StretchAspect, StretchMode, TextureFilter3D, TextureId, ToneMapper, TouchPhase,
+        TouchVisibility, Trans, Transform2D, Transform3D, Transparency, Variant, Vec2, Vec3, Vec4,
+        ivec2, synth, vec2, vec3, vec4,
     };
 }

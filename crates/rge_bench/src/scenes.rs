@@ -205,6 +205,45 @@ pub fn moving_meshes_3d(count: usize) -> SceneTree {
     })
 }
 
+/// Moving boxes, so that the four parts of a sun or the seven views of two
+/// lamps need drawing every frame.
+pub fn shadows_3d(count: usize, lamps: bool) -> SceneTree {
+    let mut tree = moving_meshes_3d(count);
+    tree.directional_shadow_size = 2048;
+    tree.positional_shadow_size = 2048;
+    let sun = tree.get_node("Sun").unwrap();
+    let light = tree.directional_light_3d_mut(sun).unwrap();
+    light.shadow_enabled = !lamps;
+    light.directional_shadow_max_distance = 300.0;
+    if lamps {
+        let root = tree.root();
+        tree.node_mut(sun).unwrap().visible = false;
+        let omni = OmniLight3D {
+            shadow_enabled: true,
+            omni_range: 120.0,
+            omni_attenuation: 0.0,
+            ..Default::default()
+        };
+        let spot = SpotLight3D {
+            shadow_enabled: true,
+            spot_range: 140.0,
+            spot_attenuation: 0.0,
+            ..Default::default()
+        };
+        tree.add_child(
+            root,
+            Node::omni_light_3d("Lamp", omni).with_position_3d(vec3(-20.0, 10.0, 0.0)),
+        );
+        tree.add_child(
+            root,
+            Node::spot_light_3d("Spot", spot)
+                .with_position_3d(vec3(20.0, 80.0, 0.0))
+                .with_rotation_degrees_3d(vec3(-90.0, 0.0, 0.0)),
+        );
+    }
+    tree
+}
+
 /// An empty node that takes a crowd of children.
 pub fn crowd() -> (SceneTree, NodeId) {
     let mut tree = empty();

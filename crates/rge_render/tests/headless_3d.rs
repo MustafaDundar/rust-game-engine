@@ -37,6 +37,34 @@ macro_rules! both_ways {
 thread_local!(static IS_FLOAT: Cell<bool> = const { Cell::new(true) });
 
 both_ways! {
+    regression_sun_roof,
+    regression_world_spot,
+    regression_far_box,
+    regression_rare_tree,
+    regression_rotated_edge,
+    regression_distant_spot,
+    regression_blur,
+    regression_omni_seam,
+    regression_late_look,
+    regression_late_places,
+    regression_late_growth,
+    regression_allocation_retry,
+    regression_preview_allocation,
+    regression_preview_pending,
+    regression_late_lamp,
+    regression_late_second_lamp,
+    regression_late_refusal,
+    shadows_from_each_light,
+    shadow_splits_and_opacity,
+    shadow_culling_and_glass,
+    shadow_texture_failure,
+    shadow_filter_stays_in_its_square,
+    shadow_maps_belong_to_their_tree,
+    shadow_maps_change_independently,
+    double_sided_shadows,
+    shadow_near_the_sun,
+    shadow_maps_expire,
+    shadow_bias_keeps_a_floor_clear,
     colors_and_the_sun,
     the_sun_comes_from_where_it_should,
     a_lamp_fades_with_distance,
@@ -1478,6 +1506,7 @@ fn textures_and_vertex_colors() {
         *tree.mesh_instance_3d_mut(id).unwrap() = MeshInstance3D {
             mesh,
             material_override,
+            ..Default::default()
         };
         assert_near(middle(&mut renderer, &mut tree), color, "vertex colors");
     }
@@ -2631,4 +2660,916 @@ fn surfaces_have_their_own_materials() {
     tree.mesh_instance_3d_mut(id).unwrap().material_override = green;
     let image = draw(&mut renderer, &mut tree);
     assert_eq!(count(&image, [0, 255, 0]), 2500);
+}
+
+const FACES: [Vec3; 6] = [
+    Vec3::X,
+    Vec3::NEG_X,
+    Vec3::Y,
+    Vec3::NEG_Y,
+    Vec3::Z,
+    Vec3::NEG_Z,
+];
+
+#[derive(Clone, Copy)]
+enum Source {
+    Sun,
+    Spot,
+    Omni(Vec3),
+}
+
+/// In camera space the floor is at z = 0, the box at z = 2/3. The ray
+/// through its centre hits the floor at x = 0.4 from the sun, 0.6 from
+/// (-1.2, 0, 2). Turn the whole scene to try each face of the lamp.
+fn shadow_scene(
+    source: Source,
+    receiver: StandardMaterial3D,
+    caster: StandardMaterial3D,
+    plane: bool,
+) -> SceneTree {
+    let mut tree = SceneTree::new();
+    tree.msaa_3d = Msaa::Disabled;
+    tree.clear_color = Color::BLACK;
+    tree.set_window_size(vec2(100.0, 100.0), 1.0);
+    let from = vec3(-1.2, 0.0, 2.0);
+    let turn = Quat::from_rotation_arc(Vec3::Z, from.normalize());
+    let light = match source {
+        Source::Sun => sun(1.0).with_rotation_3d(turn),
+        Source::Spot => Node::spot_light_3d(
+            "Spot",
+            SpotLight3D {
+                spot_range: 8.0,
+                spot_attenuation: 0.0,
+                ..Default::default()
+            },
+        )
+        .with_position_3d(from)
+        .with_rotation_3d(turn),
+        Source::Omni(_) => Node::omni_light_3d(
+            "Lamp",
+            OmniLight3D {
+                omni_range: 8.0,
+                omni_attenuation: 0.0,
+                ..Default::default()
+            },
+        )
+        .with_position_3d(from),
+    };
+    let rotation = match source {
+        Source::Omni(dir) => Quat::from_rotation_arc(Vec3::NEG_Z, dir),
+        _ => Quat::IDENTITY,
+    };
+    let floor = square(&mut tree, receiver).with_scale_3d(Vec3::splat(2.0));
+    let object = if plane {
+        square(&mut tree, caster)
+    } else {
+        cube(&mut tree, caster)
+    };
+    let object = object
+        .with_position_3d(Vec3::Z * (2.0 / 3.0))
+        .with_scale_3d(Vec3::splat(0.26));
+    add(
+        &mut tree,
+        Node::node3d("Room")
+            .with_rotation_3d(rotation)
+            .with_children([camera(), floor, object, light]),
+    );
+    tree
+}
+
+/// The matrices here are independent of the core's choice of splits and squares.
+fn shadow_views(list: &mut DrawList) {
+    use rge_core::{RenderShadow3D, RenderShadowView3D};
+    let scene = list.scene_3d.as_mut().unwrap();
+    scene.shadow_sizes = [512, 1024];
+    scene.shadow_views.clear();
+    let views = &mut scene.shadow_views;
+    let mut push = |view, projection: Mat4, rect: [u32; 3]| {
+        // SAFETY: this non-exhaustive type contains only matrices of floats,
+        // floats and integers. A zero bit pattern is valid for each of them.
+        let mut v: RenderShadowView3D = const { unsafe { std::mem::zeroed() } };
+        v.view = view;
+        v.projection = projection;
+        v.rect = rect;
+        v.texel = 2.0 / (rect[2] as f32 * projection.x_axis.x);
+        views.push(v);
+    };
+    // SAFETY: the non-exhaustive settings contain only floats and integers.
+    let mut shadow: RenderShadow3D = const { unsafe { std::mem::zeroed() } };
+    shadow.opacity = 1.0;
+    shadow.normal_bias = 2.0;
+    shadow.bias = 0.1;
+    shadow.blur = 1.0;
+    if let Some(sun) = &mut scene.sun {
+        shadow.count = 4;
+        sun.shadow = Some(shadow);
+        sun.splits = [2.0, 4.0, 6.0, 8.0];
+        sun.fade_from = 7.0;
+        for i in 0..4 {
+            let view = glam::camera::rh::view::look_at_mat4(3.0 * sun.toward, Vec3::ZERO, Vec3::Y);
+            let projection =
+                glam::camera::rh::proj::directx::orthographic(-1.5, 1.5, -1.5, 1.5, 0.1, 6.0);
+            push(view, projection, [i % 2 * 256, i / 2 * 256, 256]);
+        }
+        shadow.first = 4;
+    }
+    shadow.normal_bias = 1.0;
+    for lamp in &mut scene.lights {
+        let at = lamp.position;
+        if let Some(cone) = lamp.cone {
+            shadow.count = 1;
+            shadow.bias = 0.03;
+            let view = glam::camera::rh::view::look_to_mat4(at, cone.direction, Vec3::Y);
+            let projection =
+                glam::camera::rh::proj::directx::perspective(1.62, 1.0, 0.05, lamp.range);
+            push(view, projection, [512, 512, 512]);
+        } else {
+            shadow.count = 6;
+            shadow.bias = 0.1;
+            for (i, face) in FACES.into_iter().enumerate() {
+                let up = if face.y == 0.0 { Vec3::Y } else { Vec3::Z };
+                let view = glam::camera::rh::view::look_to_mat4(at, face, up);
+                let projection =
+                    glam::camera::rh::proj::directx::perspective(1.62, 1.0, 0.05, lamp.range);
+                let i = i as u32;
+                push(view, projection, [i % 4 * 256, i / 4 * 256, 256]);
+            }
+        }
+        lamp.shadow = Some(shadow);
+        shadow.first += shadow.count;
+    }
+}
+
+fn shadow_list(source: Source) -> DrawList {
+    let mut tree = shadow_scene(source, Default::default(), Default::default(), false);
+    let mut list = frame(&mut tree).0;
+    shadow_views(&mut list);
+    list
+}
+
+fn shadow_image(renderer: &mut Renderer, list: &DrawList) -> Image {
+    let image = renderer.render_to_image(list, vec![]).unwrap();
+    assert_eq!(renderer.take_errors(), Vec::<String>::new());
+    image
+}
+
+fn shadows_from_each_light() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for source in [Source::Sun, Source::Spot]
+        .into_iter()
+        .chain(FACES.map(Source::Omni))
+    {
+        let mut list = shadow_list(source);
+        let x = if matches!(source, Source::Sun) {
+            70
+        } else {
+            80
+        };
+        for msaa in [Msaa::Disabled, Msaa::X4] {
+            list.scene_3d.as_mut().unwrap().msaa = msaa;
+            let image = shadow_image(&mut renderer, &list);
+            assert_eq!(pixel(&image, x, 50), [0; 3], "under the box");
+            assert!(pixel(&image, x, 30)[0] > 150, "beside the box");
+            assert_eq!(
+                renderer.shadow_passes_3d(),
+                u32::from(msaa == Msaa::Disabled)
+            );
+        }
+    }
+}
+
+fn shadow_splits_and_opacity() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Sun);
+    // Only the third view can see the box.
+    for (i, view) in list
+        .scene_3d
+        .as_mut()
+        .unwrap()
+        .shadow_views
+        .iter_mut()
+        .enumerate()
+    {
+        if i != 2 {
+            view.view.w_axis.x += 8.0;
+        }
+    }
+    let mut sample = |splits, fade, opacity| {
+        let sun = list.scene_3d.as_mut().unwrap().sun.as_mut().unwrap();
+        sun.splits = splits;
+        sun.fade_from = fade;
+        sun.shadow.as_mut().unwrap().opacity = opacity;
+        pixel(&shadow_image(&mut renderer, &list), 70, 50)[0]
+    };
+    let splits = [2.0, 4.0, 6.0, 8.0];
+    assert_eq!(sample(splits, 7.0, 1.0), 0);
+    let full = sample([1.0, 2.0, 3.0, 4.0], 3.0, 1.0);
+    assert!(full > 225);
+    assert_eq!(sample([1.0, 2.0, 4.0, 8.0], 7.0, 1.0), full);
+    let half = sample(splits, 7.0, 0.5);
+    assert!((170..=180).contains(&half), "{half}");
+    assert_eq!(sample(splits, 2.0, 1.0), half);
+    assert_eq!(renderer.shadow_passes_3d(), 0);
+}
+
+fn shadow_culling_and_glass() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for mirrored in [false, true] {
+        for cull_mode in [CullMode3D::Back, CullMode3D::Front, CullMode3D::Disabled] {
+            for glass in [false, true] {
+                let alpha = StandardMaterial3D {
+                    transparency: Transparency::Alpha,
+                    albedo_color: Color::WHITE.with_alpha(0.5),
+                    ..Default::default()
+                };
+                let mut caster = if glass {
+                    alpha.clone()
+                } else {
+                    Default::default()
+                };
+                caster.cull_mode = cull_mode;
+                let mut tree = shadow_scene(Source::Sun, alpha, caster, true);
+                let room = tree.get_node("Room").unwrap();
+                let plane = tree.node(room).unwrap().children()[2];
+                if mirrored {
+                    tree.transform_3d_mut(plane).unwrap().scale.x *= -1.0;
+                }
+                let mut list = frame(&mut tree).0;
+                shadow_views(&mut list);
+                let image = shadow_image(&mut renderer, &list);
+                assert!(pixel(&image, 70, 30)[0] > 150);
+                let dark = pixel(&image, 70, 50)[0] == 0;
+                assert_eq!(
+                    dark,
+                    !glass && cull_mode != CullMode3D::Front,
+                    "{mirrored} {cull_mode:?} {glass}"
+                );
+            }
+        }
+    }
+}
+
+fn shadow_texture_failure() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Sun);
+    renderer.test_shadow_failure();
+    let image = shadow_image(&mut renderer, &list);
+    assert!(pixel(&image, 70, 50)[0] > 225);
+    assert_eq!(renderer.shadow_passes_3d(), 0);
+    list.scene_3d.as_mut().unwrap().shadow_views.clear();
+    assert_eq!(image.rgba, shadow_image(&mut renderer, &list).rgba);
+}
+
+fn shadow_filter_stays_in_its_square() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Sun);
+    // The box reaches x = 0.4 + 0.13 * 1.6 = 0.608 on the floor.
+    let mut sample = |blur| {
+        let sun = list.scene_3d.as_mut().unwrap().sun.as_mut().unwrap();
+        sun.shadow.as_mut().unwrap().blur = blur;
+        pixel(&shadow_image(&mut renderer, &list), 81, 50)[0]
+    };
+    let sharp = sample(0.0);
+    let soft = sample(8.0);
+    assert!(sharp > 225 && (150..210).contains(&soft), "{sharp} {soft}");
+
+    // Pixel 12 (x = -0.75) is one texel from the right edge of view 2.
+    // The box covers the first few columns of view 3, immediately beside it.
+    let scene = list.scene_3d.as_mut().unwrap();
+    let shadow = scene.sun.as_mut().unwrap().shadow.as_mut().unwrap();
+    shadow.normal_bias = 0.0;
+    shadow.bias = 3.0;
+    let views = &mut scene.shadow_views;
+    let right = views[2].view.x_axis.x;
+    views[2].view.w_axis.x += 1.5 - views[2].texel + 0.75 * right;
+    views[3].view.w_axis.x -= 1.5 + 0.4 * right;
+    let image = shadow_image(&mut renderer, &list);
+    assert_eq!(pixel(&image, 12, 50)[0], sharp);
+}
+
+fn shadow_maps_belong_to_their_tree() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let build = || shadow_scene(Source::Sun, Default::default(), Default::default(), false);
+    let (mut a, mut b) = (build(), build());
+    let id = b.get_node("Room/Box").unwrap();
+    b.transform_3d_mut(id).unwrap().position.y = 0.5;
+    let picture = a.textures.create_rgba(1, 1, vec![0; 4], true);
+    add(
+        &mut a,
+        Node::sprite("View", picture, Vec2::splat(100.0)).with_position(vec2(0.0, 50.0)),
+    );
+    b.refresh();
+    a.draw_scene(
+        picture,
+        &mut b,
+        CanvasView {
+            size: Vec2::splat(100.0),
+            scale: 1.0,
+            center: Vec2::splat(50.0),
+            zoom: 1.0,
+        },
+    );
+    let (mut list, _) = frame(&mut a);
+    shadow_views(&mut list);
+    shadow_views(&mut list.scene_textures[0].list);
+    for passes in [2, 0] {
+        let image = shadow_image(&mut renderer, &list);
+        assert_eq!(renderer.shadow_passes_3d(), passes);
+        for (x, dark, lit) in [(20, 25, 50), (70, 50, 25)] {
+            assert_eq!(pixel(&image, x, dark), [0; 3]);
+            assert!(pixel(&image, x, lit)[0] > 225);
+        }
+    }
+}
+
+fn shadow_maps_change_independently() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = shadow_scene(Source::Spot, Default::default(), Default::default(), false);
+    add(&mut tree, sun(1.0));
+    let mut list = frame(&mut tree).0;
+    shadow_views(&mut list);
+    let scene = list.scene_3d.as_mut().unwrap();
+    scene.sun.as_mut().unwrap().light = Vec3::X;
+    scene.lights[0].light = Vec3::Y;
+    for (step, passes) in [2, 0, 1, 1, 2].into_iter().enumerate() {
+        let scene = list.scene_3d.as_mut().unwrap();
+        match step {
+            2 => scene.shadow_views[4].view.w_axis.x += 10.0,
+            3 => scene.shadow_sizes[0] *= 2,
+            4 => std::sync::Arc::make_mut(&mut scene.world).mark_changed(),
+            _ => {}
+        }
+        let image = shadow_image(&mut renderer, &list);
+        assert_eq!(renderer.shadow_passes_3d(), passes);
+        let [red, green, _] = pixel(&image, 80, 50);
+        assert!(red > 240);
+        assert_eq!(green == 0, step < 2);
+    }
+}
+
+fn double_sided_shadows() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let caster = StandardMaterial3D {
+        cull_mode: CullMode3D::Front,
+        ..Default::default()
+    };
+    let mut tree = shadow_scene(Source::Sun, Default::default(), caster, true);
+    tree.directional_shadow_size = 1024;
+    let sun = tree.get_node("Room/Sun").unwrap();
+    let light = tree.directional_light_3d_mut(sun).unwrap();
+    light.shadow_enabled = true;
+    light.directional_shadow_max_distance = 10.0;
+    let plane = tree
+        .node(tree.get_node("Room").unwrap())
+        .unwrap()
+        .children()[2];
+    for (mode, dark) in [
+        (ShadowCasting::On, false),
+        (ShadowCasting::DoubleSided, true),
+        (ShadowCasting::Off, false),
+    ] {
+        tree.mesh_instance_3d_mut(plane).unwrap().cast_shadow = mode;
+        let image = draw(&mut renderer, &mut tree);
+        assert_eq!(pixel(&image, 70, 50)[0] == 0, dark, "{mode:?}");
+    }
+}
+
+fn shadow_near_the_sun() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Sun);
+    // The near plane cuts the box. The face toward the light, including
+    // the ray through the centre, is in front of that plane.
+    for view in &mut list.scene_3d.as_mut().unwrap().shadow_views {
+        view.projection =
+            glam::camera::rh::proj::directx::orthographic(-1.5, 1.5, -1.5, 1.5, 2.51, 6.0);
+    }
+    let image = shadow_image(&mut renderer, &list);
+    assert_eq!(pixel(&image, 70, 50), [0; 3]);
+    assert!(pixel(&image, 70, 30)[0] > 225);
+}
+
+fn shadow_maps_expire() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let list = shadow_list(Source::Sun);
+    let mut plain = list.clone();
+    plain.scene_3d.as_mut().unwrap().shadow_views.clear();
+    for (frames, passes) in [(0, 1), (4, 0), (65, 1)] {
+        for _ in 0..frames {
+            renderer.render(&plain, Vec::new());
+            assert_eq!(renderer.shadow_passes_3d(), 0);
+        }
+        let image = shadow_image(&mut renderer, &list);
+        assert_eq!(pixel(&image, 70, 50), [0; 3]);
+        assert_eq!(renderer.shadow_passes_3d(), passes);
+    }
+}
+
+fn shadow_bias_keeps_a_floor_clear() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    for source in [Source::Sun, Source::Spot, Source::Omni(Vec3::NEG_Z)] {
+        let mut tree = shadow_scene(source, Default::default(), Default::default(), false);
+        let id = tree.get_node("Room/Box").unwrap();
+        tree.node_mut(id).unwrap().visible = false;
+        let mut list = frame(&mut tree).0;
+        let scene = list.scene_3d.as_mut().unwrap();
+        if let Some(lamp) = scene.lights.first_mut() {
+            lamp.position = vec3(-1.2, 1.2, 2.0);
+            if let Some(cone) = &mut lamp.cone {
+                cone.direction = -lamp.position.normalize();
+            }
+        }
+        let clear = shadow_image(&mut renderer, &list);
+        shadow_views(&mut list);
+        let actual = shadow_image(&mut renderer, &list);
+        let most = clear
+            .rgba
+            .iter()
+            .zip(&actual.rgba)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(most <= 1, "self-shadow on the floor: {most}");
+    }
+}
+
+fn regression_sun_roof() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = shadow_scene(Source::Sun, Default::default(), Default::default(), true);
+    // The camera is inside the hall at z = 5. Both triangles of the roof
+    // cross the near plane, with one edge far beyond it.
+    let room = tree.get_node("Room").unwrap();
+    let roof = tree.node(room).unwrap().children()[2];
+    let t = tree.transform_3d_mut(roof).unwrap();
+    t.position = Vec3::Z * 6.0;
+    t.scale = Vec3::splat(200.0);
+    let mut list = frame(&mut tree).0;
+    shadow_views(&mut list);
+    for view in &mut list.scene_3d.as_mut().unwrap().shadow_views {
+        view.view.w_axis.z = -10.0;
+        view.projection =
+            glam::camera::rh::proj::directx::orthographic(-1.5, 1.5, -1.5, 1.5, 0.1, 25.0);
+    }
+    let image = shadow_image(&mut renderer, &list);
+    for y in 0..100 {
+        for x in 0..100 {
+            assert_eq!(pixel(&image, x, y), [0; 3], "{x}, {y}");
+        }
+    }
+}
+
+fn regression_distant_spot() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = shadow_scene(Source::Spot, Default::default(), Default::default(), false);
+    let id = tree.get_node("Room/Box").unwrap();
+    tree.node_mut(id).unwrap().visible = false;
+    let id = tree.get_node("Room/Square").unwrap();
+    tree.transform_3d_mut(id).unwrap().scale = Vec3::splat(30.0);
+    let id = tree.get_node("Room/Spot").unwrap();
+    tree.transform_3d_mut(id).unwrap().position = Vec3::Z * 40.0;
+    tree.spot_light_3d_mut(id).unwrap().spot_range = 50.0;
+    for degrees in [1.0_f32, 0.5, 2.0] {
+        tree.transform_3d_mut(id).unwrap().rotation = Quat::from_rotation_y(degrees.to_radians());
+        let mut list = frame(&mut tree).0;
+        let clear = shadow_image(&mut renderer, &list);
+        shadow_views(&mut list);
+        let scene = list.scene_3d.as_mut().unwrap();
+        scene.shadow_sizes[1] = 4096;
+        let v = &mut scene.shadow_views[0];
+        v.rect = [0, 0, 4096];
+        v.projection = glam::camera::rh::proj::directx::perspective(
+            2.0 * (4096.0_f32 / 4088.0).atan(),
+            1.0,
+            0.05,
+            50.0,
+        );
+        v.texel = 2.0 / (4096.0 * v.projection.x_axis.x);
+        let actual = shadow_image(&mut renderer, &list);
+        let spots = clear
+            .rgba
+            .iter()
+            .zip(&actual.rgba)
+            .filter(|(a, b)| a.abs_diff(**b) > 1)
+            .count();
+        assert_eq!(spots, 0, "tilt {degrees}");
+    }
+}
+
+fn regression_blur() {
+    check_edge(&[0.0], &(0..=10).collect::<Vec<_>>());
+}
+
+fn regression_rotated_edge() {
+    let angles: Vec<_> = (-18..=18)
+        .map(|i| (5 * i) as f32)
+        .chain([-33.7, 33.7])
+        .collect();
+    check_edge(&angles, &[0, 1, 2, 4, 6, 10]);
+}
+
+fn check_edge(angles: &[f32], widths: &[u32]) {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = shadow_scene(Source::Sun, Default::default(), Default::default(), true);
+    let room = tree.get_node("Room").unwrap();
+    let plane = tree.node(room).unwrap().children()[2];
+    let t = tree.transform_3d_mut(plane).unwrap();
+    t.position.x = -0.2;
+    t.scale = vec3(0.8, 1.5, 1.0);
+    let mut list = frame(&mut tree).0;
+    shadow_views(&mut list);
+    // The edge at x = 0.6 falls between pixels 79 and 80. Each depth
+    // pixel spans two screen pixels. Move the bias only along the ray.
+    let scene = list.scene_3d.as_mut().unwrap();
+    for v in &mut scene.shadow_views {
+        let right = v.view.x_axis.x;
+        let half = 128.0 * 0.04 * right;
+        v.view.w_axis.x = -0.6 * right;
+        v.projection =
+            glam::camera::rh::proj::directx::orthographic(-half, half, -half, half, 0.1, 6.0);
+        v.texel = half / 128.0;
+    }
+    let original = scene.shadow_views.clone();
+    for &angle in angles {
+        for (v, initial) in list
+            .scene_3d
+            .as_mut()
+            .unwrap()
+            .shadow_views
+            .iter_mut()
+            .zip(&original)
+        {
+            v.view = Mat4::from_rotation_z(angle.to_radians()) * initial.view;
+        }
+        for &width in widths {
+            let sun = list.scene_3d.as_mut().unwrap().sun.as_mut().unwrap();
+            let shadow = sun.shadow.as_mut().unwrap();
+            shadow.blur = width as f32;
+            shadow.normal_bias = 0.0;
+            shadow.bias = 2.5;
+            let image = shadow_image(&mut renderer, &list);
+            let edge: Vec<_> = (79 - width..=80 + width)
+                .map(|x| pixel(&image, x, 50)[0])
+                .collect();
+            assert!(
+                edge.windows(2).all(|p| p[1] > p[0]),
+                "angle {angle} blur {width}: {edge:?}"
+            );
+        }
+    }
+}
+
+fn regression_omni_seam() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = shadow_scene(
+        Source::Omni(Vec3::NEG_Z),
+        Default::default(),
+        Default::default(),
+        false,
+    );
+    // The ray from (-1.2, 0, 2) to (0.8, 0, 0) lies on the +X/-Z seam.
+    let wall = tree.get_node("Room/Square").unwrap();
+    let t = tree.transform_3d_mut(wall).unwrap();
+    t.rotation = Quat::from_rotation_y(30f32.to_radians());
+    t.position = Vec3::X * 0.8;
+    let id = tree.get_node("Room/Box").unwrap();
+    let t = tree.transform_3d_mut(id).unwrap();
+    t.position = vec3(-0.2, 0.0, 1.0);
+    t.scale = Vec3::splat(0.7);
+    let mut list = frame(&mut tree).0;
+    let clear = shadow_image(&mut renderer, &list);
+    shadow_views(&mut list);
+    let scene = list.scene_3d.as_mut().unwrap();
+    // Four texels of room on each side of a 90 degree face.
+    for v in &mut scene.shadow_views {
+        v.projection = glam::camera::rh::proj::directx::perspective(
+            2.0 * (256.0_f32 / 248.0).atan(),
+            1.0,
+            0.05,
+            8.0,
+        );
+        v.texel = 2.0 / 248.0;
+    }
+    let shadow = scene.lights[0].shadow.as_mut().unwrap();
+    shadow.normal_bias = 3.0;
+    shadow.blur = 4.0;
+    let image = shadow_image(&mut renderer, &list);
+    for x in 84..96 {
+        assert!(pixel(&clear, x, 50)[0] > 60);
+        assert_eq!(pixel(&image, x, 50), [0; 3], "at {x}");
+    }
+}
+
+fn regression_late_look() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Sun);
+    assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    renderer.test_shadow_delay(true);
+    list.scene_3d.as_mut().unwrap().msaa = Msaa::X4;
+    for _ in 0..4 {
+        assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    }
+}
+
+fn regression_late_places() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Sun);
+    assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    renderer.test_shadow_delay(true);
+    let world = std::sync::Arc::make_mut(&mut list.scene_3d.as_mut().unwrap().world);
+    world.instances.extend([world.instances[1]; 65]);
+    world.mark_changed();
+    for _ in 0..4 {
+        assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    }
+}
+
+/// More and more things, while the camera moves: the buffer for them grows
+/// before it is full.
+fn regression_late_growth() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Sun);
+    renderer.test_shadow_delay(true);
+    for step in 0..30 {
+        let scene = list.scene_3d.as_mut().unwrap();
+        if step >= 8 {
+            for view in &mut scene.shadow_views {
+                view.view.w_axis.z -= 1e-4;
+            }
+        }
+        let world = std::sync::Arc::make_mut(&mut scene.world);
+        let more = if step == 0 { 40 } else { 10 };
+        world.instances.extend(vec![world.instances[1]; more]);
+        world.mark_changed();
+        let image = shadow_image(&mut renderer, &list);
+        if step >= 8 {
+            assert_eq!(pixel(&image, 70, 50), [0; 3], "step {step}");
+        }
+    }
+}
+
+fn regression_allocation_retry() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Sun);
+    renderer.test_shadow_failure();
+    for _ in 0..2 {
+        assert!(pixel(&shadow_image(&mut renderer, &list), 70, 50)[0] > 225);
+    }
+    let scene = list.scene_3d.as_mut().unwrap();
+    scene.shadow_sizes[0] /= 2;
+    for view in &mut scene.shadow_views {
+        view.rect = view.rect.map(|n| n / 2);
+        view.texel *= 2.0;
+    }
+    assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+}
+
+fn regression_preview_allocation() {
+    preview_with_shadows(false);
+}
+
+fn regression_preview_pending() {
+    preview_with_shadows(true);
+}
+
+fn preview_with_shadows(delayed: bool) {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = shadow_scene(Source::Sun, Default::default(), Default::default(), false);
+    let mut other = shadow_scene(Source::Sun, Default::default(), Default::default(), false);
+    let picture = tree.textures.create_rgba(1, 1, vec![0; 4], true);
+    let mut list = frame(&mut tree).0;
+    shadow_views(&mut list);
+    assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    other.refresh();
+    tree.draw_scene(
+        picture,
+        &mut other,
+        CanvasView {
+            size: Vec2::splat(100.0),
+            scale: 1.0,
+            center: Vec2::splat(50.0),
+            zoom: 1.0,
+        },
+    );
+    let mut list = frame(&mut tree).0;
+    shadow_views(&mut list);
+    shadow_views(&mut list.scene_textures[0].list);
+    if delayed {
+        renderer.test_shadow_delay(true);
+    } else {
+        renderer.test_shadow_failure();
+    }
+    for _ in 0..4 {
+        assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    }
+}
+
+fn regression_late_lamp() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Sun);
+    assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    renderer.test_shadow_delay(true);
+    let scene = list.scene_3d.as_mut().unwrap();
+    let mut spot = shadow_list(Source::Spot).scene_3d.unwrap().lights[0];
+    spot.light = Vec3::Y;
+    scene.lights.push(spot);
+    shadow_views(&mut list);
+    for _ in 0..4 {
+        let image = shadow_image(&mut renderer, &list);
+        assert_eq!(pixel(&image, 70, 50)[0], 0);
+    }
+}
+
+fn regression_late_second_lamp() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Spot);
+    assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    renderer.test_shadow_delay(true);
+    let scene = list.scene_3d.as_mut().unwrap();
+    let mut spot = scene.lights[0];
+    spot.light = Vec3::Y;
+    // It comes first, so it takes the first view.
+    scene.lights.insert(0, spot);
+    shadow_views(&mut list);
+    for _ in 0..4 {
+        let image = shadow_image(&mut renderer, &list);
+        assert_eq!(pixel(&image, 70, 50)[0], 0);
+    }
+}
+
+fn regression_late_refusal() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut list = shadow_list(Source::Sun);
+    assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    renderer.test_shadow_delay(true);
+    renderer.test_shadow_failure();
+    list.scene_3d.as_mut().unwrap().shadow_sizes[0] = 1024;
+    assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    // Discard the large map before the refusal comes back.
+    list.scene_3d.as_mut().unwrap().shadow_sizes[0] = 512;
+    for _ in 0..4 {
+        assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+    }
+    renderer.test_shadow_failure();
+    list.scene_3d.as_mut().unwrap().shadow_sizes[0] = 2048;
+    for dark in [true, true, false, false] {
+        let image = shadow_image(&mut renderer, &list);
+        // Reject a lost command buffer, which would also look dark.
+        assert!(pixel(&image, 70, 30)[0] > 225);
+        let color = pixel(&image, 70, 50);
+        if dark {
+            assert_eq!(color, [0; 3]);
+        } else {
+            assert!(color[0] > 225);
+        }
+    }
+    renderer.test_shadow_delay(false);
+    list.scene_3d.as_mut().unwrap().shadow_sizes[0] = 512;
+    assert_eq!(pixel(&shadow_image(&mut renderer, &list), 70, 50), [0; 3]);
+}
+
+fn regression_rare_tree() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let list = shadow_list(Source::Sun);
+    let mut plain = list.clone();
+    plain.scene_3d.as_mut().unwrap().shadow_views.clear();
+    renderer.test_shadow_delay(true);
+    for visit in 0..3 {
+        let image = shadow_image(&mut renderer, &list);
+        if visit == 0 {
+            assert!(pixel(&image, 70, 50)[0] > 225);
+        } else {
+            assert_eq!(pixel(&image, 70, 50), [0; 3], "visit {visit}");
+        }
+        if visit < 2 {
+            for _ in 0..120 {
+                renderer.render(&plain, vec![]);
+            }
+        }
+    }
+}
+
+fn regression_world_spot() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = shadow_scene(Source::Spot, Default::default(), Default::default(), false);
+    tree.positional_shadow_size = 4096;
+    let room = tree.get_node("Room").unwrap();
+    let floor = tree.get_node("Room/Square").unwrap();
+    let lamp = tree.get_node("Room/Spot").unwrap();
+    let cube = tree.get_node("Room/Box").unwrap();
+    tree.node_mut(cube).unwrap().visible = false;
+    let mut failures = vec![];
+    for at in [Vec3::ZERO, vec3(300., 0., 300.), vec3(1000., 0., 700.)] {
+        tree.transform_3d_mut(room).unwrap().position = at;
+        tree.transform_3d_mut(room).unwrap().rotation =
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        for range in [5.0_f32, 30., 200., 1000.] {
+            tree.transform_3d_mut(floor).unwrap().scale = Vec3::splat(range);
+            tree.spot_light_3d_mut(lamp).unwrap().spot_range = range;
+            tree.transform_3d_mut(lamp).unwrap().position = Vec3::Z * (range * 2. / 3.);
+            for angle in [30.0_f32, 1.0, 0.0, -30., 2., 15., -15.] {
+                tree.transform_3d_mut(lamp).unwrap().rotation =
+                    Quat::from_rotation_z(0.7) * Quat::from_rotation_y(angle.to_radians());
+                tree.spot_light_3d_mut(lamp).unwrap().shadow_enabled = false;
+                let clear = draw(&mut renderer, &mut tree);
+                assert!(pixel(&clear, 50, 50)[0] > 50);
+                tree.spot_light_3d_mut(lamp).unwrap().shadow_enabled = true;
+                let mut list = frame(&mut tree).0;
+                let v = &mut list.scene_3d.as_mut().unwrap().shadow_views[0];
+                assert_eq!(v.rect[2], 4096);
+                // Keep the horizontal and vertical field of view of the spot.
+                let near = (range * 0.005).min(0.05).max(range * 0.0005);
+                let p = glam::camera::rh::proj::directx::perspective(1.0, 1.0, near, range);
+                v.projection.z_axis = p.z_axis;
+                v.projection.w_axis = p.w_axis;
+                let image = shadow_image(&mut renderer, &list);
+                let spots = clear
+                    .rgba
+                    .iter()
+                    .zip(&image.rgba)
+                    .filter(|(a, b)| a.abs_diff(**b) > 1)
+                    .count();
+                if spots > 0 {
+                    failures.push((at, range, angle, spots));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+fn regression_far_box() {
+    let Some((_guard, mut renderer)) = renderer(100, 100) else {
+        return;
+    };
+    let mut tree = shadow_scene(Source::Spot, Default::default(), Default::default(), false);
+    tree.positional_shadow_size = 4096;
+    let lamp = tree.get_node("Room/Spot").unwrap();
+    let spot = tree.spot_light_3d_mut(lamp).unwrap();
+    spot.spot_range = 1000.;
+    spot.shadow_enabled = true;
+    let t = tree.transform_3d_mut(lamp).unwrap();
+    t.position = Vec3::Z * 500.;
+    t.rotation = Quat::IDENTITY;
+    let cube = tree.get_node("Room/Box").unwrap();
+    tree.mesh_instance_3d_mut(cube).unwrap().cast_shadow = rge_core::ShadowCasting::ShadowsOnly;
+    let t = tree.transform_3d_mut(cube).unwrap();
+    t.position = Vec3::Z * 0.5;
+    t.scale = Vec3::ONE;
+    let mut list = frame(&mut tree).0;
+    let v = &mut list.scene_3d.as_mut().unwrap().shadow_views[0];
+    let p = glam::camera::rh::proj::directx::perspective(1.0, 1.0, 0.5, 1000.);
+    v.projection.z_axis = p.z_axis;
+    v.projection.w_axis = p.w_axis;
+    let image = shadow_image(&mut renderer, &list);
+    assert_eq!(pixel(&image, 50, 50), [0; 3]);
+    assert!(pixel(&image, 95, 50)[0] > 200);
 }

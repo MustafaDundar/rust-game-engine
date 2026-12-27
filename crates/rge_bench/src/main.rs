@@ -105,6 +105,14 @@ fn main() {
     bench.drawn_scene("Moving 3D meshes", "10,000", 300, renderer.as_mut(), || {
         scenes::moving_meshes_3d(10_000)
     });
+    for (name, lamps) in [
+        ("3D meshes, sun shadows", false),
+        ("3D meshes, lamp shadows", true),
+    ] {
+        bench.drawn_scene(name, "1,000", 300, renderer.as_mut(), || {
+            scenes::shadows_3d(1_000, lamps)
+        });
+    }
     if bench.rows.is_empty() {
         let only = bench.options.only.unwrap_or_default();
         let names = bench.left_out.join("\n  ");
